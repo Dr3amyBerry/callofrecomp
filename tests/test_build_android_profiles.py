@@ -94,74 +94,8 @@ class ProfileBuildFlagsTest(unittest.TestCase):
         self.assertIn('--visibility-o2', proc.stdout)
         self.assertIn('--x87-nan-bits', proc.stdout)
         self.assertIn('--x87-normal-f2d', proc.stdout)
-        self.assertIn('--x87-normal-f2d-p4', proc.stdout)
-        self.assertIn('--x87-normal-f2d-p4-selective', proc.stdout)
-        self.assertIn('--x87-normal-f2d-p4-profiled', proc.stdout)
-        self.assertIn('--x87-stack-shift-outline', proc.stdout)
         self.assertIn('--dispatch-last-cache', proc.stdout)
         self.assertIn('--x87-fcom-fastpath', proc.stdout)
-
-    def test_p4_requires_verified_arm64_baseline_flags(self):
-        import subprocess
-        for args,expected in [
-            (['--abi','arm64-v8a','--x87-normal-f2d-p4'],
-             'requires --x87-normal-f2d'),
-            (['--abi','x86_64','--x87-normal-f2d','--x87-normal-f2d-p4'],
-             'only supported for ARM64'),
-        ]:
-            with self.subTest(args=args):
-                cmd=[sys.executable,str(BUILDER),*args]
-                result=subprocess.run(cmd,capture_output=True,text=True)
-                self.assertNotEqual(result.returncode,0)
-                self.assertIn(expected,result.stderr)
-
-    def test_selective_p4_flags_require_arm64_baseline_and_exclude_whole_p4(self):
-        cases = [
-            (['--x87-normal-f2d-p4-selective'],
-             'requires --x87-normal-f2d'),
-            (['--abi','x86_64','--x87-normal-f2d',
-              '--x87-normal-f2d-p4-selective'], 'ARM64-only'),
-            (['--x87-normal-f2d','--x87-normal-f2d-p4',
-              '--x87-normal-f2d-p4-selective'],
-             'not both'),
-        ]
-        for argv, phrase in cases:
-            with self.subTest(args=argv):
-                result = subprocess.run([sys.executable, str(BUILDER), *argv],
-                                        text=True, capture_output=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(phrase, result.stderr)
-
-    def test_sample_guided_p4_flags_are_constrained(self):
-        for argv, error in [
-            (['--x87-normal-f2d-p4-profiled'], 'requires --x87-normal-f2d'),
-            (['--abi','x86_64','--x87-normal-f2d',
-              '--x87-normal-f2d-p4-profiled'], 'ARM64-only'),
-            (['--x87-normal-f2d','--x87-normal-f2d-p4-selective',
-              '--x87-normal-f2d-p4-profiled'], 'mutually exclusive'),
-            (['--x87-normal-f2d','--x87-normal-f2d-p4',
-              '--x87-normal-f2d-p4-profiled'], 'mutually exclusive'),
-        ]:
-            with self.subTest(args=argv):
-                result = subprocess.run([sys.executable, str(BUILDER), *argv],
-                                        capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(error, result.stderr)
-
-    def test_x87_stack_outline_requires_arm64_and_disjoint_p4_mode(self):
-        cases = [
-            (['--abi','x86_64','--x87-stack-shift-outline'], 'ARM64-only'),
-            (['--x87-normal-f2d','--x87-stack-shift-outline','--x87-normal-f2d-p4'],
-             'cannot combine with p4 x87 conversion'),
-            (['--x87-normal-f2d','--x87-stack-shift-outline','--x87-normal-f2d-p4-profiled'],
-             'cannot combine with p4 x87 conversion'),
-        ]
-        for argv, phrase in cases:
-            with self.subTest(argv=argv):
-                process=subprocess.run([sys.executable,str(BUILDER),*argv],
-                                       text=True,capture_output=True)
-                self.assertNotEqual(process.returncode,0)
-                self.assertIn(phrase,process.stderr)
 
     def test_core_hot_o2_requires_arm64_and_optimized_generated_code(self):
         for flags,phrase in [

@@ -43,8 +43,14 @@ Los microajustes medidos hasta ahora atacaban síntomas de esta forma: FLD32, sh
 
 ## 3. Orden de trabajo
 
-**0. Regenerar `recomp_out/`. Es la precondición.**
-Se borró el 2026-12-19. Hay que unificar el proceso en un solo script (Ghidra `ExportPcode.java` → `pcode2c.py` para los cuatro módulos). Para validar, el C de CoDSP regenerado debe coincidir con los SHA-256 de la build base del 2026-10-24. La APK resultante, firmada con la clave nueva, se instala limpia en el TECNO.
+**0. Regenerar `recomp_out/`. Hecho el 2026-12-20.**
+Un solo comando: `python tools/recomp/regenerate.py --game-dir <juego> --ghidra <Ghidra>`. Exporta desde el proyecto Ghidra analizado, en solo lectura, y traduce los cuatro módulos.
+
+Verificado de dos formas:
+- El C de CoDSP es idéntico byte a byte al de la build base del 2026-10-24, salvo finales de línea y tres parches que, sin sus flags, compilan como el original.
+- gamex86, cgamex86 y uix86 exportan exactamente el mismo conjunto de instrucciones.
+
+Una importación limpia pierde 5 instrucciones verificadas en 0x4DC150, así que hay que usar el proyecto guardado.
 
 **1. Poda de entradas.**
 El `switch` solo debe llevar entradas reales:
@@ -54,6 +60,12 @@ El `switch` solo debe llevar entradas reales:
 - tablas de saltos.
 
 Un PC desconocido va a la traducción actual completa, que se conserva como carril lento. No es un error. La semántica por instrucción no cambia, así que los oráculos Unicorn actuales siguen sirviendo tal cual. Esto desbloquea todo lo demás.
+
+*Prototipo (2026-12-20): `pcode2c --fast-entry-chunks LISTA|all`, OFF por defecto.*
+- Funcionamiento: cada chunk elegido recibe una segunda traducción, con el mismo texto C y un `switch` solo con entradas reales; su `default:` llama al chunk completo.
+- Equivalencia: el diferencial compilado (8 programas aleatorios × `-O0`/`-O2` × 1500 entradas) es idéntico.
+- Chunk 186 en ARM64 `-O1`: conserva 69 entradas de 1.500 instrucciones; lecturas de memoria **−53 %**, escrituras **−40 %**, instrucciones −11,7 %.
+- Falta: A/B/A/B en el TECNO con los chunks calientes.
 
 **2. Registros, flags y pila x87 en variables locales** dentro de cada región entre entradas, con volcado a `guest_regs` en las salidas (CALL, RET, salto indirecto, helpers que leen el estado). Con el paso 1 hecho, clang elimina solo los flags muertos y las cargas repetidas. La pila x87 virtual y la vcache (opt-in) encajan aquí.
 
@@ -70,6 +82,6 @@ Un PC desconocido va a la traducción actual completa, que se conserva como carr
 
 ## 5. Qué queda fuera
 
-- Los microajustes opt-in existentes se congelan. Muchos son parches de texto fijados al hash del C antiguo y se podarán del builder tras regenerar ([registro](OPTIMIZATION_LEDGER.md)).
+- Los microajustes opt-in existentes se congelan. Los parches de texto fijados al hash del p-code antiguo (signo, FLD32, shift izquierdo, outline x87, f2d-p4) se eliminaron el 2026-12-20 ([registro](OPTIMIZATION_LEDGER.md)).
 - WSA x86_64 es secundario.
 - `--hot-x87-transform` y CFG14 siguen bloqueados por corrección.

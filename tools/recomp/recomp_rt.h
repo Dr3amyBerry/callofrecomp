@@ -3,7 +3,6 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
-#include "runtime/x87_stack_shift.h"
 
 typedef unsigned __int128 u128;
 typedef __int128 s128;
@@ -329,5 +328,3 @@ static inline double codsp_x87_normal_f2d(u128 v, int n) {
 #define f2d(v,n) codsp_x87_normal_f2d((v),(n))
 #endif
 
-// Opt-in CoDSP FLD m32 conversion; unused in default generated code.
-#include "runtime/x87_fld32_normal.h"

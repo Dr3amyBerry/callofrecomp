@@ -1,0 +1,136 @@
+"""Fast entry chunks: same instruction text, dispatch only at real entries."""
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/recomp"))
+sys.path.insert(0, str(ROOT / "tests"))
+import pcode2c  # noqa: E402
+from test_module_flag_liveness import HARNESS, build_program, find_cc  # noqa: E402
+
+PE = SimpleNamespace(imports=lambda: [], exports=lambda: [], image_base=0x400000,
+                     size_of_image=0x400000, entry_rva=0)
+CASE = re.compile(r"^  case 0x([0-9a-f]+)u:", re.M)
+
+
+def m(addr):
+    return ("m", addr, 4)
+
+
+def reg(off):
+    return ("r", off, 4)
+
+
+class EntryPointTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = pcode2c.CHUNK
+        pcode2c.CHUNK = 4
+
+    def tearDown(self):
+        pcode2c.CHUNK = self.saved
+
+    def test_only_externally_reachable_addresses_are_entries(self):
+        plain = [("COPY", reg(0x10), [("c", 1, 4)])]
+        insns = [
+            (0x100, 1, plain),                              # function entry
+            (0x101, 1, [("CALL", None, [m(0x106)])]),        # call into next chunk
+            (0x102, 1, plain),                              # return site
+            (0x103, 1, [("BRANCH", None, [m(0x101)])]),      # intra-chunk jump
+            (0x104, 1, plain),                              # leader after JMP: indirect target
+            (0x105, 1, plain),                              # straight-line body
+            (0x106, 1, plain),                              # cross-chunk call target
+            (0x107, 1, [("RETURN", None, [reg(0x44)])]),
+        ]
+        entries = pcode2c.entry_points(insns, function_entries=[0x100])
+        self.assertEqual(entries, {0x100, 0x102, 0x104, 0x106})
+
+    def test_fallthrough_across_chunk_boundary_is_an_entry(self):
+        plain = [("COPY", reg(0x10), [("c", 1, 4)])]
+        insns = [(0x200 + k, 1, plain) for k in range(6)]
+        self.assertEqual(pcode2c.entry_points(insns), {0x200, 0x204})
+
+    def test_fast_copy_keeps_slow_chunk_and_routes_unknown_pcs_to_it(self):
+        plain = [("COPY", reg(0x10), [("c", 1, 4)])]
+        insns = [(0x300 + k, 1, plain) for k in range(4)]
+        stats = {}
+        parts, _, _ = pcode2c.generate(insns, {}, PE, "T.exe", "t", fast_entry_chunks="all",
+                                       function_entries=[0x300], stats=stats)
+        src = parts[0]
+        self.assertIn("static void t_chunk_0_spaces(", src)
+        self.assertIn("static void t_chunk_0_fast_spaces(", src)
+        self.assertIn("default: t_chunk_0_spaces(guest_regs, guest_mem); return;", src)
+        self.assertIn("void t_chunk_0(void) { t_chunk_0_fast_spaces(R, MEM); }", src)
+        self.assertEqual(src.count("void t_chunk_0(void)"), 1)
+        fast = src[src.index("t_chunk_0_fast_spaces("):]
+        self.assertEqual(CASE.findall(fast), ["300"])
+        self.assertEqual(stats, {"fast_chunks": 1, "fast_entries": 1, "fast_instructions": 4})
+
+    def test_default_output_is_unchanged(self):
+        rng = random.Random(7)
+        insns = build_program(rng)
+        base, _, _ = pcode2c.generate(insns, {}, PE, "T.exe", "b")
+        again, _, _ = pcode2c.generate(insns, {}, PE, "T.exe", "b", fast_entry_chunks=None)
+        self.assertEqual(base, again)
+        self.assertNotIn("_fast_spaces", base[0])
+
+
+class CompiledDifferentialTests(unittest.TestCase):
+    def test_random_programs_match_complete_dispatch(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        saved = pcode2c.CHUNK
+        pcode2c.CHUNK = 4
+        pruned = total = 0
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                for seed in range(8):
+                    rng = random.Random(1000 + seed)
+                    insns = build_program(rng)
+                    sources = []
+                    for ident, fast in (("bas", None), ("can", "all")):
+                        parts, _, unsupported = pcode2c.generate(
+                            insns, {}, PE, "T.exe", ident, parts=1, fast_entry_chunks=fast,
+                            function_entries=[insns[0][0]])
+                        self.assertFalse(unsupported)
+                        sources.append(parts[0])
+                    fast_src = sources[1]
+                    fast_cases = sum(len(CASE.findall(chunk.split("_fast_spaces(", 1)[1].split("#undef GR")[0]))
+                                     for chunk in fast_src.split("static void can_chunk_")[1:]
+                                     if "_fast_spaces(" in chunk.split("\n", 1)[0])
+                    pruned += len(insns) - fast_cases
+                    total += len(insns)
+                    count = len(insns)
+                    n = (count + 3) // 4
+                    decls = "".join(f"void {i}_chunk_{k}(void);" for i in ("bas", "can") for k in range(n))
+                    starts = [insns[k * 4][0] for k in range(n)]
+                    ends = [insns[min(k * 4 + 3, count - 1)][0] + 1 for k in range(n)]
+                    harness = HARNESS % dict(
+                        decls=decls, n=n, count=count, first=insns[0][0], trials=1500,
+                        base=",".join(f"bas_chunk_{k}" for k in range(n)),
+                        cand=",".join(f"can_chunk_{k}" for k in range(n)),
+                        starts=",".join(f"{s}u" for s in starts),
+                        ends=",".join(f"{e}u" for e in ends))
+                    source = Path(directory) / f"f{seed}.c"
+                    source.write_text("\n".join(sources) + harness)
+                    exe = Path(directory) / f"f{seed}.exe"
+                    for opt in ("-O0", "-O2"):
+                        p = subprocess.run([cc, opt, "-I" + str(ROOT / "tools/recomp"), str(source),
+                                            "-lm", "-o", str(exe)], capture_output=True, text=True,
+                                           timeout=120)
+                        self.assertEqual(p.returncode, 0, p.stderr[:2000])
+                        q = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+                        self.assertEqual(q.returncode, 0, f"seed {seed} {opt}: {q.stderr[:500]}")
+        finally:
+            pcode2c.CHUNK = saved
+        self.assertGreater(pruned, total // 5, "random programs never pruned dispatch entries")
+
+
+if __name__ == "__main__":
+    unittest.main()

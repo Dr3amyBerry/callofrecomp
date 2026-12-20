@@ -18,6 +18,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 
 | Flag | Estado | Medida / límite |
 | --- | --- | --- |
+| `pcode2c --fast-entry-chunks LISTA\|all` (paso 1 del ROADMAP) | opt-in, medido solo offline | Chunk 186 en ARM64 `-O1`: lecturas −53 %, escrituras −40 %, instrucciones −11,7 %. Diferencial compilado idéntico. Duplica el código de los chunks elegidos. Falta el A/B/A/B en el TECNO |
 | `pcode2c --x87-virtual-stack` | opt-in, inconcluso | TECNO B1 22,29 FPS / 43,21 ms frente a A1 21,14 / 45,53 (≈ +5 %); A2 cayó en el estado lento y el A/B/A/B se rechazó |
 | `pcode2c --x87-value-cache` (requiere el anterior) | opt-in, sin medir | Exacto por `f2d(d2f(x,10),10) == x87_q(x)` (28,2 M casos) |
 | `--arm64-local-guest-state` | opt-in, inconcluso | 19,57 → 22,12 FPS brutos, con A1 anómalo |
@@ -27,15 +28,14 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 
 ## Cerrados: no reactivar sin una hipótesis nueva
 
-Se podarán del builder tras regenerar `recomp_out/`: la mayoría son parches de texto fijados al hash del C antiguo.
+**Eliminados del código el 2026-12-20**, porque eran parches de texto fijados al hash de un p-code antiguo y fallaban con el `recomp_out/` regenerado: `--arm64-x87-sign-bits` (−0,68 % FPS), `--x87-normal-f2d-p4` / `-selective` / `-profiled`, `--arm64-x87-fld32-normal`, `--arm64-x87-fld32-visibility`, `--arm64-narrow-left-shift` y `--x87-stack-shift-outline`. Todos sin ganancia demostrada.
 
 | Flag | Estado |
 | --- | --- |
-| `--arm64-x87-sign-bits` | sin ganancia (−0,68 % FPS) |
-| `--x87-normal-f2d-p4*`, superregiones, POPCOUNT especializado | sin ganancia |
-| `--fast-copy32`, `--visibility-o2` | inconcluso / regresivo según variante |
-| `--x87-nan-bits`, `--x87-fcom-fastpath` | inconcluso / regresivo |
-| `--arm64-x87-fld32-normal`, `--arm64-x87-fld32-visibility`, `--arm64-narrow-left-shift`, `--arm64-narrow-sar`, `--arm64-narrow-right-shift`, `--x87-stack-shift-outline` | sin ganancia demostrada (ahorros de bytes, no de FPS) |
+| Superregiones, POPCOUNT especializado | sin ganancia |
+| `--fast-copy32`, `--visibility-o2` | inconcluso / regresivo según variante (los usa `--wsa-cumulative`) |
+| `--x87-nan-bits`, `--x87-fcom-fastpath` | inconcluso / regresivo (los usa `--wsa-cumulative`) |
+| `--arm64-narrow-sar`, `--arm64-narrow-right-shift` | sin ganancia demostrada (ahorros de bytes, no de FPS) |
 | `--arm64-dispatch-entry-cache`, `--dispatch-last-cache`, `--arm64-safe-icf`, `--core-hot-o2(-parts)`, `--render-o2` | sin ganancia demostrada |
 | `--cfg14-geom-region`, `--hot-x87-transform` | **bloqueado** por corrección (fallos R/PC y errores binary80→double frente al x86 original) |
 | ANGLE, Vulkan propio, gl4es VBO modos 2/3 | sin ganancia; código eliminado del repo |

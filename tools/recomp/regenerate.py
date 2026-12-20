@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Regenerate the private recomp_out/ (p-code + generated C) for all four modules.
+
+One command replaces the manual chain: verify the original binary, export
+p-code with Ghidra headless (ExportPcode.java + verified entry arguments),
+then translate with pcode2c.py. Outputs stay in ignored recomp_out/.
+
+    python tools/recomp/regenerate.py --game-dir ".local/private/Call of Duty Deluxe Edition" \
+        --ghidra C:/tools/ghidra_12.1.4_PUBLIC [--modules codsp gamex86] [--skip-export]
+
+Checks after each module: binary SHA-256 against analysis/baselines, exported
+instruction count against the last known build, and for CoDSP the p-code
+SHA-256 pinned in pcode2c.py (HOT_CODSP_PCODE_SHA256).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# name, PE file, generated-C parts, verified entries (export arguments), instructions in the last build
+MODULES = {
+    'codsp': ('CoDSP.exe', 12, 'analysis/recomp_verified_code_entries.json', 333208),
+    'gamex86': ('gamex86.dll', 8, 'analysis/recomp_verified_game_entries.json', 144114),
+    'cgamex86': ('cgamex86.dll', 4, None, 81941),
+    'uix86': ('uix86.dll', 1, None, 40507),
+}
+DEFAULT_EXPORT_ARGS = ['--discover-data-code-pointers']
+
+
+def sha256(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def export_arguments(entries_json: str | None) -> list[str]:
+    if entries_json is None:
+        return list(DEFAULT_EXPORT_ARGS)
+    data = json.loads((ROOT / entries_json).read_text(encoding='utf-8'))
+    args = data.get('export_arguments')
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise SystemExit(f'{entries_json}: missing export_arguments list')
+    return args
+
+
+def find_binary(game_dir: Path, name: str) -> Path:
+    for candidate in (game_dir / name, game_dir / 'Main' / name, game_dir / 'main' / name):
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(f'{name} not found under {game_dir}')
+
+
+def headless(ghidra: Path) -> Path:
+    for name in ('analyzeHeadless.bat', 'analyzeHeadless'):
+        path = ghidra / 'support' / name
+        if path.is_file():
+            return path
+    raise SystemExit(f'analyzeHeadless not found under {ghidra}/support')
+
+
+def pinned_codsp_pcode_sha() -> str:
+    source = (ROOT / 'tools/recomp/pcode2c.py').read_text(encoding='utf-8')
+    match = re.search(r"HOT_CODSP_PCODE_SHA256\s*=\s*\(\s*'([0-9a-f]{64})'", source)
+    return match[1] if match else ''
+
+
+def export_pcode(ghidra: Path, project: Path | None, binary: Path, out: Path, args: list[str]) -> None:
+    """Export p-code without ever modifying the analyzed private project.
+
+    With an analyzed project (`.gpr` file) the program is processed read-only:
+    that analysis state is what produced the published builds (a fresh import
+    marks a few verified code bytes as data). Without one, the binary is
+    imported into a throw-away project.
+    """
+    script = ['-scriptPath', str(ROOT / 'tools/ghidra'), '-postScript', 'ExportPcode.java', str(out), *args]
+    log = out.with_suffix('.ghidra.log')
+    with tempfile.TemporaryDirectory(prefix='codrecomp-ghidra-') as tmp:
+        if project is not None:
+            command = [str(headless(ghidra)), str(project.parent), project.stem,
+                       '-process', binary.name, '-noanalysis', '-readOnly', *script]
+        else:
+            command = [str(headless(ghidra)), tmp, 'regen', '-import', str(binary), *script,
+                       '-deleteProject']
+        if out.exists():
+            out.unlink()
+        with log.open('w', encoding='utf-8') as stream:
+            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
+    if result.returncode or not out.is_file():
+        raise SystemExit(f'Ghidra export failed for {binary.name}; see {log}')
+
+
+def instruction_count(pcode: Path) -> int:
+    with pcode.open(encoding='utf-8', errors='replace') as stream:
+        return sum(1 for line in stream if line.startswith('I '))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--game-dir', type=Path, required=True, help='original CoD 1.5 install (private)')
+    parser.add_argument('--ghidra', type=Path, default=os.environ.get('GHIDRA_HOME'),
+                        help='Ghidra install directory (or GHIDRA_HOME)')
+    parser.add_argument('--project', type=Path, default=ROOT / 'ghidra_projects/codrecomp.gpr',
+                        help='analyzed Ghidra project processed read-only; "none" imports fresh')
+    parser.add_argument('--out', type=Path, default=ROOT / 'recomp_out')
+    parser.add_argument('--modules', nargs='+', choices=sorted(MODULES), default=list(MODULES))
+    parser.add_argument('--skip-export', action='store_true', help='reuse existing <module>.pcode')
+    parser.add_argument('--pcode2c-arg', action='append', default=[],
+                        help='extra pcode2c.py option (repeatable), e.g. --pcode2c-arg=--x87-virtual-stack')
+    args = parser.parse_args(argv)
+    baselines = json.loads((ROOT / 'analysis/baselines/cod1_sp_pc_1_5.json').read_text(encoding='utf-8'))['binaries']
+    args.out.mkdir(parents=True, exist_ok=True)
+    report = {}
+    for module in args.modules:
+        pe_name, parts, entries, expected_insns = MODULES[module]
+        binary = find_binary(args.game_dir, pe_name)
+        if sha256(binary) != baselines[pe_name]['sha256']:
+            raise SystemExit(f'{pe_name}: SHA-256 does not match the supported 1.5 baseline')
+        pcode = args.out / f'{module}.pcode'
+        if not args.skip_export:
+            if not args.ghidra:
+                parser.error('--ghidra or GHIDRA_HOME is required unless --skip-export')
+            print(f'[{module}] exporting p-code with Ghidra...', flush=True)
+            project = None if str(args.project).lower() == 'none' else args.project
+            if project is not None and not project.is_file():
+                parser.error(f'Ghidra project not found: {project} (pass --project none to import fresh)')
+            export_pcode(args.ghidra, project, binary, pcode, export_arguments(entries))
+        insns = instruction_count(pcode)
+        pcode_sha = sha256(pcode)
+        print(f'[{module}] {insns} instructions (last build {expected_insns}), p-code {pcode_sha[:16]}', flush=True)
+        if module == 'codsp' and pcode_sha != pinned_codsp_pcode_sha():
+            print('[codsp] WARNING: p-code differs from HOT_CODSP_PCODE_SHA256 pinned in pcode2c.py', flush=True)
+        # pcode2c derives the C identifier from the PE file name, so pass the original binary.
+        subprocess.run([sys.executable, str(ROOT / 'tools/recomp/pcode2c.py'), str(pcode), str(binary),
+                        '-o', str(args.out / f'{module}_recomp.c'), '--parts', str(parts),
+                        *args.pcode2c_arg], check=True)
+        report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
+                          'pcode_sha256': pcode_sha, 'pcode2c_args': args.pcode2c_arg}
+    generated = sorted(args.out.glob('*_recomp*.c'))
+    (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
+    (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    mismatched = [m for m, r in report.items() if r['instructions'] != r['expected_instructions']]
+    if mismatched:
+        print('Instruction count differs from the last build for: ' + ', '.join(mismatched))
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

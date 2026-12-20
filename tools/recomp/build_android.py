@@ -111,21 +111,6 @@ def main():
                         help="experiment: binary80 NaN bit checks in CoDSP geometry/visibility p1/p8; default OFF")
     parser.add_argument("--x87-normal-f2d", action="store_true",
                         help="experiment: exact canonical x87 normal-to-double path in CoDSP p1/p8; default OFF")
-    parser.add_argument("--x87-normal-f2d-p4", action="store_true",
-                        help="ARM64-only experiment: extend exact x87 conversion to hot CoDSP p4, OFF")
-    parser.add_argument("--x87-normal-f2d-p4-selective", action="store_true",
-                        help="ARM64 experiment: x87 fast conversion only in four sampled p4 function bodies, OFF")
-    parser.add_argument("--x87-normal-f2d-p4-profiled", action="store_true",
-                        help="ARM64 experiment: only 277 x87 sites at 124 historically sampled CoDSP p4 guest PCs, OFF")
-    parser.add_argument("--arm64-x87-sign-bits", action="store_true",
-                        help="ARM64 opt-in: exact binary80 sign toggle at 3 verified CoDSP FCHS PCs; OFF")
-    parser.add_argument("--arm64-x87-fld32-normal", action="store_true",
-                        help="ARM64 opt-in: exact normal binary32->binary80 mapping at 39 CoDSP hot PCs; OFF")
-    parser.add_argument("--arm64-x87-fld32-visibility", action="store_true",
-                        help="ARM64 opt-in: exact normal binary32->binary80 at 10 sampled CoDSP visibility PCs; OFF")
-    parser.add_argument("--x87-stack-shift-outline", action="store_true",
-                        help="ARM64-only experiment: outline exact 7-step CoDSP x87 register "
-                             "shifts; generated C restored in normal builds (OFF)")
     parser.add_argument("--dispatch-last-cache", action="store_true",
                         help="experiment: per-guest-run last-chunk dispatch hint; default OFF")
     parser.add_argument("--arm64-narrow-right-shift", action="store_true",
@@ -134,8 +119,6 @@ def main():
                         help="ARM64 experiment: exact signed <=64-bit SAR; OFF by default")
     parser.add_argument("--arm64-x87-conv-fast", action="store_true",
                         help="ARM64 experiment: exact normal-value binary80<->binary64 d2f/f2d fast paths; OFF")
-    parser.add_argument("--arm64-narrow-left-shift", action="store_true",
-                        help="ARM64 experiment: 16 exact dynamic CoDSP p0/p8 narrow SHL sites; OFF")
     parser.add_argument("--audio-mix-span", action="store_true",
                         help="experiment: bit-identical audio mixer span loop (host thread only); OFF by default")
     parser.add_argument("--arm64-dispatch-entry-cache", action="store_true",
@@ -166,43 +149,12 @@ def main():
                         help="ARM64 ICF A/B reference: emit address-significance metadata without enabling folding; OFF")
     parser.add_argument("--wsa-release", action="store_true", help="WSA cumulative + local-state release; default native x87 on and frame limit 120")
     args = parser.parse_args()
-    if args.arm64_x87_fld32_normal and args.abi != "arm64-v8a":
-        parser.error("--arm64-x87-fld32-normal requires arm64-v8a")
-    if args.arm64_x87_fld32_visibility and args.abi != "arm64-v8a":
-        parser.error("--arm64-x87-fld32-visibility requires arm64-v8a")
-    if args.arm64_x87_fld32_visibility and args.package_only:
-        parser.error("--arm64-x87-fld32-visibility cannot use --package-only")
-    if args.arm64_x87_fld32_visibility and (
-            args.x87_stack_shift_outline or args.x87_nan_bits or
-            args.x87_fcom_fastpath):
-        parser.error("--arm64-x87-fld32-visibility cannot combine with x87 shift/NaN/FCOM source patches")
-    if args.arm64_x87_fld32_normal and args.package_only:
-        parser.error("--arm64-x87-fld32-normal cannot use --package-only")
-    if args.arm64_x87_fld32_normal and args.x87_stack_shift_outline:
-        parser.error("--arm64-x87-fld32-normal cannot combine with x87 stack outlining")
-    if args.arm64_x87_fld32_normal and any((
-            args.x87_normal_f2d_p4, args.x87_normal_f2d_p4_selective,
-            args.x87_normal_f2d_p4_profiled)):
-        parser.error("--arm64-x87-fld32-normal must use original CoDSP p10 layout")
-    if args.arm64_x87_sign_bits and args.abi != "arm64-v8a":
-        parser.error("--arm64-x87-sign-bits requires arm64-v8a")
-    if args.arm64_x87_sign_bits and args.package_only:
-        parser.error("--arm64-x87-sign-bits cannot use --package-only")
     if args.arm64_narrow_right_shift and args.abi != 'arm64-v8a':
         parser.error('--arm64-narrow-right-shift requires arm64-v8a')
     if args.arm64_x87_conv_fast and args.abi != 'arm64-v8a':
         parser.error('--arm64-x87-conv-fast requires arm64-v8a')
     if args.arm64_narrow_sar and args.abi != 'arm64-v8a':
         parser.error('--arm64-narrow-sar requires arm64-v8a')
-    if args.arm64_narrow_left_shift and args.abi != "arm64-v8a":
-        parser.error("--arm64-narrow-left-shift requires arm64-v8a")
-    if args.arm64_narrow_left_shift and args.package_only:
-        parser.error("--arm64-narrow-left-shift cannot use --package-only")
-    if args.arm64_narrow_left_shift and any((
-            args.arm64_x87_sign_bits, args.x87_nan_bits,
-            args.x87_fcom_fastpath, args.x87_stack_shift_outline,
-            args.arm64_x87_fld32_visibility)):
-        parser.error("--arm64-narrow-left-shift cannot combine with CoDSP p0/p8 source patches")
     if args.arm64_dispatch_entry_cache and args.abi != 'arm64-v8a':
         parser.error('--arm64-dispatch-entry-cache requires arm64-v8a')
     if args.arm64_dispatch_entry_cache and args.dispatch_last_cache:
@@ -269,28 +221,6 @@ def main():
         parser.error("--core-hot-o2 requires --recomp-opt 1")
     if args.wsa_uncap_bench and args.abi != "x86_64":
         parser.error("--wsa-uncap-bench is for --abi x86_64 WSA only")
-    if args.x87_normal_f2d_p4 and args.abi != "arm64-v8a":
-        parser.error("--x87-normal-f2d-p4 is only supported for ARM64 experiments")
-    if args.x87_normal_f2d_p4 and not args.x87_normal_f2d:
-        parser.error("--x87-normal-f2d-p4 requires --x87-normal-f2d")
-    if args.x87_normal_f2d_p4_selective and args.abi != "arm64-v8a":
-        parser.error("--x87-normal-f2d-p4-selective is ARM64-only")
-    if args.x87_normal_f2d_p4_selective and not args.x87_normal_f2d:
-        parser.error("--x87-normal-f2d-p4-selective requires --x87-normal-f2d")
-    if args.x87_normal_f2d_p4_profiled and args.abi != "arm64-v8a":
-        parser.error("--x87-normal-f2d-p4-profiled is ARM64-only")
-    if args.x87_normal_f2d_p4_profiled and not args.x87_normal_f2d:
-        parser.error("--x87-normal-f2d-p4-profiled requires --x87-normal-f2d")
-    if args.x87_stack_shift_outline and args.abi != "arm64-v8a":
-        parser.error("--x87-stack-shift-outline is ARM64-only")
-    if args.x87_stack_shift_outline and any((
-            args.x87_normal_f2d_p4, args.x87_normal_f2d_p4_selective,
-            args.x87_normal_f2d_p4_profiled)):
-        parser.error("--x87-stack-shift-outline cannot combine with p4 x87 conversion "
-                     "variants requiring exact generated-source hashes")
-    if sum((args.x87_normal_f2d_p4, args.x87_normal_f2d_p4_selective,
-            args.x87_normal_f2d_p4_profiled)) > 1:
-        parser.error("p4 x87 options are mutually exclusive (not both)")
     if not args.sdk or not args.java:
         parser.error("Set ANDROID_HOME and JAVA_HOME, or pass --sdk and --java")
     root = Path(__file__).resolve().parents[2]
@@ -312,75 +242,6 @@ def main():
     exe = ".exe" if os.name == "nt" else ""
     batch = ".bat" if os.name == "nt" else ""
     if not args.package_only:
-        # Restore exact previous p4 patches before switching between the
-        # 520-site and sampled 277-site profiles. Unknown modified game C
-        # fails closed; ordinary builds of unrelated sources are untouched.
-        p4_source = root / 'recomp_out/codsp_recomp_p4.c'
-        patch_script = root / 'tools/recomp/patch_codsp_p4_f2d_selective.py'
-        # Undo prior out-of-line x87 trial before other source-level patches:
-        # their strict baseline hashes must see the original generated C.
-        shift_script = root / 'tools/recomp/patch_codsp_x87_shift.py'
-        pcode_path = root / 'recomp_out/codsp.pcode'
-        narrow_left_script = root / 'tools/recomp/patch_codsp_narrow_left_shift.py'
-        narrow_left_p0 = root / 'recomp_out/codsp_recomp_p0.c'
-        narrow_left_p8 = root / 'recomp_out/codsp_recomp_p8.c'
-        if args.arm64_narrow_left_shift and not (
-                narrow_left_p0.is_file() and narrow_left_p8.is_file()):
-            parser.error("--arm64-narrow-left-shift requires original generated CoDSP p0 and p8")
-        if narrow_left_p0.is_file() and narrow_left_p8.is_file():
-            # Restore first, before all other hash-pinned source patches.
-            run(sys.executable, narrow_left_script, narrow_left_p0,
-                narrow_left_p8, pcode_path, '--restore')
-        sign_script = root / 'tools/recomp/patch_codsp_x87_sign.py'
-        sign_source = root / 'recomp_out/codsp_recomp_p0.c'
-        fld32_script = root / 'tools/recomp/patch_codsp_x87_fld32.py'
-        fld32_source = root / 'recomp_out/codsp_recomp_p10.c'
-        vis_fld32_script = root / 'tools/recomp/patch_codsp_x87_fld32_visibility.py'
-        vis_fld32_source = root / 'recomp_out/codsp_recomp_p8.c'
-        if args.arm64_x87_fld32_visibility and not vis_fld32_source.is_file():
-            parser.error("--arm64-x87-fld32-visibility requires generated CoDSP p8")
-        # pcode2c --x87-virtual-stack output is freshly generated and never
-        # carries hash-pinned text patches: skip their restores, refuse applies.
-        def vstack(path):
-            return path.is_file() and (b'x87 virtual stack' in (data := path.read_bytes())
-                                       or b'renamed x87 stack' in data)
-        if (vstack(vis_fld32_source) or vstack(fld32_source) or vstack(sign_source)) and (
-                args.arm64_x87_fld32_visibility or args.arm64_x87_fld32_normal or
-                args.arm64_x87_sign_bits or args.arm64_narrow_left_shift or
-                args.x87_stack_shift_outline):
-            parser.error("x87 text patches cannot apply to --x87-virtual-stack generated C")
-        if vis_fld32_source.is_file() and not vstack(vis_fld32_source):
-            run(sys.executable, vis_fld32_script, vis_fld32_source,
-                pcode_path, '--restore')
-        if args.arm64_x87_fld32_normal and not fld32_source.is_file():
-            parser.error("--arm64-x87-fld32-normal requires generated CoDSP p10")
-        if fld32_source.is_file() and not vstack(fld32_source):
-            # Restore before optional x87 shifts inspect generated C.
-            run(sys.executable, fld32_script, fld32_source, pcode_path, '--restore')
-        if args.arm64_x87_sign_bits and not sign_source.is_file():
-            parser.error("--arm64-x87-sign-bits requires generated CoDSP p0")
-        if sign_source.is_file():
-            run(sys.executable, sign_script, sign_source, pcode_path, '--restore')
-        shift_parts = [root / f'recomp_out/codsp_recomp_p{i}.c'
-                       for i in range(12)]
-        if args.x87_stack_shift_outline and not all(f.is_file() for f in shift_parts):
-            parser.error("Require all 12 CoDSP generated C partitions")
-        for part in shift_parts:
-            if part.is_file():
-                run(sys.executable, shift_script, part, pcode_path, '--restore')
-        p4_bytes = p4_source.read_bytes() if p4_source.is_file() else b''
-        if b'CODRECOMP_X87_NORMAL_F2D_P4_SELECTIVE' in p4_bytes:
-            run(sys.executable, patch_script, p4_source,
-                root / 'recomp_out/codsp.pcode', '--restore')
-        elif b'CODRECOMP_X87_NORMAL_F2D_P4_PROFILED' in p4_bytes:
-            run(sys.executable, patch_script, p4_source,
-                root / 'recomp_out/codsp.pcode', '--restore', '--profiled')
-        if args.x87_normal_f2d_p4_selective or args.x87_normal_f2d_p4_profiled:
-            cmd = [sys.executable, patch_script, p4_source,
-                   root / 'recomp_out/codsp.pcode', '--apply']
-            if args.x87_normal_f2d_p4_profiled:
-                cmd.append('--profiled')
-            run(*cmd)
         if args.fast_copy32:
             # Recompilation output is private/ignored; fail closed if exact
             # original CoDSP 1.5 generated labels are missing.
@@ -394,24 +255,6 @@ def main():
             run(sys.executable, root / 'tools/recomp/patch_codsp_fcom.py',
                 root / 'recomp_out/codsp_recomp_p1.c',
                 root / 'recomp_out/codsp_recomp_p8.c')
-        if args.arm64_x87_sign_bits:
-            run(sys.executable, sign_script, sign_source, pcode_path, '--apply')
-        if args.arm64_x87_fld32_normal:
-            # Only FLD32 input conversions change; LOAD and x87 stores remain.
-            run(sys.executable, fld32_script, fld32_source, pcode_path, '--apply')
-        if args.arm64_x87_fld32_visibility:
-            # P8 hot visibility input conversions only; rest are untouched.
-            run(sys.executable, vis_fld32_script, vis_fld32_source,
-                pcode_path, '--apply')
-        if args.arm64_narrow_left_shift:
-            # Original p0/p8 only: 16 dynamically-counted 1..8-byte SHL ops.
-            run(sys.executable, narrow_left_script, narrow_left_p0,
-                narrow_left_p8, pcode_path, '--apply')
-        if args.x87_stack_shift_outline:
-            # This is a source-level, reversible experiment. No production
-            # compiler define is needed; helpers remain dead when unused.
-            for part in shift_parts:
-                run(sys.executable, shift_script, part, pcode_path, '--apply')
         for name, (url, revision) in DEPENDENCIES.items():
             path = deps / name
             if not path.exists():
@@ -449,9 +292,6 @@ def main():
             f"-DCODRECOMP_VISIBILITY_O2={'ON' if args.visibility_o2 else 'OFF'}",
             f"-DCODRECOMP_X87_NAN_BITS={'ON' if args.x87_nan_bits else 'OFF'}",
             f"-DCODRECOMP_X87_NORMAL_F2D={'ON' if args.x87_normal_f2d else 'OFF'}",
-            f"-DCODRECOMP_X87_NORMAL_F2D_P4={'ON' if args.x87_normal_f2d_p4 else 'OFF'}",
-            f"-DCODRECOMP_X87_NORMAL_F2D_P4_SELECTIVE={'ON' if args.x87_normal_f2d_p4_selective else 'OFF'}",
-            f"-DCODRECOMP_X87_NORMAL_F2D_P4_PROFILED={'ON' if args.x87_normal_f2d_p4_profiled else 'OFF'}",
             f"-DCODRECOMP_DISPATCH_LAST_CACHE={'ON' if args.dispatch_last_cache else 'OFF'}",
             f"-DCODRECOMP_DISPATCH_ENTRY_CACHE={'ON' if args.arm64_dispatch_entry_cache else 'OFF'}",
             f"-DCODRECOMP_AUDIO_MIX_SPAN={'ON' if args.audio_mix_span else 'OFF'}",

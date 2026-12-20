@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -21,7 +22,6 @@ from pe_inspect import PEFile  # noqa: E402
 from flag_liveness import dead_flag_writes, dead_flag_writes_module
 from temp_liveness import dead_unique_writes
 from register_liveness import dead_arch_register_writes
-from x87_stack_fusion import plan_x87_shift
 from x87_virtual_stack import (VirtualStack, eligible as x87_eligible,
                                slot_index as x87_slot, uses_stack as x87_uses)
 from function_map import build_function_map, write_function_map, scan_pcode_provenance
@@ -411,6 +411,74 @@ class Gen:
 EXIT_OPS = frozenset({'BRANCH', 'CALL', 'BRANCHIND', 'CALLIND', 'RETURN'})
 
 
+def entry_points(insns, function_entries=(), extra=()):
+    """Addresses where the dispatcher can enter translated code from outside.
+
+    Inside a chunk, direct branches are gotos; the dispatcher only enters at:
+    function and export entries, return sites after CALL/CALLIND, direct
+    branch targets and fallthroughs that cross a chunk boundary, and leaders
+    that no direct control flow reaches (indirect targets such as jump-table
+    cases or callbacks). Missing an entry is a slowdown, never an error: fast
+    chunks hand any other PC to the complete translation.
+    """
+    index = {addr: i for i, (addr, _, _) in enumerate(insns)}
+    entries = set(function_entries) | set(extra)
+    direct_targets = set()
+    for i, (addr, length, ops) in enumerate(insns):
+        nxt = addr + length
+        chunk = i // CHUNK
+        for mnem, _, ins in ops:
+            if mnem in ('CALL', 'CALLIND'):
+                entries.add(nxt)
+            if mnem in ('BRANCH', 'CBRANCH', 'CALL') and ins and ins[0][0] != 'c':
+                target = ins[0][1]
+                direct_targets.add(target)
+                if target in index and index[target] // CHUNK != chunk:
+                    entries.add(target)
+        if nxt in index and (index[nxt] != i + 1 or index[nxt] // CHUNK != chunk):
+            entries.add(nxt)
+    for i, (addr, _, _) in enumerate(insns):
+        if addr in direct_targets:
+            continue
+        if i == 0:
+            entries.add(addr)
+            continue
+        prev_addr, prev_length, prev_ops = insns[i - 1]
+        falls_into = (prev_addr + prev_length == addr and
+                      (not prev_ops or prev_ops[-1][0] not in EXIT_OPS))
+        if not falls_into:
+            entries.add(addr)
+    return entries
+
+
+def fast_chunk_copy(body, ident, ci, entries):
+    """Second translation of one chunk whose dispatch switch lists only real entries.
+
+    The instruction bodies are byte-identical to the complete chunk; only the
+    `case` list shrinks, so labels that no entry needs become ordinary blocks
+    and clang can keep guest state in registers across them. Any other PC goes
+    to the complete chunk (`default:`), so behaviour is unchanged.
+    """
+    slow, fast = f'{ident}_chunk_{ci}_spaces', f'{ident}_chunk_{ci}_fast_spaces'
+    end = body.index('#undef GR')
+    if not body[0].startswith(f'static void {slow}('):
+        raise ValueError('fast entry chunks require separate register/RAM spaces')
+    case = re.compile(r'  case 0x([0-9a-f]+)u: goto L_[0-9a-f]+;$')
+    out = [body[0].replace(slow, fast, 1)]
+    kept = 0
+    for line in body[1:end]:
+        m = case.match(line)
+        if m and int(m[1], 16) not in entries:
+            continue
+        kept += bool(m)
+        if line == '  default: recomp_miss = 1; return;':
+            line = f'  default: {slow}(guest_regs, guest_mem); return;'
+        out.append(line)
+    out.append('#undef GR')
+    out.append(f'void {ident}_chunk_{ci}(void) {{ {fast}(R, MEM); }}')
+    return body[:end + 1] + out, kept
+
+
 def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
                              dead_temps, local_temporaries, values=False):
     """Emit one chunk with the x87 stack renamed inside straight-line runs.
@@ -507,14 +575,20 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              dead_temp_parts: frozenset[int] | None = None,
              cache_hot_registers: bool = False,
              prune_hot_register_writes: bool = False,
-             x87_stack_shift_outline: bool = False,
              module_flag_liveness: bool = False,
              x87_virtual_stack: bool = False,
-             x87_value_cache: bool = False):
-    """Return ([part sources], main source, unsupported ops)."""
+             x87_value_cache: bool = False,
+             fast_entry_chunks=None,
+             function_entries=(),
+             stats: dict | None = None):
+    """Return ([part sources], main source, unsupported ops).
+
+    fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
+    additional translation dispatching only real entries (see fast_chunk_copy).
+    """
     if x87_value_cache and not x87_virtual_stack:
         raise ValueError('--x87-value-cache requires --x87-virtual-stack')
-    if x87_virtual_stack and (cache_hot_registers or x87_stack_shift_outline):
+    if x87_virtual_stack and cache_hot_registers:
         raise ValueError('--x87-virtual-stack excludes register cache and shift outlining')
     g = Gen(userops)
     # Silent per-module fallback could mix local writers with another module's
@@ -526,6 +600,12 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 raise ValueError(f'unproven unique input at {addr:08x}; regenerate ALL linked '
                                  'modules with --global-temporaries')
     chunks = [insns[i:i + CHUNK] for i in range(0, len(insns), CHUNK)]
+    if fast_entry_chunks is not None and not separate_spaces:
+        raise ValueError('fast entry chunks require separate register/RAM spaces')
+    entries = (entry_points(insns, function_entries,
+                            [pe.image_base + pe.entry_rva] + [e['va'] for e in pe.exports()])
+               if fast_entry_chunks is not None else set())
+    fast_total = fast_kept = fast_done = 0
     header = [f'// Generated by tools/recomp/pcode2c.py from {name}. Do not commit.',
               '#include "recomp_rt.h"', '']
     bodies = [list(header) for _ in range(parts)]
@@ -583,10 +663,6 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 and any(lo <= addr <= hi for lo, hi in HOT_CODSP_REGISTER_CACHE_RANGES)
             ) else {}
             g.reg_cache = {reg: f'regcache_{reg[1]:x}_{reg[2]}' for reg in cache}
-            shifts = (plan_x87_shift(ops, removed=removed, branch_targets=rel_targets)
-                      if x87_stack_shift_outline and separate_spaces and
-                      ident == 'codsp' and not cache and
-                      not prune_hot_register_writes else {})
             scoped = g.temp_offsets is not None or bool(cache)
             if cache:
                 out.append(' {')
@@ -606,11 +682,6 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 # Keep every p-code index/label: relative branches use indices.
                 if i in removed:
                     out.append(' ;')
-                elif i in shifts:
-                    direction = shifts[i]
-                    out.append((' codsp_x87_shift_' + direction +
-                                '(R); /* CODSP_X87_SHIFT_OUTLINED */')
-                               if direction else ' ;')
                 else:
                     out.append(' ' + g.op(mn, o, ins, jump, None))
             for reg, (_, wrote) in cache.items():
@@ -636,8 +707,6 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
             # Restrict only these two spaces, not addresses within either space.
             # Fatal diagnostics read global registers: retain their old path.
             body = [line.replace('R+', 'guest_regs+').replace('G(', 'GR(')
-                    .replace('codsp_x87_shift_push(R)', 'codsp_x87_shift_push(guest_regs)')
-                    .replace('codsp_x87_shift_pop(R)', 'codsp_x87_shift_pop(guest_regs)')
                     for line in out[start:]]
             body[0] = (f'static void {ident}_chunk_{ci}_spaces('
                        'uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {')
@@ -646,6 +715,12 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
             body.append(f'void {ident}_chunk_{ci}(void) {{ '
                         f'{ident}_chunk_{ci}_spaces(R, MEM); }}')
             out[start:] = body
+            if fast_entry_chunks == 'all' or (fast_entry_chunks is not None and ci in fast_entry_chunks):
+                fast, kept = fast_chunk_copy(out[start:], ident, ci, entries)
+                out[start:] = fast
+                fast_done += 1
+                fast_kept += kept
+                fast_total += len(chunk)
     out = list(header)
     out.extend(f'void {ident}_chunk_{ci}(void);' for ci in range(len(chunks)))
     out.append('static const recomp_chunk chunks[] = {')
@@ -665,6 +740,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     out.append(f'const recomp_module recomp_module_{ident} = {{"{name}", 0x{pe.image_base:x}u, '
                f'0x{pe.size_of_image:x}u, 0x{pe.image_base + pe.entry_rva:x}u, chunks, {len(chunks)}, '
                f'imports, exports}};')
+    if stats is not None:
+        stats.update(fast_chunks=fast_done, fast_entries=fast_kept, fast_instructions=fast_total)
     def join(lines):
         return '\n'.join(lines) + '\n'
     return [join(b) for b in bodies], join(out), g.unsupported
@@ -696,15 +773,16 @@ def main() -> int:
     ap.add_argument('--module-flag-liveness', action='store_true',
                     help='EXPERIMENT: flag DCE across chunk boundaries (static direct '
                          'edges within the module, natively hooked PCs stay live), OFF by default')
-    ap.add_argument('--x87-stack-shift-outline', action='store_true',
-                    help='EXPERIMENT: outline seven identical x87 register moves in verified '
-                         'CoDSP 1.5 p-code; OFF by default')
     ap.add_argument('--x87-virtual-stack', action='store_true',
                     help='EXPERIMENT: rename the x87 register stack at translation time inside '
                          'straight-line runs (exact; canonical layout at every exit); OFF')
     ap.add_argument('--x87-value-cache', action='store_true',
                     help='EXPERIMENT (needs --x87-virtual-stack): keep x87 values as binary64 '
                          'inside renamed runs; signalling NaNs re-quieted exactly; OFF')
+    ap.add_argument('--fast-entry-chunks', metavar='all|N,N,...',
+                    help='EXPERIMENT: add a second translation of these chunks whose dispatch '
+                         'switch lists only real entries (other PCs use the complete chunk); '
+                         'OFF by default')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -726,12 +804,7 @@ def main() -> int:
                          for k in range(args.parts))
         if args.function_map_out.resolve() in protected:
             ap.error('--function-map-out must not overwrite input or generated C files')
-    if args.x87_stack_shift_outline and (
-            args.cache_hot_registers or args.prune_hot_register_writes or
-            args.shared_spaces):
-        ap.error('--x87-stack-shift-outline cannot combine with register caching, '
-                 'register-write pruning or shared spaces')
-    if args.cache_hot_registers or args.prune_hot_register_writes or args.x87_stack_shift_outline:
+    if args.cache_hot_registers or args.prune_hot_register_writes:
         # Neither pass is safe to generalize to unknown game executables.
         # In particular, the full-register DCE needs disjoint R and guest RAM.
         if (args.pe.name.casefold() != 'codsp.exe' or
@@ -741,8 +814,8 @@ def main() -> int:
     if args.prune_hot_register_writes and (args.shared_spaces or args.global_temporaries):
         ap.error('--prune-hot-register-writes requires the disjoint register/RAM '
                  'and local temporary layout')
-    if args.x87_virtual_stack and (args.cache_hot_registers or args.x87_stack_shift_outline):
-        ap.error('--x87-virtual-stack excludes --cache-hot-registers and --x87-stack-shift-outline')
+    if args.x87_virtual_stack and args.cache_hot_registers:
+        ap.error('--x87-virtual-stack excludes --cache-hot-registers')
     if args.module_flag_liveness and args.keep_dead_flags:
         ap.error('--module-flag-liveness conflicts with --keep-dead-flags')
     insns, userops, funcs = parse(args.pcode)
@@ -754,15 +827,23 @@ def main() -> int:
                     raise SystemExit(f'{v[0]} space offset 0x{v[1]:x} exceeds the runtime array')
     pe = PEFile(args.pe)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
+    fast_entry_chunks = None
+    if args.fast_entry_chunks:
+        if args.shared_spaces:
+            ap.error('--fast-entry-chunks requires separate register/RAM spaces')
+        fast_entry_chunks = ('all' if args.fast_entry_chunks == 'all' else
+                             frozenset(int(x) for x in args.fast_entry_chunks.split(',')))
+    stats = {}
     bodies, main_src, unsupported = generate(insns, userops, pe, args.pe.name, ident, args.parts,
                                              not args.global_temporaries, not args.shared_spaces,
                                              not args.keep_dead_flags, args.prune_dead_temporaries,
                                              dead_temp_parts, args.cache_hot_registers,
                                              args.prune_hot_register_writes,
-                                             args.x87_stack_shift_outline,
                                              args.module_flag_liveness,
                                              args.x87_virtual_stack,
-                                             args.x87_value_cache)
+                                             args.x87_value_cache,
+                                             fast_entry_chunks=fast_entry_chunks,
+                                             function_entries=funcs, stats=stats)
     if args.parts == 1:
         args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
         files = [args.out]
@@ -779,6 +860,9 @@ def main() -> int:
                                      function_bodies=bodies)
         write_function_map(args.function_map_out, mapping)
     print(f'{len(insns)} instructions -> ' + ' '.join(str(f) for f in files))
+    if stats.get('fast_chunks'):
+        print(f"fast entry chunks: {stats['fast_chunks']}, dispatch cases "
+              f"{stats['fast_entries']} of {stats['fast_instructions']} instructions")
     if unsupported:
         print('unsupported:', unsupported)
     return 0
