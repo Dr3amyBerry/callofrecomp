@@ -6,7 +6,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 
 **Estados:** `integrado` · `opt-in` (OFF por defecto) · `inconcluso` · `sin ganancia` · `regresivo` · `bloqueado`.
 
-**Referencia TECNO:** APK 0.2.4 ≈ 22 FPS, ≈ 44 ms CPU/frame. Dirección actual: [ROADMAP](ROADMAP.md).
+**Referencia TECNO:** APK 0.2.4 ≈ 22 FPS, ≈ 44 ms CPU/frame. Mejor medido (2026-12-20): pila x87 virtual + vcache ≈ 42 FPS, ≈ 23 ms. Dirección actual: [ROADMAP](ROADMAP.md).
 
 ## En producción
 
@@ -19,8 +19,8 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 | Flag | Estado | Medida / límite |
 | --- | --- | --- |
 | `pcode2c --fast-entry-chunks LISTA\|all` (paso 1 del ROADMAP) | opt-in, medido solo offline | Chunk 186 en ARM64 `-O1`: lecturas −53 %, escrituras −40 %, instrucciones −11,7 %. Diferencial compilado idéntico. Duplica el código de los chunks elegidos. Falta el A/B/A/B en el TECNO |
-| `pcode2c --x87-virtual-stack` | opt-in, inconcluso | TECNO B1 22,29 FPS / 43,21 ms frente a A1 21,14 / 45,53 (≈ +5 %); A2 cayó en el estado lento y el A/B/A/B se rechazó |
-| `pcode2c --x87-value-cache` (requiere el anterior) | opt-in, sin medir | Exacto por `f2d(d2f(x,10),10) == x87_q(x)` (28,2 M casos) |
+| **`pcode2c --x87-virtual-stack --x87-value-cache`** | **opt-in, A/B/A/B válido; candidato a integrar** | **TECNO 2026-12-20, builds de hoy desde `main`:** A1/A2 21,45 / 21,40 FPS (45,1 ms) frente a B1/B2 42,65 / 41,75 FPS (22,7 / 23,1 ms): **+97 % FPS, −49 % CPU/frame**. Las 4 fases estables; imagen idéntica píxel a píxel (diferencia media 0,01/255); partida intacta; sin errores en el log. Equivalencia: diferencial compilado de `test_x87_virtual_stack`; vcache exacta por `f2d(d2f(x,10),10) == x87_q(x)` (28,2 M casos). Falta jugar más allá de la escena fija (movimiento, combate, guardar/cargar) antes de ponerlo por defecto. La APK «C» del 2026-10-24 (32,1 FPS) se compiló con una versión previa no publicada y no cuenta |
+| `pcode2c --x87-virtual-stack` sola | opt-in | ≈ +5 % (2026-10-24, A/B incompleto) |
 | `--arm64-local-guest-state` | opt-in, inconcluso | 19,57 → 22,12 FPS brutos, con A1 anómalo |
 | `--x87-normal-f2d` (p1/p8) | opt-in | +3,31 % FPS histórico; sin fidelidad binary80 completa |
 | `--arm64-x87-conv-fast`, `--arm64-bind-local`, `--arm64-code-layout` / `--arm64-symbol-order`, `--audio-mix-span` | opt-in, sin medir | Solo oráculos y pruebas de plumbing |

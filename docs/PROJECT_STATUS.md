@@ -6,6 +6,8 @@ Actualizado: 2026-12-20.
 
 **Call of Duty 1.5 jugable a 60 FPS en teléfonos modestos.** El teléfono de referencia es el TECNO CK6n (Helio G85, Mali-G52). La APK 0.2.4 da ≈ 22 FPS con ≈ 44 ms de CPU por frame. Dónde investigar y en qué orden: [ROADMAP](ROADMAP.md).
 
+**2026-12-20:** la pila x87 virtual con vcache (`pcode2c --x87-virtual-stack --x87-value-cache`) **dobla los FPS**: 21,4 → 42,2 FPS y 45,1 → 22,9 ms de CPU por frame, en un A/B/A/B válido con imagen idéntica. Falta probar el juego más allá de la escena fija antes de activarla por defecto. Para 60 FPS quedan ≈ 6 ms por frame.
+
 ## Qué funciona
 
 | Área | Estado |
