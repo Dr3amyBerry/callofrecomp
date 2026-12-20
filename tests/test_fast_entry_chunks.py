@@ -131,6 +131,50 @@ class CompiledDifferentialTests(unittest.TestCase):
             pcode2c.CHUNK = saved
         self.assertGreater(pruned, total // 5, "random programs never pruned dispatch entries")
 
+    def test_combines_with_x87_virtual_stack_and_value_cache(self):
+        import test_x87_virtual_stack as x87
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        saved = pcode2c.CHUNK
+        pcode2c.CHUNK = 8
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                for seed in range(8):
+                    insns = x87.build_program(random.Random(seed))
+                    sources = []
+                    for ident, fast in (("bas", None), ("can", "all")):
+                        parts, _, unsupported = pcode2c.generate(
+                            insns, {}, PE, "T.exe", ident, parts=1, x87_virtual_stack=True,
+                            x87_value_cache=True, fast_entry_chunks=fast,
+                            function_entries=[insns[0][0]])
+                        self.assertFalse(unsupported)
+                        sources.append(parts[0])
+                    self.assertIn("_fast_spaces(", sources[1])
+                    count = len(insns)
+                    n = (count + 7) // 8
+                    decls = "".join(f"void {i}_chunk_{k}(void);" for i in ("bas", "can") for k in range(n))
+                    starts = [insns[k * 8][0] for k in range(n)]
+                    ends = [insns[min(k * 8 + 7, count - 1)][0] + 1 for k in range(n)]
+                    harness = x87.HARNESS % dict(
+                        decls=decls, n=n, count=count, first=insns[0][0], trials=2000,
+                        base=",".join(f"bas_chunk_{k}" for k in range(n)),
+                        cand=",".join(f"can_chunk_{k}" for k in range(n)),
+                        starts=",".join(f"{s}u" for s in starts),
+                        ends=",".join(f"{e}u" for e in ends))
+                    source = Path(directory) / f"v{seed}.c"
+                    source.write_text("\n".join(sources) + harness)
+                    exe = Path(directory) / f"v{seed}.exe"
+                    for opt, strict in (("-O0", ["-DSTRICT"]), ("-O2", [])):
+                        p = subprocess.run([cc, opt, *strict, "-I" + str(ROOT / "tools/recomp"), str(source),
+                                            "-lm", "-o", str(exe)], capture_output=True, text=True,
+                                           timeout=120)
+                        self.assertEqual(p.returncode, 0, p.stderr[:2000])
+                        q = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+                        self.assertEqual(q.returncode, 0, f"seed {seed} {opt}: {q.stdout} {q.stderr[:500]}")
+        finally:
+            pcode2c.CHUNK = saved
+
 
 if __name__ == "__main__":
     unittest.main()
