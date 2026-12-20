@@ -100,9 +100,23 @@ def validate_saves(saves: dict) -> None:
             raise ValueError('Unsafe save path or invalid save hash')
 
 
+def profile_files(scene_profile: Path) -> dict:
+    """Pin every file of a scene profile (<dir>/profile/...) to its device path."""
+    root = (scene_profile / 'profile').resolve(strict=True)
+    files = {}
+    for path in sorted(p for p in root.rglob('*') if p.is_file()):
+        rel = path.relative_to(root).as_posix()
+        if not re.fullmatch(r'[A-Za-z0-9_./-]{1,200}', rel) or '..' in rel.split('/'):
+            raise ValueError('Unsupported scene profile path: ' + rel)
+        files['files/profile/' + rel] = {'path': str(path), 'sha256': sha(path)}
+    if not files:
+        raise ValueError('Empty scene profile')
+    return files
+
+
 def prepare_plan(*, run: Path, baseline: Path, candidate: Path, restore: Path,
                  protected_files: Path, scene_reference: Path, serial: str,
-                 reference_fps: float) -> Path:
+                 reference_fps: float, scene_profile: Path | None = None) -> Path:
     if not __debug__:
         raise RuntimeError('Do not use optimized Python')
     run = validate_run(run)
@@ -124,8 +138,13 @@ def prepare_plan(*, run: Path, baseline: Path, candidate: Path, restore: Path,
     scene_reference = scene_reference.resolve(strict=True)
     scene = {'path': str(scene_reference), 'sha256': sha(scene_reference),
              'fingerprint': _fingerprint(scene_reference.read_bytes())}
+    profile = profile_files(scene_profile) if scene_profile is not None else {}
+    for path, expected in saves.items():
+        if path in profile and profile[path]['sha256'] != expected:
+            raise ValueError('Scene profile and protected save disagree: ' + path)
     plan = {'schema': 1, 'run': str(run), 'serial': serial, 'package': PACKAGE,
             'order': list(LABELS), 'artifacts': artifacts, 'protected_saves': saves,
+            'profile_files': profile,
             'scene': scene, 'reference_fps': reference_fps,
             'navigation': 'tecno-release024-training-checkpoint-2026-10-15',
             'source_sha256': {p.relative_to(ROOT).as_posix(): sha(p) for p in SOURCES},
@@ -159,7 +178,7 @@ def load_plan(path: Path) -> dict:
             raise ValueError('Pinned APK hash/identity mismatch: ' + item['path'])
     if len({item['manifest_sha256'] for item in plan['artifacts'].values()}) != 1:
         raise ValueError('APK manifests differ from the pinned restoration package')
-    for item in (plan['scene'],):
+    for item in (plan['scene'], *plan.get('profile_files', {}).values()):
         if sha(Path(item['path'])) != item['sha256']:
             raise ValueError('Pinned input hash mismatch: ' + item['path'])
     # Recompute the reference; never trust an independently edited fingerprint.
@@ -379,12 +398,42 @@ class Runner:
             report['capture_error'] = type(exc).__name__ + ': ' + str(exc)
         write_json(self.run / 'metrics' / (label + '-warmup-rejected.json'), report)
 
+    def restore_profile(self) -> None:
+        """Copy the pinned scene profile (config + saves) into the app before launch.
+
+        A device file that differs from the fixture is first copied into this
+        run (raw/device-backup/) so no user save is ever lost.
+        """
+        for device_path, item in self.plan.get('profile_files', {}).items():
+            try:  # `adb shell` propagates the exit status; `exec-out` does not
+                self.adb('shell', 'run-as', PACKAGE, 'ls', device_path, timeout=20)
+                current = self.adb('exec-out', 'run-as', PACKAGE, 'cat', device_path)
+            except subprocess.CalledProcessError:
+                current = None
+            if current is not None and hashlib.sha256(current).hexdigest() != item['sha256']:
+                backup = self.run / 'raw' / 'device-backup' / device_path
+                if not backup.exists():
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    backup.write_bytes(current)
+            remote = '/data/local/tmp/codrecomp-profile-' + uuid.uuid4().hex
+            self.adb('push', item['path'], remote, timeout=60)
+            try:
+                self.adb('shell', 'chmod', '644', remote)
+                self.adb('shell', 'run-as', PACKAGE, 'mkdir', '-p', str(PurePosixPath(device_path).parent))
+                self.adb('shell', 'run-as', PACKAGE, 'cp', remote, device_path)
+            finally:
+                self.adb('shell', 'rm', '-f', remote, timeout=20)
+            copied = hashlib.sha256(self.adb('exec-out', 'run-as', PACKAGE, 'cat', device_path)).hexdigest()
+            if copied != item['sha256']:
+                raise RuntimeError('Scene profile copy mismatch: ' + device_path)
+
     def stage(self, label: str) -> str:
         self.savecheck()
         self.battery()
         self.adb('shell', 'am', 'force-stop', PACKAGE)
         write_text(self.run / 'logs' / (label + '-previous.log'), self.log())
         self.install(self.plan['artifacts'][label[0]])
+        self.restore_profile()
         # Only this disposable log is removed; no saves/configuration are written.
         self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', LOG)
         self.adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.LauncherActivity')
@@ -510,6 +559,8 @@ def main():
     prepare = commands.add_parser('prepare', help='Offline only; never invokes ADB')
     for name in ('run', 'baseline', 'candidate', 'restore', 'protected-files', 'scene-reference'):
         prepare.add_argument('--' + name, type=Path, required=True)
+    prepare.add_argument('--scene-profile', type=Path,
+                         help='fixture dir with profile/ (config, saves) restored before every stage')
     prepare.add_argument('--serial', required=True)
     prepare.add_argument('--reference-fps', type=float, required=True)
     execute = commands.add_parser('run', help='Connect/install/measure/restore on the specified physical device')

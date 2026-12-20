@@ -369,6 +369,44 @@ class ABABTests(unittest.TestCase):
         self.assertEqual(result['status'], 'critical_restore_failure')
         self.assertFalse(result['restored'])
 
+    def test_scene_profile_is_pinned_restored_and_backs_up_device_files(self):
+        profile = Path(self.temp.name) / "scene"
+        (profile / 'profile/main/save').mkdir(parents=True)
+        (profile / 'profile/main/config.cfg').write_bytes(b'seta g_lastSaveGame "save\\\\heavy.svg"\n')
+        (profile / 'profile/main/save/heavy.svg').write_bytes(b'heavy-save')
+        plan = abab.load_plan(self.prepare(scene_profile=profile))
+        self.assertEqual(sorted(plan['profile_files']),
+                         ['files/profile/main/config.cfg', 'files/profile/main/save/heavy.svg'])
+        device = {'files/profile/main/config.cfg': b'user-config'}
+        pushed = {}
+        runner = abab.Runner(plan)
+
+        def adb(*args, **kwargs):
+            if args[:3] == ('shell', 'run-as', abab.PACKAGE) and args[3] == 'ls':
+                if args[4] not in device:
+                    raise subprocess.CalledProcessError(1, args)
+                return b''
+            if args[:4] == ('exec-out', 'run-as', abab.PACKAGE, 'cat'):
+                return device[args[4]]
+            if args[0] == 'push':
+                pushed[args[2]] = Path(args[1]).read_bytes()
+                return b''
+            if args[:3] == ('shell', 'run-as', abab.PACKAGE) and args[3] == 'cp':
+                device[args[5]] = pushed[args[4]]
+                return b''
+            if args[:2] in (('shell', 'chmod'), ('shell', 'rm')) or args[3:4] == ('mkdir',):
+                return b''
+            raise AssertionError(args)
+        runner.adb = adb
+        runner.restore_profile()
+        self.assertEqual(device['files/profile/main/save/heavy.svg'], b'heavy-save')
+        self.assertTrue(device['files/profile/main/config.cfg'].startswith(b'seta g_lastSaveGame'))
+        backup = self.run / 'raw/device-backup/files/profile/main/config.cfg'
+        self.assertEqual(backup.read_bytes(), b'user-config')
+        (profile / 'profile/main/save/heavy.svg').write_bytes(b'tampered')
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            abab.load_plan(self.run / 'reports/abab-plan.json')
+
     def test_hot_battery_is_allowed_unless_android_throttles(self):
         runner = abab.Runner(abab.load_plan(self.prepare()))
         thermal = {'status': b'0'}
