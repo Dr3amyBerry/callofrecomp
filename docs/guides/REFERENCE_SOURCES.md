@@ -82,3 +82,19 @@ public references
 ```
 
 This policy is intended to gain the speed advantage of existing public research without contaminating the project with false assumptions.
+
+## Pinned reference checkouts
+
+Kept locally under `.local/references/` only when small and in use; anything
+else can be re-cloned at the exact revision below (`git clone URL && git checkout REV`).
+All are research references only: never copy their code into this MIT project.
+
+| Name | URL | Revision | Local | Use |
+| --- | --- | --- | --- | --- |
+| ioq3 | https://github.com/ioquake/ioq3.git | `87a99d18206e878a20289f05ac3c16005dcae5c3` | kept | Q3 BSP, collision traces, visibility: identify hot engine functions |
+| iocod | https://github.com/KILLTUBE/iocod.git | `f8da04bd8ac5efd2b8aa4c21cf7d94d4e16a15f8` | kept | CoD1 compatibility reference |
+| opencod1 | https://github.com/opencod1/opencod1.git | `718e994af62ca2cbc79d911bab73c445637b94e7` | kept | CoD1 reference |
+| qemu (TCG) | https://github.com/qemu/qemu.git | `8ee6c77176cfee03be0ec7665b6652b2f31f1531` | kept | x86 translation techniques (flags, block linking) |
+| Quake3e | https://github.com/ec-/Quake3e.git | `fe07ae0eb34aad954715c74ec0cd76baa48a0419` | removed | Q3 renderer reference |
+| openmohaa | https://github.com/openmoh/openmohaa.git | `a2f340195975f4f042e28a60b62561dd9a0b2700` | removed | id Tech 3 derivative reference |
+| gl4es | https://github.com/ptitSeb/gl4es.git | `ec16bedd8819c475326f4f1a3063772c6d986e06` | build dependency | Same pin as `build_android.py` |
