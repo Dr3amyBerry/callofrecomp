@@ -96,6 +96,13 @@
       "direct_branch": "0x004DC13E",
       "confidence": "observed",
       "reason": "Original JE targets this instruction after GL client array setup; reached after mission click but marked as data."
+    },
+    {
+      "address": "0x00514450",
+      "instruction": "RET",
+      "callback_assignment": "0x00514C8B",
+      "confidence": "observed",
+      "reason": "Original instruction at 0x00514C8B stores this return-only callback (MOV dword [EBX], 0x514450); it runs right after G_SaveGame. Missing translation aborted a manual save on the TECNO (FATAL pc=00514450, 2026-12-20). Bytes verified: C3 followed by NOP padding up to 0x00514460."
     }
   ],
   "export_arguments": [
@@ -125,6 +132,8 @@
     "--code-entry",
     "0x004DBE17",
     "--code-entry",
-    "0x004DC14B"
+    "0x004DC14B",
+    "--code-entry",
+    "0x00514450"
   ]
 }

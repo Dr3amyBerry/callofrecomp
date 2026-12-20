@@ -13,7 +13,7 @@ class RegenerateTests(unittest.TestCase):
     def test_modules_match_published_part_layout(self):
         self.assertEqual({k: v[1] for k, v in regenerate.MODULES.items()},
                          {"codsp": 12, "gamex86": 8, "cgamex86": 4, "uix86": 1})
-        self.assertEqual(regenerate.MODULES["codsp"][3], 333208)
+        self.assertEqual(regenerate.MODULES["codsp"][3], 333209)
 
     def test_export_arguments_come_from_verified_entries(self):
         codsp = regenerate.export_arguments("analysis/recomp_verified_code_entries.json")
