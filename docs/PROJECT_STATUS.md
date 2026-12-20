@@ -17,6 +17,7 @@ Actualizado: 2026-12-20.
 | Controles | RetroTouch con editor de disposición. APUNTAR usa `toggle cl_run` (`756cc8c`). Verificado en el TECNO el 2026-12-20: el menú original muestra «Activar apuntar con la vista: Ratón derecho», que es el botón que envía AIM. Sin soporte de mando. |
 | Idioma de la app | Español en dispositivos `es-*`, inglés en el resto (`756cc8c`). Launcher y controles verificados en inglés en el TECNO. Los textos del juego vienen de los PK3 del usuario. |
 | Instalación | Solo los binarios 1.5 exactos (Deluxe Edition en español); SHA-256 en el README. |
+| Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 409 Python (11 omitidos), tests JVM de Android y CTest. |
 
 ## Bloqueos actuales
