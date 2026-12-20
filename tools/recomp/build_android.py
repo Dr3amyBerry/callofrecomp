@@ -24,6 +24,44 @@ def run(*args, **kwargs):
     subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 
+KEYSTORE_ENV = "CALLOFRECOMP_KEYSTORE"
+
+
+def default_keystore(root):
+    """The signing key lives outside the repository and its regenerable folders.
+
+    Every published APK must carry the same key: an APK signed with a new key
+    cannot update an installed copy, so users would uninstall and lose saves.
+    The original key was lost with ignored build folders on 2026-12-19.
+    """
+    configured = os.environ.get(KEYSTORE_ENV)
+    if configured:
+        return Path(configured)
+    return root.parent / "callofrecomp-backup-key" / "callofrecomp-debug.keystore"
+
+
+def ensure_keystore(key, root, *, create, keytool=None, env=None):
+    """Return the existing key; only --new-keystore may create one, never silently."""
+    key = Path(key).resolve()
+    if key.is_relative_to(Path(root).resolve()):
+        raise SystemExit(f"Keep the signing keystore outside the repository: {key}")
+    if key.is_file():
+        if create:
+            raise SystemExit(f"--new-keystore refused: {key} already exists")
+        return key
+    if not create:
+        raise SystemExit(
+            f"Signing keystore not found: {key}\n"
+            "Restore it from backup, set CALLOFRECOMP_KEYSTORE or pass --keystore. "
+            "APKs signed with a new key cannot update installed copies; use "
+            "--new-keystore only to start a new key deliberately.")
+    key.parent.mkdir(parents=True, exist_ok=True)
+    run(keytool, "-genkeypair", "-keystore", key, "-storepass", "android",
+        "-keypass", "android", "-alias", "androiddebugkey", "-keyalg", "RSA", "-keysize", "2048",
+        "-validity", "10000", "-dname", "CN=Android Debug,O=CallofRecomp,C=US", env=env)
+    return key
+
+
 def latest(parent):
     dirs = [d for d in parent.iterdir() if d.is_dir()]
     if not dirs:
@@ -105,6 +143,11 @@ def main():
     parser.add_argument("--x87-fcom-fastpath", action="store_true",
                         help="experiment: fuse verified CoDSP p1/p8 x87 compare/status/pop blocks; default OFF")
     parser.add_argument("--package-only", action="store_true")
+    parser.add_argument("--keystore", type=Path,
+                        help="signing keystore outside the repo (default: $CALLOFRECOMP_KEYSTORE or "
+                             "../callofrecomp-backup-key/callofrecomp-debug.keystore)")
+    parser.add_argument("--new-keystore", action="store_true",
+                        help="deliberately create the keystore; APKs with a new key cannot update installs")
     parser.add_argument("--native-x87-region", type=Path, help="WSA experiment: verified original PE for private binary80 region")
     parser.add_argument("--wsa-cumulative", action="store_true",
                         help="WSA bundle: native x87, copy32, strict renderer/visibility O2, NaN/f2d/FCOM and dispatch cache; requires --native-x87-region PE")
@@ -251,6 +294,9 @@ def main():
     if not args.sdk or not args.java:
         parser.error("Set ANDROID_HOME and JAVA_HOME, or pass --sdk and --java")
     root = Path(__file__).resolve().parents[2]
+    if not args.new_keystore:
+        # Fail before a long native build, not at signing time.
+        ensure_keystore(args.keystore or default_keystore(root), root, create=False)
     sdk, java = args.sdk.resolve(), args.java.resolve()
     ndk = args.ndk.resolve() if args.ndk else latest(sdk / "ndk")
     build_tools = latest(sdk / "build-tools")
@@ -471,12 +517,8 @@ def main():
                         raise SystemExit(f"ELF LOAD segment lacks 16-KiB alignment: {library}")
             apk.write(library, f"lib/{args.abi}/lib{name}.so", compress_type=zipfile.ZIP_STORED)
     run(build_tools / f"zipalign{exe}", "-f", "-P", "16", "4", unsigned, aligned)
-    key = root / "build-android-package/debug.keystore"
-    key.parent.mkdir(exist_ok=True)
-    if not key.exists():
-        run(java / f"bin/keytool{exe}", "-genkeypair", "-keystore", key, "-storepass", "android",
-            "-keypass", "android", "-alias", "androiddebugkey", "-keyalg", "RSA", "-keysize", "2048",
-            "-validity", "10000", "-dname", "CN=Android Debug,O=CallofRecomp,C=US", env=env)
+    key = ensure_keystore(args.keystore or default_keystore(root), root,
+                          create=args.new_keystore, keytool=java / f"bin/keytool{exe}", env=env)
     label = "arm64" if args.abi == "arm64-v8a" else args.abi
     output = root / f"recomp_out/callofrecomp-{label}-debug.apk"
     run(build_tools / f"apksigner{batch}", "sign", "--ks", key, "--ks-pass", "pass:android",

@@ -154,8 +154,11 @@ python tools/recomp/build_android.py --sdk /ruta/Android/Sdk --ndk /ruta/ndk --j
 ```
 
 El builder fija las dependencias SDL2, gl4es y RetroTouch, comprueba la firma y la
-alineación de las librerías nativas. La build actual usa una clave local de
-desarrollo. La web está en `web/dist/`, no necesita dependencias ni backend y
+alineación de las librerías nativas. La clave de firma vive **fuera del repositorio**
+(`../callofrecomp-backup-key/callofrecomp-debug.keystore`, o `CALLOFRECOMP_KEYSTORE`
+/ `--keystore`); el builder se detiene si falta y nunca la regenera solo. Desde la
+v0.2.5 las APK usan una clave nueva: la clave de la v0.2.0–v0.2.4 se perdió, así
+que una APK nueva no puede actualizar una instalación 0.2.4. La web está en `web/dist/`, no necesita dependencias ni backend y
 puede servirse con `python -m http.server 8080 --directory web/dist`.
 
 El mapa de carpetas, las referencias descargadas y el acceso al perfilador están
