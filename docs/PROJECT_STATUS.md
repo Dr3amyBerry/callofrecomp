@@ -12,20 +12,20 @@ Actualizado: 2026-12-20.
 | --- | --- |
 | Android ARM64 | Arranque, menús originales, entrenamiento y gameplay en teléfono real. La campaña completa no está verificada. |
 | WSA x86_64 | APK separada con `--wsa-release`. Secundario. |
-| Controles | RetroTouch con editor de disposición. APUNTAR usa `toggle cl_run` (arreglado en `756cc8c`; falta probarlo en el juego). Sin soporte de mando. |
-| Idioma de la app | Español en dispositivos `es-*`, inglés en el resto (`756cc8c`). Los textos del juego vienen de los PK3 del usuario. |
+| Controles | RetroTouch con editor de disposición. APUNTAR usa `toggle cl_run` (`756cc8c`). Verificado en el TECNO el 2026-12-20: el menú original muestra «Activar apuntar con la vista: Ratón derecho», que es el botón que envía AIM. Sin soporte de mando. |
+| Idioma de la app | Español en dispositivos `es-*`, inglés en el resto (`756cc8c`). Launcher y controles verificados en inglés en el TECNO. Los textos del juego vienen de los PK3 del usuario. |
 | Instalación | Solo los binarios 1.5 exactos (Deluxe Edition en español); SHA-256 en el README. |
-| Tests | 415 Python (11 omitidos), tests JVM de Android y CTest. |
+| Tests | 409 Python (11 omitidos), tests JVM de Android y CTest. |
 
 ## Bloqueos actuales
 
-1. **`recomp_out/` está vacío.** El C generado y los `.pcode` se borraron el 2026-12-19. No se puede compilar ninguna APK hasta regenerarlos (paso 0 del [ROADMAP](ROADMAP.md)).
+1. **`recomp_out/` está vacío.** El C generado y los `.pcode` se borraron el 2026-12-19. Solo se pueden empaquetar APK con código nativo ya compilado (`--package-only`).
 2. **Clave de firma nueva.** La clave de la v0.2.0–v0.2.4 se perdió. La nueva está fuera del repo, en `../callofrecomp-backup-key/` (ver README). La 0.2.5 no podrá instalarse encima de la 0.2.4: hay que avisarlo en las notas de la versión.
-3. **TECNO sin la app.** Para medir hay que reinstalar, copiar los archivos del juego (≈ 1,2 GB; el teléfono tiene ≈ 10 GB libres) y restaurar la partida fijada desde `.local/fixtures/`.
+3. **Regenerar `recomp_out/`** sigue siendo necesario para cualquier cambio de código nativo (todo el [ROADMAP](ROADMAP.md)).
 
 ## Pendiente para la 0.2.5
 
-- Regenerar `recomp_out/` y compilar con la clave nueva.
-- Probar en el juego APUNTAR y el idioma de la interfaz.
+- APK candidata ARM64 lista sin regenerar: `--package-only` con el `libmain` de la build base del 2026-10-24 (flags por defecto de `main`, idéntico byte a byte), el Java actual y la clave nueva (SHA-256 `9632b4a5…`). Instalada y probada en el TECNO.
+- La APK x86_64 se puede hacer igual, con las librerías de la 0.2.4 WSA.
 - Escribir las notas de la versión, incluido el cambio de firma.
 - Responder los issues: #1, #2, #4 y #5 quedan resueltos o documentados. Siguen abiertos #3 (mando) y #6 (United Offensive, no planeado).
