@@ -231,9 +231,22 @@ class Runner:
     def battery(self, minimum_level: int = 25) -> dict:
         data = parse_battery(self.adb('shell', 'dumpsys', 'battery').decode())
         level, temperature = data['battery_level_pct'], data['battery_temperature_c']
-        if level is None or temperature is None or level < minimum_level or temperature > 40:
+        # Battery temperature is recorded, not capped: Android's own thermal
+        # status decides whether the phone is throttling (see thermal()).
+        if level is None or temperature is None or level < minimum_level:
             raise RuntimeError('Battery/temperature missing or outside measurement conditions')
+        self.thermal()
         return data
+
+    def thermal(self) -> int:
+        text = self.adb('shell', 'dumpsys', 'thermalservice', timeout=20).decode(errors='replace')
+        match = re.search(r'Thermal Status:\s*(\d+)', text)
+        if not match:
+            raise RuntimeError('Android thermal status unavailable')
+        status = int(match[1])
+        if status != 0:
+            raise RuntimeError(f'Android reports thermal throttling (status {status})')
+        return status
 
     def preflight(self) -> None:
         if self.adb('get-serialno').decode().strip() != self.plan['serial']:

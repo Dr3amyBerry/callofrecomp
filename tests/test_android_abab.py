@@ -259,6 +259,8 @@ class ABABTests(unittest.TestCase):
                 return ('Active install sessions:\n' + active + 'Historical install sessions:\n' + historical).encode()
             if args[:3] == ('shell', 'dumpsys', 'battery'):
                 return b'temperature: 390\nlevel: 80\n'
+            if args[:3] == ('shell', 'dumpsys', 'thermalservice'):
+                return b'IsStatusOverride: false\nThermal Status: 0\n'
             if args[:2] == ('shell', 'pidof'):
                 return b'1234\n'
             if args[:2] == ('exec-out', 'screencap'):
@@ -366,6 +368,26 @@ class ABABTests(unittest.TestCase):
         result = json.loads((self.run / 'reports/abab-result.json').read_text())
         self.assertEqual(result['status'], 'critical_restore_failure')
         self.assertFalse(result['restored'])
+
+    def test_hot_battery_is_allowed_unless_android_throttles(self):
+        runner = abab.Runner(abab.load_plan(self.prepare()))
+        thermal = {'status': b'0'}
+
+        def adb(*args, **kwargs):
+            if args[:3] == ('shell', 'dumpsys', 'battery'):
+                return b'temperature: 450\nlevel: 80\n'
+            if args[:3] == ('shell', 'dumpsys', 'thermalservice'):
+                return b'Thermal Status: ' + thermal['status'] + b'\n'
+            raise AssertionError(args)
+        runner.adb = adb
+        self.assertEqual(runner.battery()['battery_temperature_c'], 45.0)
+        thermal['status'] = b'2'
+        with self.assertRaisesRegex(RuntimeError, 'throttling'):
+            runner.battery()
+        runner.adb = lambda *args, **kwargs: (b'temperature: 300\nlevel: 80\n'
+                                              if args[:3] == ('shell', 'dumpsys', 'battery') else b'')
+        with self.assertRaisesRegex(RuntimeError, 'thermal status unavailable'):
+            runner.battery()
 
     def test_unknown_battery_state_is_rejected(self):
         runner = abab.Runner(abab.load_plan(self.prepare()))
