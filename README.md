@@ -143,6 +143,30 @@ puede servirse con `python -m http.server 8080 --directory web/dist`.
 El mapa de carpetas, las referencias descargadas y el acceso al perfilador están
 en [Entorno local de trabajo](docs/WORKSPACE.md).
 
-Call of Duty y sus recursos pertenecen a sus respectivos titulares. Este proyecto
-no está afiliado a Activision. Las licencias de las dependencias se incluyen en
-el APK y se detallan en el [registro técnico](docs/history/PROGRESS_LOG.md).
+## Licencia / License
+
+**ES:** El código propio de CallofRecomp (herramientas de análisis y
+recompilación, runtime, app Android, empaquetador web, pruebas y documentación)
+se publica bajo la [licencia MIT](LICENSE). Si redistribuyes o modificas este
+código, conserva el aviso de copyright y la licencia.
+
+La licencia **no cubre** *Call of Duty*, sus ejecutables, DLL, PK3 ni recursos,
+ni el código generado a partir de ellos (por ejemplo, `recomp_out/`). Todo ello
+pertenece a sus respectivos titulares. Este proyecto no está afiliado a
+Activision ni cuenta con su respaldo. El código de terceros conserva su propia
+licencia: SDL2 (zlib), gl4es (MIT), RetroTouch (MIT) y minimp3
+([`tools/recomp/third_party/minimp3`](tools/recomp/third_party/minimp3/LICENSE)).
+Las licencias de las dependencias se incluyen en el APK y se detallan en el
+[registro técnico](docs/history/PROGRESS_LOG.md).
+
+**EN:** CallofRecomp's own code (analysis and recompilation tools, runtime,
+Android app, web packager, tests and documentation) is released under the
+[MIT License](LICENSE). If you redistribute or modify it, keep the copyright
+notice and license.
+
+The license **does not cover** *Call of Duty*, its executables, DLLs, PK3s or
+assets, nor any code generated from them (for example, `recomp_out/`). These
+belong to their respective owners. This project is not affiliated with or
+endorsed by Activision. Third-party code keeps its own license: SDL2 (zlib),
+gl4es (MIT), RetroTouch (MIT) and minimp3
+([`tools/recomp/third_party/minimp3`](tools/recomp/third_party/minimp3/LICENSE)).
