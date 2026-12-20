@@ -33,7 +33,7 @@ Verified baseline from the supplied installation:
 - The engine contains OpenGL initialization/extension strings and loads several Windows-specific system/audio APIs.
 - The native VM loader, VM call wrapper, and all three module-to-engine syscall dispatchers have now been located and mapped.
 
-See [`PROGRESS.md`](../history/PROGRESS_LOG.md) for the living project status, autonomy rules, blockers, and tool requirements.
+See [`PROJECT_STATUS.md`](../PROJECT_STATUS.md) for the current status and [`AGENTS.md`](../../AGENTS.md) for working rules.
 
 Technical references: [`analysis/initial_findings.md`](../../analysis/initial_findings.md), [`analysis/vm_abi_findings.md`](../../analysis/vm_abi_findings.md), [`analysis/engine_vm_findings.md`](../../analysis/engine_vm_findings.md), [`analysis/game_syscall_findings.md`](../../analysis/game_syscall_findings.md), [`analysis/opengl_loader_findings.md`](../../analysis/opengl_loader_findings.md), and [`docs/ROADMAP.md`](../ROADMAP.md).
 
@@ -125,12 +125,8 @@ For the verified 1.5 single-player baseline, this reads the numbered engine
 dispatcher handlers and records **direct argument-slot references** and
 **conservative EAX return shapes**, without guessing types or hidden arguments.
 
-```bash
-python tools/syscall_signature_probe.py originals/CoDSP.exe \
-  --callback-va 0x0044A2F0 \
-  --start-id 20 --end-id 43 \
-  --json analysis/local/game_sp_abi_20_43.json
-```
+The probe script was removed on 2026-12-20 (it remains in git history); its
+findings are kept below.
 
 This phase documents seven independently matched syscall IDs while retaining
 unknown identifiers for the others. See
@@ -318,7 +314,7 @@ limits and next steps.
 
 The portable `codrecomp_searchpath_order` library independently models one
 verified searchpath insertion function from the original executable. It is
-fingerprinted by `tools/searchpath_order_probe.py` and covered by CTest.
+covered by CTest.
 This **does not yet define full PK3 loading precedence**, so it is not wired
 into the VFS until all node constructors and classification rules are mapped.
 See [searchpath insertion evidence](../../analysis/searchpath_insertion.md).
@@ -343,7 +339,7 @@ remains outside Git.
 
 ### Startup searchpath discovery (partial)
 
-`tools/searchpath_startup_probe.py` fingerprints an original CoD 1.5 SP
+A removed probe (see git history) fingerprinted an original CoD 1.5 SP
 function which first calls an engine helper with zero-valued selectors and
 then scans indices **13 down to 0** with another selector. This does not
 establish complete PK3 mount priority or locale overlay behavior.
@@ -351,7 +347,7 @@ See [the startup scan evidence](../../analysis/searchpath_startup_scan.md).
 
 ### Localized PK3 and language metadata (verified)
 
-The new `tools/searchpath_localization_probe.py` extracts the exact 14-entry
+A removed probe (see git history) extracted the exact 14-entry
 language table from the pinned PC 1.5 SP binary. It independently confirms
 that searchpath node `+0x0C` marks localized content and `+0x10` holds
 a language index (**Spanish = 4**). PK3/directory object pointers occupy
@@ -384,8 +380,7 @@ option, generated code is unchanged.
 Existing `cpu sample: chunk` records from opt-in profiles can be correlated
 with these maps by `tools/recomp/analyze_guest_hotspots.py`. This does
 **not** recover function ownership or measure per-function CPU times.
-Reproduction commands, verified aggregate results, external references and
-remaining research: [2026-10-14 function-level performance report](../performance/cpu/FUNCTION_LEVEL_PERFORMANCE_2026-10-14.md).
+Current hot-spot findings are summarized in [ROADMAP](../ROADMAP.md).
 
 ## Original Ghidra body ownership and ARM64 symbolization (opt-in, 2026-10-14)
 
@@ -402,11 +397,10 @@ ELF-PC TSV or a symbolized C source-line TSV. Its inline-aware
 `llvm-addr2line -a -f -i` resolution maps native locations to generated
 x86 labels, then to Ghidra B bodies where uniquely known. It reports
 unresolved, ambiguous and unmapped buckets rather than assigning
-fictional CPU cost. See [full directions and verified private aggregate
-counts](../performance/cpu/FUNCTION_LEVEL_PERFORMANCE_2026-10-14.md). Do not publish raw
+fictional CPU cost. Do not publish raw
 function ranges, proprietary P-code, native address traces or personal
 original game resources.
 
 ## Informes de FPS de un teléfono Android real (2026-10-14)
 
-La herramienta tools/recomp/analyze_frame_stats.py analiza dos registros privados opt-in de frame stats y compara medianas de ventanas de aproximadamente un segundo, sin confundirlas con percentiles de frames. Las primeras pruebas físicas TECNO CK6n, atribución Simpleperf a Ghidra, comparativas negativas de -O2/-Oz y calidad Ligero, así como las reglas de identidad del binario, están documentadas en [auditoría TECNO ARM64](../performance/tecno/TECNO_CK6N_ARM64_PERF_2026-10-14.md).
+La herramienta tools/recomp/analyze_frame_stats.py analiza dos registros privados opt-in de frame stats y compara medianas de ventanas de aproximadamente un segundo, sin confundirlas con percentiles de frames. El perfil físico vigente del TECNO y su lectura están en [ROADMAP](../ROADMAP.md).

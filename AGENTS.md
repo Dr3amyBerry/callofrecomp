@@ -1,51 +1,70 @@
-# Reglas de trabajo (vigentes desde 2026-10-23)
+# Reglas de trabajo (vigentes desde 2026-12-20)
 
 ## Objetivo
 
-**Call of Duty recompilado jugable a 60 FPS en teléfonos modestos.** Referencia física: TECNO CK6n (MT6768 / Helio G85, ARM64, Mali-G52). Punto de partida medido: APK 0.2.4 ≈ 22 FPS, ≈ 44 ms CPU/frame. Meta: ≤ 16,7 ms CPU/frame sin bajar calidad. WSA x86_64 (120 FPS) es secundario.
+**Call of Duty 1.5 recompilado y jugable a 60 FPS en teléfonos modestos.**
 
-Para llegar no bastan microajustes de un 1 %. La prioridad son **bloques grandes** que cambien el coste estructural de la traducción y del renderer. Los microajustes se conservan como opt-in si son correctos, pero no marcan la agenda.
+- Referencia física: TECNO CK6n (MT6768 / Helio G85, ARM64, Mali-G52).
+- Punto de partida: APK 0.2.4 ≈ 22 FPS, ≈ 44 ms de CPU por frame.
+- Meta: ≤ 16,7 ms de CPU por frame sin bajar calidad.
+- WSA x86_64 es secundario.
 
-## Prioridades (en orden)
+El perfil dice que el juego está limitado por CPU: el 86 % del hilo del juego es código x86 traducido. El orden de trabajo está en [docs/ROADMAP.md](docs/ROADMAP.md):
 
-1. **Medir antes de optimizar.** Perfil simpleperf del TECNO con símbolos y reparto de los 44 ms (código traducido, x87, dispatch, renderer/gl4es, driver). Ninguna línea de trabajo sin un hot spot que la justifique.
-2. **Bloques grandes de traducción** (`tools/recomp/pcode2c.py`):
-   - promoción de registros guest a locales C dentro de función/región;
-   - pila x87 en `double` dentro de función/región, sin ida y vuelta binary80;
-   - eliminación global de flags y escrituras muertas;
-   - llamadas directas entre funciones conocidas.
-3. **Renderer nativo (HLE).** Se permite sustituir la ruta GL1 traducida + gl4es por un renderer GLES3 nativo con batching, siempre que la imagen sea equivalente.
-4. Microajustes opt-in.
+1. regenerar `recomp_out/`;
+2. podar los puntos de entrada del `switch`;
+3. registros, flags y x87 en variables locales;
+4. llamadas directas;
+5. HLE solo después.
+
+Los microajustes no marcan la agenda.
 
 ## Correctitud: equivalencia observable
 
-- La referencia es el **comportamiento observable del juego x86**: lógica, física, IA, guardados, audio e imagen. No se exige bit-exactitud x87 interna. La ruta ARM64 actual ya hace la aritmética x87 en `double` (ver `recomp_rt.h`), así que exigir binary80 exacto solo bloqueaba el trabajo.
+- La referencia es el **comportamiento observable del juego x86**: lógica, física, IA, guardados, audio e imagen. No se exige que el x87 interno sea bit a bit idéntico.
 - Toda transformación debe pasar:
-  - los oráculos diferenciales existentes (Unicorn, `verify_*`) en las funciones afectadas;
-  - tests unitarios;
-  - una comprobación en juego: misma escena o partida con imagen equivalente (`scene_fingerprint.py`) y sin cambios en partidas ni en lógica.
-- Son bloqueo, no «mejora pequeña»: corrupción de saves, crash, divergencia visible de lógica o física, regresión visual.
-- `--hot-x87-transform` y CFG14 siguen bloqueados mientras sus divergencias float32 conocidas no se resuelvan. Se pueden reabrir con evidencia nueva.
+  - los oráculos diferenciales (Unicorn) de las funciones afectadas;
+  - los tests;
+  - una comprobación en el juego, misma escena y con imagen equivalente.
+- Bloquean, no son «mejora pequeña»: corrupción de partidas, crash, divergencia visible de lógica o física, regresión visual.
+- `--hot-x87-transform` y CFG14 siguen bloqueados por corrección.
 
 ## Forma de trabajar
 
-- **Todo en `main`.** Nada de subramas ni worktrees. Cada bloque terminado y verificado lleva commit y push a `main`. Si trabajan varios agentes, que toquen archivos distintos y hagan staging solo de lo suyo (nunca `git add -A`, `reset --hard` ni `clean`).
-- **Un solo dueño del teléfono.** Solo un agente usa ADB a la vez. El resto trabaja offline sobre el árbol principal, que tiene el C generado privado en `recomp_out/` y puede compilar APKs reales.
-- **Medición física:** A/B/A/B con `tools/recomp/diagnostics/stable_frame_gate.py`, misma APK base, escena y calidad. Comprobar el SHA de las partidas antes y después; nunca desinstalar ni borrar datos.
-- **Herramientas permitidas:** Ghidra (`tools/ghidra*`, `ghidra_projects/`) para análisis de funciones calientes, simpleperf, Unicorn/Capstone y el PC local para compilar y medir.
+- **Todo en `main`**, sin subramas ni worktrees. Cada bloque terminado y verificado lleva commit y push.
+- Si trabajan varios agentes:
+  - cada uno toca archivos distintos;
+  - cada uno hace staging solo de lo suyo;
+  - nunca `git add -A`, `reset --hard` ni `clean`.
+- **Solo lo último.** No se guardan versiones antiguas «para comparar»:
+  - git conserva el historial del código y la documentación;
+  - en `.local/` se borra lo que una versión nueva sustituye;
+  - el registro de optimizaciones lleva una fila por flag con su estado actual.
+- **Un solo dueño del teléfono.** Solo un agente usa ADB a la vez.
+- **Medición física:**
+  - A/B/A/B con `tools/recomp/diagnostics/android_abab.py`, misma escena (`.local/fixtures/tecno-training/`) y misma calidad;
+  - comprobar el SHA de las partidas antes y después;
+  - nunca desinstalar ni borrar datos del teléfono sin permiso.
 - **Comunicación:** hallazgo, evidencia y siguiente acción. Nunca declarar FPS sin captura física comparable.
-- **Al cerrar cada bloque:** fila en `docs/OPTIMIZATION_LEDGER.md` con flag, estado (`integrado / opt-in / inconcluso / regresivo / bloqueado`), medida y límites. Si cambia el estado, actualizar `docs/PROJECT_STATUS.md` y `docs/ROADMAP.md`.
 
-## Artefactos privados
+## Firma de las APK
 
-- Logs, capturas, perfiles, APKs y scripts de experimento van en una sesión:
-  ```
-  python tools/local_workspace.py new-run --target tecno|wsa|arm64-offline|shared --slug HIPOTESIS --agent NOMBRE
-  ```
-  Nada suelto en `.local/` raíz.
-- Verificaciones repetibles van a `tools/` con tests, no a scripts clonados. Los scripts históricos archivados no se mueven ni se ejecutan.
-- Nunca subir a Git binarios comerciales, C generado, partidas ni APKs.
+- La clave vive **fuera del repo**: `../callofrecomp-backup-key/callofrecomp-debug.keystore`, o `CALLOFRECOMP_KEYSTORE`.
+- El builder nunca la regenera: crear una nueva exige `--new-keystore`.
+- La clave de la v0.2.0–v0.2.4 se perdió el 2026-12-19, así que la 0.2.5 no actualiza a la 0.2.4.
+
+## Archivos privados (`.local/`, ignorado por git)
+
+| Carpeta | Contenido | ¿Se puede regenerar? |
+| --- | --- | --- |
+| `private/` | Juego original, proyecto Ghidra, decompilación | **No** |
+| `fixtures/` | Partida, config y captura de la escena de medición del TECNO | **No** |
+| `dependencies/`, `references/` | SDL, gl4es, RetroTouch, repos de referencia | Sí |
+| `builds/` | Builds intermedias | Sí |
+| `profiles/runs/<objetivo>/<fecha>/<estudio>/` | Una sesión por experimento: `python tools/local_workspace.py new-run ...`. Al cerrar el bloque se deja solo lo último que sirva. | — |
+
+Nunca subir a git binarios comerciales, C generado, partidas ni APK.
 
 ## Lectura mínima al empezar
 
-`AGENTS.md` → `docs/PROJECT_STATUS.md` (sección «Objetivo vigente») → `docs/ROADMAP.md` → últimas filas de `docs/OPTIMIZATION_LEDGER.md`. Los informes fechados y `docs/history/` solo se leen cuando hay una hipótesis concreta.
+`AGENTS.md` → [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) → [docs/ROADMAP.md](docs/ROADMAP.md) → [docs/OPTIMIZATION_LEDGER.md](docs/OPTIMIZATION_LEDGER.md).

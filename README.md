@@ -6,11 +6,11 @@
 
 **Estado / Status:** versión de prueba (pre-release). Menús y componentes están en pruebas; **todavía no se ha verificado que toda la campaña pueda completarse en dispositivos Android reales**.
 
-**Objetivos separados:** **120 FPS WSA** en desarrollo experimental y **60 FPS TECNO ARM64** vigente, pendiente de nueva medición física ([plan TECNO](docs/TECNO_REVALIDATION.md)).
+**Objetivo:** **60 FPS en teléfonos modestos** (referencia TECNO CK6n, Helio G85). Hoy ≈ 22 FPS; el cuello de botella es la CPU ejecutando código x86 traducido ([hacia 60 FPS](docs/ROADMAP.md)).
 
-**Estado del proyecto:** [Estado actual](docs/PROJECT_STATUS.md) · [Índice documental](docs/INDEX.md) · [Optimización acumulativa](docs/OPTIMIZATION_LEDGER.md).
+**Estado del proyecto:** [Estado actual](docs/PROJECT_STATUS.md) · [Hacia 60 FPS](docs/ROADMAP.md) · [Índice documental](docs/INDEX.md).
 
-**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.4) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado técnico / Progress](PROGRESS.md) · [Investigación WSA](docs/performance/wsa/WSA_POSTOPT_APPLICATION_2026-10-15.md) · [Panorámico y HUD](docs/performance/graphics/HUD_WIDESCREEN_2026-10-14.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues)
+**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.4) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues)
 
 **Call of Duty clásico para Android, mediante recompilación estática de la versión PC 1.5.**
 
@@ -102,7 +102,6 @@ de una importación correcta puedes borrar el `.codpack` para recuperar espacio.
 - En PC, el usuario confirmó movimiento y apuntado fluido tras las correcciones.
 - En WSA con la build nativa x86_64, el usuario confirmó el menú original.
 - Hay comprobaciones automáticas del motor, importación, controles y perfiles gráficos.
-- El análisis estático cubre la cadena de 33 mapas; **eso no demuestra que todos los niveles puedan completarse**.
 - La progresión completa del entrenamiento y de la campaña, guardado/carga durante las misiones y el rendimiento en teléfonos ARM64 reales necesitan pruebas de juego.
 
 Esta es una **versión de prueba**. No se promete 60 FPS en todos los teléfonos ni
@@ -161,8 +160,8 @@ v0.2.5 las APK usan una clave nueva: la clave de la v0.2.0–v0.2.4 se perdió, 
 que una APK nueva no puede actualizar una instalación 0.2.4. La web está en `web/dist/`, no necesita dependencias ni backend y
 puede servirse con `python -m http.server 8080 --directory web/dist`.
 
-El mapa de carpetas, las referencias descargadas y el acceso al perfilador están
-en [Entorno local de trabajo](docs/WORKSPACE.md).
+Las carpetas privadas (`.local/`) y qué se puede regenerar están descritas en
+[AGENTS.md](AGENTS.md).
 
 ## Licencia / License
 
@@ -177,8 +176,7 @@ pertenece a sus respectivos titulares. Este proyecto no está afiliado a
 Activision ni cuenta con su respaldo. El código de terceros conserva su propia
 licencia: SDL2 (zlib), gl4es (MIT), RetroTouch (MIT) y minimp3
 ([`tools/recomp/third_party/minimp3`](tools/recomp/third_party/minimp3/LICENSE)).
-Las licencias de las dependencias se incluyen en el APK y se detallan en el
-[registro técnico](docs/history/PROGRESS_LOG.md).
+Las licencias de las dependencias se incluyen en el APK (`assets/licenses/`).
 
 **EN:** CallofRecomp's own code (analysis and recompilation tools, runtime,
 Android app, web packager, tests and documentation) is released under the
