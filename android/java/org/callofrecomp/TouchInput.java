@@ -2,6 +2,15 @@ package org.callofrecomp;
 
 /** Game-owned mapping. JNI only queues events; callbacks never run the engine. */
 final class TouchInput {
+    /**
+     * Startup binds for touch actions without a usable original default.
+     * CoD 1.5 aims down the sights with "toggle cl_run" (original default.cfg
+     * and ui/options_shoot.menu); "+toggleads" only exists in later games and
+     * is an unknown command in 1.5. weapnext is a cgame command; +melee is an
+     * engine button.
+     */
+    static final String BINDINGS = "bind MOUSE2 \"toggle cl_run\"\n"
+        + "bind n \"weapnext\"\nbind v \"+melee\"\n";
     interface Sink { void send(int kind, int code, int x, int y); }
     private final Sink sink;
     private final boolean[] keys = new boolean[512], buttons = new boolean[4];

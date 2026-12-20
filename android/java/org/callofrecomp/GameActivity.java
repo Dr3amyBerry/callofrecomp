@@ -33,8 +33,12 @@ public final class GameActivity extends SDLActivity {
             if (phase != loadingPhase) {
                 loadingPhase = phase;
                 loading.setVisibility(phase == 0 ? View.GONE : View.VISIBLE);
-                String[] messages = {"", "Preparando el motor…", "Leyendo archivos del juego…",
-                    "Preparando gráficos…", "Cargando el menú…", "Cargando la misión…", "Preparando la imagen…"};
+                String[] messages = {"", UiText.t("Preparando el motor…", "Starting the engine…"),
+                    UiText.t("Leyendo archivos del juego…", "Reading game files…"),
+                    UiText.t("Preparando gráficos…", "Preparing graphics…"),
+                    UiText.t("Cargando el menú…", "Loading the menu…"),
+                    UiText.t("Cargando la misión…", "Loading the mission…"),
+                    UiText.t("Preparando la imagen…", "Preparing the display…")};
                 loadingText.setText(messages[Math.max(0, Math.min(phase, messages.length - 1))]);
             }
             loadingHandler.postDelayed(this, 250);
@@ -80,9 +84,10 @@ public final class GameActivity extends SDLActivity {
         File main = new File(LauncherActivity.profile(this), "main");
         main.mkdirs();
         try (FileOutputStream cfg = new FileOutputStream(new File(main, "android_touch.cfg"))) {
-            cfg.write(("bind MOUSE2 \"+toggleads\"\n" +
-                "bind n \"weapnext\"\nbind v \"+melee\"\n").getBytes(StandardCharsets.UTF_8));
-        } catch (IOException error) { throw new IllegalStateException("No se pudieron guardar los controles", error); }
+            cfg.write(TouchInput.BINDINGS.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException error) {
+            throw new IllegalStateException(UiText.t("No se pudieron guardar los controles", "Could not save the controls"), error);
+        }
         super.onCreate(saved);
         setWindowStyle(true);
         if (mLayout != null) {
@@ -92,7 +97,7 @@ public final class GameActivity extends SDLActivity {
             overlay.setBackgroundColor(Color.rgb(20, 23, 17)); overlay.setClickable(true);
             LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
             box.setGravity(Gravity.CENTER); box.setPadding(40, 30, 40, 30);
-            loadingText = new TextView(this); loadingText.setText("Preparando el motor…");
+            loadingText = new TextView(this); loadingText.setText(UiText.t("Preparando el motor…", "Starting the engine…"));
             loadingText.setTextColor(Color.WHITE); loadingText.setTextSize(20); box.addView(loadingText);
             ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             progress.setIndeterminate(true);

@@ -30,32 +30,35 @@ final class TouchControls extends FrameLayout {
         addView(menu, new LayoutParams(-1, -1));
         retro = new RetroTouchView(context);
         addView(retro, new LayoutParams(-1, -1));
-        String[][] actions = {{"fire", "DISPARO"}, {"aim", "APUNTAR"},
-            {"reload", "RECARGA"}, {"use", "USAR"}, {"jump", "SALTAR"},
-            {"crouch", "AGACHAR"}, {"weapon_next", "SIG. ARMA"},
-            {"grenade", "GRANADA"}, {"melee", "GOLPE"}, {"menu", "MENÚ"},
-            {"prone", "TUMBARSE"}, {"lean_left", "INCL. IZQ."},
-            {"lean_right", "INCL. DER."}, {"objectives", "OBJETIVOS"}};
+        String[][] actions = {{"fire", UiText.t("DISPARO", "FIRE")}, {"aim", UiText.t("APUNTAR", "AIM")},
+            {"reload", UiText.t("RECARGA", "RELOAD")}, {"use", UiText.t("USAR", "USE")},
+            {"jump", UiText.t("SALTAR", "JUMP")}, {"crouch", UiText.t("AGACHAR", "CROUCH")},
+            {"weapon_next", UiText.t("SIG. ARMA", "NEXT WEAPON")},
+            {"grenade", UiText.t("GRANADA", "GRENADE")}, {"melee", UiText.t("GOLPE", "MELEE")},
+            {"menu", UiText.t("MENÚ", "MENU")}, {"prone", UiText.t("TUMBARSE", "PRONE")},
+            {"lean_left", UiText.t("INCL. IZQ.", "LEAN LEFT")},
+            {"lean_right", UiText.t("INCL. DER.", "LEAN RIGHT")},
+            {"objectives", UiText.t("OBJETIVOS", "OBJECTIVES")}};
         for (String[] action : actions) retro.registerAction(action[0], action[1]);
         // Reference FPS layout: left movement and utilities, right look/weapon/
         // stance/fire/aim. Control sizes are relative to the short screen edge.
         List<RetroTouchControl> layout = new ArrayList<>();
         layout.add(RetroTouchControl.lookZone("look", .72f, .48f, .56f, .96f));
         layout.add(RetroTouchControl.moveStick("move", .16f, .76f, .25f));
-        layout.add(RetroTouchControl.button("menu_button", "menu", "MENÚ", .07f, .09f, .11f));
-        layout.add(RetroTouchControl.button("use_button", "use", "USAR", .07f, .30f, .11f));
-        layout.add(RetroTouchControl.button("reload_button", "reload", "RECARGA", .17f, .40f, .11f));
-        layout.add(RetroTouchControl.button("melee_button", "melee", "GOLPE", .07f, .49f, .11f));
-        layout.add(RetroTouchControl.button("grenade_button", "grenade", "GRANADA", .27f, .44f, .11f));
-        layout.add(RetroTouchControl.button("prone_button", "prone", "TUMBARSE", .30f, .59f, .11f));
-        layout.add(RetroTouchControl.button("lean_left_button", "lean_left", "INCL.\nIZQ.", .17f, .22f, .10f));
-        layout.add(RetroTouchControl.button("lean_right_button", "lean_right", "INCL.\nDER.", .28f, .22f, .10f));
-        layout.add(RetroTouchControl.button("objectives_button", "objectives", "OBJETIVOS", .40f, .15f, .11f));
-        layout.add(RetroTouchControl.button("weapon_button", "weapon_next", "SIG.\nARMA", .90f, .25f, .13f));
-        layout.add(RetroTouchControl.button("jump_button", "jump", "SALTAR", .94f, .46f, .12f));
-        layout.add(RetroTouchControl.button("crouch_button", "crouch", "AGACHAR", .94f, .64f, .12f));
-        layout.add(RetroTouchControl.button("fire_button", "fire", "DISPARO", .83f, .72f, .15f));
-        layout.add(RetroTouchControl.button("aim_button", "aim", "APUNTAR", .83f, .91f, .12f));
+        layout.add(RetroTouchControl.button("menu_button", "menu", UiText.t("MENÚ", "MENU"), .07f, .09f, .11f));
+        layout.add(RetroTouchControl.button("use_button", "use", UiText.t("USAR", "USE"), .07f, .30f, .11f));
+        layout.add(RetroTouchControl.button("reload_button", "reload", UiText.t("RECARGA", "RELOAD"), .17f, .40f, .11f));
+        layout.add(RetroTouchControl.button("melee_button", "melee", UiText.t("GOLPE", "MELEE"), .07f, .49f, .11f));
+        layout.add(RetroTouchControl.button("grenade_button", "grenade", UiText.t("GRANADA", "GRENADE"), .27f, .44f, .11f));
+        layout.add(RetroTouchControl.button("prone_button", "prone", UiText.t("TUMBARSE", "PRONE"), .30f, .59f, .11f));
+        layout.add(RetroTouchControl.button("lean_left_button", "lean_left", UiText.t("INCL.\nIZQ.", "LEAN\nLEFT"), .17f, .22f, .10f));
+        layout.add(RetroTouchControl.button("lean_right_button", "lean_right", UiText.t("INCL.\nDER.", "LEAN\nRIGHT"), .28f, .22f, .10f));
+        layout.add(RetroTouchControl.button("objectives_button", "objectives", UiText.t("OBJETIVOS", "OBJECTIVES"), .40f, .15f, .11f));
+        layout.add(RetroTouchControl.button("weapon_button", "weapon_next", UiText.t("SIG.\nARMA", "NEXT\nWEAPON"), .90f, .25f, .13f));
+        layout.add(RetroTouchControl.button("jump_button", "jump", UiText.t("SALTAR", "JUMP"), .94f, .46f, .12f));
+        layout.add(RetroTouchControl.button("crouch_button", "crouch", UiText.t("AGACHAR", "CROUCH"), .94f, .64f, .12f));
+        layout.add(RetroTouchControl.button("fire_button", "fire", UiText.t("DISPARO", "FIRE"), .83f, .72f, .15f));
+        layout.add(RetroTouchControl.button("aim_button", "aim", UiText.t("APUNTAR", "AIM"), .83f, .91f, .12f));
         retro.setGameplayLayout(new RetroTouchLayout("callofrecomp_sp_training_v1", layout));
         retro.setLookWhileHoldingAction("fire", true);
         retro.setAutoHideOnController(false);
@@ -76,7 +79,7 @@ final class TouchControls extends FrameLayout {
         });
         toggle = new Button(context);
         toggle.setTextSize(11); toggle.setAlpha(.72f);
-        toggle.setContentDescription("Mostrar u ocultar controles táctiles");
+        toggle.setContentDescription(UiText.t("Mostrar u ocultar controles táctiles", "Show or hide touch controls"));
         toggle.setOnClickListener(v -> showControls(!visible));
         int size = Math.round(48 * getResources().getDisplayMetrics().density);
         // Leave RetroTouch's movable settings icon in the upper-right accessible.
@@ -87,7 +90,7 @@ final class TouchControls extends FrameLayout {
         releaseAll(); visible = show;
         retro.setMode(show ? RetroTouchMode.GAMEPLAY : RetroTouchMode.OFF);
         menu.setVisibility(show ? View.GONE : View.VISIBLE);
-        toggle.setText(show ? "OCULTAR" : "CONTROLES");
+        toggle.setText(show ? UiText.t("OCULTAR", "HIDE") : UiText.t("CONTROLES", "CONTROLS"));
     }
     void releaseAll() {
         retro.resetInputState(); input.releaseAll(); menu.cancel();

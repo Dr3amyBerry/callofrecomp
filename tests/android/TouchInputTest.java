@@ -23,6 +23,11 @@ public final class TouchInputTest {
         input.action("aim", false); input.action("aim", false);
         if (!events.equals(java.util.Arrays.asList("2:3:1:0", "2:3:0:0")))
             throw new AssertionError("Duplicate action notifications must not leave aiming held");
+        // AIM sends MOUSE2. CoD 1.5 has no "toggleads" command anywhere in
+        // CoDSP.exe or its DLLs; its original MOUSE2 default is "toggle cl_run".
+        if (!TouchInput.BINDINGS.contains("bind MOUSE2 \"toggle cl_run\"\n")
+                || TouchInput.BINDINGS.contains("toggleads"))
+            throw new AssertionError("AIM must use the CoD 1.5 aim-down-the-sight command");
         events.clear(); input.action("unknown", true);
         if (!events.isEmpty()) throw new AssertionError("Unregistered actions must not inject keys");
         for (int i = 0; i < 100; i++) input.look(.25f / 720, -.25f / 720);

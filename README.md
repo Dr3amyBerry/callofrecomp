@@ -55,6 +55,24 @@ Los cuatro binarios deben coincidir con la revisión 1.5 compatible; el empaquet
 y Android comprueban sus SHA-256. Otras revisiones, ejecutables modificados,
 United Offensive y Call of Duty 2 no son compatibles con esta build.
 
+**Edición compatible / Compatible edition:** binarios 1.5 de *Call of Duty Deluxe
+Edition* en español (`version.inf`: ExtVersion 1.5, IntVersion 5.3, QA 3602), la
+instalación usada para la recompilación. La recompilación estática traduce ese
+ejecutable concreto: otra 1.5 cuyos archivos no coincidan byte a byte (otro idioma,
+1.0 parcheada a 1.5, etc.) se rechaza. Aún no se ha comprobado si las Deluxe
+Edition en otros idiomas comparten el mismo ejecutable. *Only these exact 1.5
+binaries are accepted; a 1.5 install whose files differ (other language, 1.0
+patched to 1.5, etc.) is rejected.*
+
+| Archivo / File | SHA-256 |
+| --- | --- |
+| `CoDSP.exe` | `c755c7da411c87039ade462a2299402c3c4ca5c4fc4f1ae5cea6e25b05c69f47` |
+| `gamex86.dll` | `27930aa3f663d0af39a90e6956c980be1e599e0f0c98191a9fb7eaba61481577` |
+| `cgamex86.dll` | `6e51c61f3780654cbaecdef149810ccf3ab665aaeafa5ae75a13f714abc0f29b` |
+| `uix86.dll` | `dd0738043c287a923357afe53bf2084fda8dd121ece20fcd57828bf5d8c68a4e` |
+
+En Windows puedes comprobarlo con `Get-FileHash CoDSP.exe` en PowerShell.
+
 ## Requisitos y rendimiento
 
 | Requisito | Estado |

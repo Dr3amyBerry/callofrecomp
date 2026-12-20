@@ -53,7 +53,7 @@ jobs:
         run: |
           mkdir -p build-android-check
           node tests/test_game_package.mjs build-android-check/web-fixture.codpack
-          javac -encoding UTF-8 -d build-android-check android/java/org/callofrecomp/GamePackage.java tests/android/GamePackageTest.java
+          javac -encoding UTF-8 -d build-android-check android/java/org/callofrecomp/UiText.java android/java/org/callofrecomp/GamePackage.java tests/android/GamePackageTest.java
           java -cp build-android-check org.callofrecomp.GamePackageTest build-android-check/web-fixture.codpack
 
       - name: Reject incompatible Android installation data
@@ -65,6 +65,8 @@ jobs:
           java -cp build-android-check org.callofrecomp.TouchInputTest
           javac -d build-android-check android/java/org/callofrecomp/RenderProfile.java tests/android/RenderProfileTest.java
           java -cp build-android-check org.callofrecomp.RenderProfileTest
+          javac -encoding UTF-8 -d build-android-check android/java/org/callofrecomp/UiText.java tests/android/UiTextTest.java
+          java -cp build-android-check org.callofrecomp.UiTextTest
 
       - name: Smoke-test analysis CLIs
         run: |
