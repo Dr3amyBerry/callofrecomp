@@ -71,6 +71,24 @@ class EntryPointTests(unittest.TestCase):
         self.assertEqual(CASE.findall(fast), ["300"])
         self.assertEqual(stats, {"fast_chunks": 1, "fast_entries": 1, "fast_instructions": 4})
 
+    def test_locals_copy_in_touched_and_flush_written_bytes(self):
+        insns = [
+            (0x300, 1, [("COPY", reg(0x10), [reg(0x14)])]),
+            (0x301, 1, [("COPY", ("r", 0x200, 1), [("c", 1, 1)])]),
+            (0x302, 1, [("BRANCH", None, [m(0x500)])]),
+        ]
+        stats = {}
+        parts, _, _ = pcode2c.generate(insns, {}, PE, "T.exe", "t", fast_entry_chunks="all",
+                                       function_entries=[0x300], stats=stats, fast_entry_locals=True)
+        fast = parts[0][parts[0].index("t_chunk_0_fast_spaces("):]
+        self.assertEqual(stats["fast_locals"], 1)
+        self.assertIn("uint8_t Lr[513];", fast)
+        self.assertIn("memcpy(Lr+0x10,guest_regs+0x10,8);", fast)   # EAX..: 0x10-0x17 read/written
+        self.assertIn("memcpy(Lr+0x200,guest_regs+0x200,1);", fast)
+        self.assertIn("L_fast_exit: memcpy(guest_regs+0x10,Lr+0x10,4); memcpy(guest_regs+0x200,Lr+0x200,1); return;", fast)
+        self.assertIn("default: goto L_fast_slow;", fast)
+        self.assertNotIn("(guest_regs+0x", fast.split("L_fast_exit:")[0].split("memcpy(Lr+0x200")[1])
+
     def test_default_output_is_unchanged(self):
         rng = random.Random(7)
         insns = build_program(rng)
@@ -97,10 +115,13 @@ class CompiledDifferentialTests(unittest.TestCase):
                     for ident, fast in (("bas", None), ("can", "all")):
                         parts, _, unsupported = pcode2c.generate(
                             insns, {}, PE, "T.exe", ident, parts=1, fast_entry_chunks=fast,
-                            function_entries=[insns[0][0]])
+                            function_entries=[insns[0][0]],
+                            fast_entry_locals=fast is not None and seed % 2 == 1)
                         self.assertFalse(unsupported)
                         sources.append(parts[0])
                     fast_src = sources[1]
+                    if seed % 2 == 1:
+                        self.assertIn(" uint8_t Lr[", fast_src)
                     fast_cases = sum(len(CASE.findall(chunk.split("_fast_spaces(", 1)[1].split("#undef GR")[0]))
                                      for chunk in fast_src.split("static void can_chunk_")[1:]
                                      if "_fast_spaces(" in chunk.split("\n", 1)[0])
@@ -147,10 +168,13 @@ class CompiledDifferentialTests(unittest.TestCase):
                         parts, _, unsupported = pcode2c.generate(
                             insns, {}, PE, "T.exe", ident, parts=1, x87_virtual_stack=True,
                             x87_value_cache=True, fast_entry_chunks=fast,
-                            function_entries=[insns[0][0]])
+                            function_entries=[insns[0][0]],
+                            fast_entry_locals=fast is not None and seed % 2 == 1)
                         self.assertFalse(unsupported)
                         sources.append(parts[0])
                     self.assertIn("_fast_spaces(", sources[1])
+                    if seed % 2 == 1:
+                        self.assertIn(" uint8_t Lr[", sources[1])
                     count = len(insns)
                     n = (count + 7) // 8
                     decls = "".join(f"void {i}_chunk_{k}(void);" for i in ("bas", "can") for k in range(n))

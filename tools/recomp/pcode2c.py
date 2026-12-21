@@ -479,6 +479,63 @@ def fast_chunk_copy(body, ident, ci, entries):
     return body[:end + 1] + out, kept
 
 
+GUEST_ACCESS = re.compile(r'\b(rd|wr)\(guest_regs\+0x([0-9a-f]+),(\d+)')
+
+
+def byte_ranges(offsets):
+    """Coalesce byte offsets into (start, length) runs."""
+    runs = []
+    for off in sorted(offsets):
+        if runs and runs[-1][0] + runs[-1][1] == off:
+            runs[-1][1] += 1
+        else:
+            runs.append([off, 1])
+    return [tuple(r) for r in runs]
+
+
+def promote_fast_locals(lines, ident, ci):
+    """Keep the fast chunk's guest registers in a local array (step 2 of the ROADMAP).
+
+    Every register byte the chunk touches is copied into `Lr` once at entry;
+    all exits (`return`, fall back to the complete chunk) go through one block
+    that writes back the bytes the chunk may write. Internal `goto dyn` keeps
+    the locals. Only constant-offset rd/wr accesses are rewritten; any other use
+    of `guest_regs` leaves the chunk unchanged. Returns (lines, promoted).
+    """
+    slow, fast = f'{ident}_chunk_{ci}_spaces', f'{ident}_chunk_{ci}_fast_spaces'
+    start = next(i for i, l in enumerate(lines) if l.startswith(f'static void {fast}('))
+    end = next(i for i in range(start, len(lines)) if lines[i] == '#undef GR')
+    while end > start and lines[end - 1] == '':
+        end -= 1
+    trailing = lines[end:]
+    end = start + 1 + len(lines[start + 1:end])
+    body = lines[start + 1:end]
+    default = f'  default: {slow}(guest_regs, guest_mem); return;'
+    accesses = [(m[1], int(m[2], 16), int(m[3])) for l in body for m in GUEST_ACCESS.finditer(l)]
+    uses = sum(l.count('guest_regs') for l in body)
+    if not accesses or uses != len(accesses) + 1 or body.count(default) != 1:
+        return lines, False
+    touched = {o + k for _, o, n in accesses for k in range(n)}
+    written = {o + k for kind, o, n in accesses if kind == 'wr' for k in range(n)}
+    size = max(touched) + 1
+    flush = ' '.join(f'memcpy(guest_regs+0x{o:x},Lr+0x{o:x},{n});' for o, n in byte_ranges(written))
+    rewritten = []
+    for l in body:
+        if l == default:
+            rewritten.append('  default: goto L_fast_slow;')
+            continue
+        l = l.replace('(guest_regs+0x', '(Lr+0x')
+        rewritten.append(l.replace('return;', 'goto L_fast_exit;'))
+    if rewritten[-1] != '}':
+        return lines, False
+    header = [rewritten[0], f' uint8_t Lr[{size}];']
+    header += [f' memcpy(Lr+0x{o:x},guest_regs+0x{o:x},{n});' for o, n in byte_ranges(touched)]
+    tail = [f'L_fast_exit: {flush} return;',
+            f'L_fast_slow: {flush} {slow}(guest_regs, guest_mem); return;', '}']
+    new_body = header + rewritten[1:-1] + tail
+    return lines[:start + 1] + new_body + trailing, True
+
+
 def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
                              dead_temps, local_temporaries, values=False):
     """Emit one chunk with the x87 stack renamed inside straight-line runs.
@@ -580,7 +637,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              x87_value_cache: bool = False,
              fast_entry_chunks=None,
              function_entries=(),
-             stats: dict | None = None):
+             stats: dict | None = None,
+             fast_entry_locals: bool = False):
     """Return ([part sources], main source, unsupported ops).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
@@ -602,6 +660,9 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     chunks = [insns[i:i + CHUNK] for i in range(0, len(insns), CHUNK)]
     if fast_entry_chunks is not None and not separate_spaces:
         raise ValueError('fast entry chunks require separate register/RAM spaces')
+    if fast_entry_locals and fast_entry_chunks is None:
+        raise ValueError('fast entry locals require fast entry chunks')
+    fast_promoted = 0
     entries = (entry_points(insns, function_entries,
                             [pe.image_base + pe.entry_rva] + [e['va'] for e in pe.exports()])
                if fast_entry_chunks is not None else set())
@@ -717,6 +778,9 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
             out[start:] = body
             if fast_entry_chunks == 'all' or (fast_entry_chunks is not None and ci in fast_entry_chunks):
                 fast, kept = fast_chunk_copy(out[start:], ident, ci, entries)
+                if fast_entry_locals:
+                    fast, promoted = promote_fast_locals(fast, ident, ci)
+                    fast_promoted += promoted
                 out[start:] = fast
                 fast_done += 1
                 fast_kept += kept
@@ -742,6 +806,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                f'imports, exports}};')
     if stats is not None:
         stats.update(fast_chunks=fast_done, fast_entries=fast_kept, fast_instructions=fast_total)
+        if fast_entry_locals:
+            stats['fast_locals'] = fast_promoted
     def join(lines):
         return '\n'.join(lines) + '\n'
     return [join(b) for b in bodies], join(out), g.unsupported
@@ -783,6 +849,9 @@ def main() -> int:
                     help='EXPERIMENT: add a second translation of these chunks whose dispatch '
                          'switch lists only real entries (other PCs use the complete chunk); '
                          'OFF by default')
+    ap.add_argument('--fast-entry-locals', action='store_true',
+                    help='EXPERIMENT (needs --fast-entry-chunks): keep the fast chunks\' guest '
+                         'registers in a local array, written back at every exit; OFF by default')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -828,6 +897,8 @@ def main() -> int:
     pe = PEFile(args.pe)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
     fast_entry_chunks = None
+    if args.fast_entry_locals and not args.fast_entry_chunks:
+        ap.error('--fast-entry-locals requires --fast-entry-chunks')
     if args.fast_entry_chunks:
         if args.shared_spaces:
             ap.error('--fast-entry-chunks requires separate register/RAM spaces')
@@ -843,7 +914,8 @@ def main() -> int:
                                              args.x87_virtual_stack,
                                              args.x87_value_cache,
                                              fast_entry_chunks=fast_entry_chunks,
-                                             function_entries=funcs, stats=stats)
+                                             function_entries=funcs, stats=stats,
+                                             fast_entry_locals=args.fast_entry_locals)
     if args.parts == 1:
         args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
         files = [args.out]
@@ -862,7 +934,8 @@ def main() -> int:
     print(f'{len(insns)} instructions -> ' + ' '.join(str(f) for f in files))
     if stats.get('fast_chunks'):
         print(f"fast entry chunks: {stats['fast_chunks']}, dispatch cases "
-              f"{stats['fast_entries']} of {stats['fast_instructions']} instructions")
+              f"{stats['fast_entries']} of {stats['fast_instructions']} instructions"
+              + (f", register locals in {stats['fast_locals']}" if 'fast_locals' in stats else ''))
     if unsupported:
         print('unsupported:', unsupported)
     return 0
