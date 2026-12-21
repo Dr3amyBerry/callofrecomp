@@ -17,6 +17,17 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeInput(
 }
 
 extern int window_fps(void);
+extern uint8_t *MEM;
+/* CoDSP 1.5 cls.keyCatchers (Key_GetCatcher returns it; bit 1 console,
+ * 2 UI menu, 4 message, 8 cgame). Java reads it only after loading ends. */
+#define CODSP_KEY_CATCHERS 0x01439264u
+JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeKeyCatchers(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    if (!MEM) return 0;
+    uint32_t value;
+    memcpy(&value, MEM + CODSP_KEY_CATCHERS, sizeof value);
+    return (jint)value;
+}
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeFps(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return window_fps();  /* frames per second x10, updated twice a second */

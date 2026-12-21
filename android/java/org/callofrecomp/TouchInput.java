@@ -24,6 +24,8 @@ final class TouchInput {
         if (buttons[code] == pressed) return;
         buttons[code] = pressed; sink.send(2, code, pressed ? 1 : 0, 0);
     }
+    /** Raw SDL scancode (menu navigation from a gamepad). */
+    void rawKey(int code, boolean pressed) { key(code, pressed); }
     void action(String action, boolean pressed) {
         switch (action) {
             case "fire": button(1, pressed); break;

@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class GameActivity extends SDLActivity {
     private TouchControls controls;
-    private final GamepadInput gamepad = new GamepadInput(new TouchInput(GameActivity::nativeInput));
+    private final GamepadInput gamepad = new GamepadInput(new TouchInput(GameActivity::nativeInput), this::menuActive);
     private void setFpsVisible(boolean on) {
         if (fps == null) return;
         loadingHandler.removeCallbacks(updateFps);
@@ -44,6 +44,9 @@ public final class GameActivity extends SDLActivity {
     private int loadingPhase = -1;
     public static native int nativeLoadState();
     public static native int nativeFps();
+    public static native int nativeKeyCatchers();
+    /** A UI menu or the console is open (keys then navigate instead of playing). */
+    private boolean menuActive() { return loadingPhase == 0 && (nativeKeyCatchers() & 3) != 0; }
     private TextView fps;
     private final Runnable updateFps = new Runnable() {
         @Override public void run() {
@@ -144,7 +147,11 @@ public final class GameActivity extends SDLActivity {
             gear.setContentDescription(UiText.t("Ajustes", "Settings"));
             int gearSize = Math.round(48 * getResources().getDisplayMetrics().density);
             gear.setOnClickListener(v -> ControlSettings.show(this, gameHooks));
-            mLayout.addView(gear, new FrameLayout.LayoutParams(gearSize, gearSize, Gravity.TOP | Gravity.END));
+            // SDL's mLayout is a RelativeLayout: FrameLayout gravity would be ignored (gear at the left).
+            android.widget.RelativeLayout.LayoutParams gearAt = new android.widget.RelativeLayout.LayoutParams(gearSize, gearSize);
+            gearAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
+            gearAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+            mLayout.addView(gear, gearAt);
         }
     }
     @Override protected void onResume() {

@@ -8,6 +8,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * XInput-style gamepads (Android's standard gamepad layout) mapped onto the
@@ -42,7 +43,47 @@ final class GamepadInput {
         }
     };
 
-    GamepadInput(TouchInput input) { this.input = input; }
+    /** SDL scancodes used while a menu is open. */
+    static final int SC_RIGHT = 79, SC_LEFT = 80, SC_DOWN = 81, SC_UP = 82, SC_ENTER = 40, SC_ESCAPE = 41;
+    private final BooleanSupplier menu;
+    private boolean inMenu;
+    private int menuDir;  // held direction scancode in menus (stick or D-pad), 0 = none
+    private final Runnable repeat = new Runnable() {
+        @Override public void run() {
+            if (menuDir == 0) return;
+            input.rawKey(menuDir, false); input.rawKey(menuDir, true);
+            handler.postDelayed(this, 110);
+        }
+    };
+
+    GamepadInput(TouchInput input, BooleanSupplier menu) { this.input = input; this.menu = menu; }
+
+    /** Menus are navigated like a keyboard; switching mode releases everything held. */
+    private boolean menuMode() {
+        boolean now = menu.getAsBoolean();
+        if (now != inMenu) { releaseAll(); inMenu = now; }
+        return now;
+    }
+
+    private void menuDirection(int code) {
+        if (code == menuDir) return;
+        handler.removeCallbacks(repeat);
+        if (menuDir != 0) input.rawKey(menuDir, false);
+        menuDir = code;
+        if (code != 0) { input.rawKey(code, true); handler.postDelayed(repeat, 400); }
+    }
+
+    private static int menuKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP: return SC_UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return SC_DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return SC_LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return SC_RIGHT;
+            case KeyEvent.KEYCODE_BUTTON_A: return SC_ENTER;
+            case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BUTTON_START: return SC_ESCAPE;
+            default: return 0;
+        }
+    }
 
     /** Re-reads mapping, sensitivity and inversion from the saved settings. */
     void reload(Context context) {
@@ -96,6 +137,11 @@ final class GamepadInput {
         boolean digitalTrigger = (code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2)
             && hasAnalogTriggers(e.getDevice());
         if (digitalTrigger) return true;
+        if (menuMode()) {
+            int sc = menuKey(code);
+            if (sc != 0 && (e.getRepeatCount() == 0 || !down)) input.rawKey(sc, down);
+            return true;
+        }
         if (e.getRepeatCount() == 0 || !down) send(code, down);
         return true;
     }
@@ -106,22 +152,31 @@ final class GamepadInput {
         float rtv = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
         float ltv = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
         float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
-        input.move(axis(e, MotionEvent.AXIS_X), axis(e, MotionEvent.AXIS_Y));
+        if (menuMode()) {
+            float mx = e.getAxisValue(MotionEvent.AXIS_X) + hx, my = e.getAxisValue(MotionEvent.AXIS_Y) + hy;
+            int dir = Math.abs(my) >= Math.abs(mx)
+                ? (my < -0.5f ? SC_UP : my > 0.5f ? SC_DOWN : 0)
+                : (mx < -0.5f ? SC_LEFT : mx > 0.5f ? SC_RIGHT : 0);
+            menuDirection(dir);
+        } else input.move(axis(e, MotionEvent.AXIS_X), axis(e, MotionEvent.AXIS_Y));
         float x = curve(axis(e, MotionEvent.AXIS_Z)), y = curve(axis(e, MotionEvent.AXIS_RZ));
         boolean wasIdle = lookX == 0 && lookY == 0;
         lookX = x; lookY = y;
         if (wasIdle && (x != 0 || y != 0)) { lastTick = SystemClock.uptimeMillis(); handler.post(tick); }
         rt = edge(KeyEvent.KEYCODE_BUTTON_R2, rt, rt ? rtv > TRIGGER_OFF : rtv > TRIGGER_ON);
         lt = edge(KeyEvent.KEYCODE_BUTTON_L2, lt, lt ? ltv > TRIGGER_OFF : ltv > TRIGGER_ON);
-        hatLeft = edge(KeyEvent.KEYCODE_DPAD_LEFT, hatLeft, hx < -0.5f);
-        hatRight = edge(KeyEvent.KEYCODE_DPAD_RIGHT, hatRight, hx > 0.5f);
-        hatUp = edge(KeyEvent.KEYCODE_DPAD_UP, hatUp, hy < -0.5f);
-        hatDown = edge(KeyEvent.KEYCODE_DPAD_DOWN, hatDown, hy > 0.5f);
+        if (!inMenu) {
+            hatLeft = edge(KeyEvent.KEYCODE_DPAD_LEFT, hatLeft, hx < -0.5f);
+            hatRight = edge(KeyEvent.KEYCODE_DPAD_RIGHT, hatRight, hx > 0.5f);
+            hatUp = edge(KeyEvent.KEYCODE_DPAD_UP, hatUp, hy < -0.5f);
+            hatDown = edge(KeyEvent.KEYCODE_DPAD_DOWN, hatDown, hy > 0.5f);
+        }
         return true;
     }
 
     void releaseAll() {
         lookX = lookY = 0; handler.removeCallbacks(tick);
+        handler.removeCallbacks(repeat); menuDir = 0;
         lt = rt = hatLeft = hatRight = hatUp = hatDown = false;
         input.releaseAll();
     }
