@@ -479,6 +479,40 @@ def fast_chunk_copy(body, ident, ci, entries):
     return body[:end + 1] + out, kept
 
 
+def call_marker(g, mnem, ins, nxt, text):
+    """Tag a CALL that leaves the chunk with its target and return address."""
+    if (getattr(g, 'call_markers', False) and mnem == 'CALL' and ins and ins[0][0] != 'c'
+            and text.endswith('return;')):
+        return text + f' /*@call 0x{ins[0][1]:x} 0x{nxt:x}*/'
+    return text
+
+
+CALL_EXIT = re.compile(r'PC=0x([0-9a-f]+)u; return; /\*@call 0x([0-9a-f]+) 0x([0-9a-f]+)\*/')
+DIRECT_CALL_DEPTH = 200
+
+
+def direct_calls(lines, ident, ci, chunk_of):
+    """Call the target chunk directly and continue at the return address (step 3).
+
+    If the callee comes back with PC at the expected return address the
+    caller continues with a goto; any other PC (tail jump, missing code) is
+    handed to the dispatcher exactly as before. Depth is bounded.
+    """
+    made = 0
+
+    def sub(m):
+        nonlocal made
+        target, ret = int(m[2], 16), int(m[3], 16)
+        if int(m[1], 16) != target or target not in chunk_of or chunk_of.get(ret) != ci:
+            return m[0]
+        made += 1
+        callee = f'{ident}_chunk_{chunk_of[target]}'
+        return (f'PC=0x{target:x}u; if (recomp_depth < {DIRECT_CALL_DEPTH}) '
+                f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; {callee}(); '
+                f'recomp_depth--; if (!recomp_miss && PC == 0x{ret:x}u) goto L_{ret:x}; }} return;')
+    return [CALL_EXIT.sub(sub, l) for l in lines], made
+
+
 GUEST_ACCESS = re.compile(r'\b(rd|wr)\(guest_regs\+0x([0-9a-f]+),(\d+)')
 
 
@@ -588,7 +622,7 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
                 lines.append(' ;')
                 continue
             prefix = flush() if mn in ('BRANCHIND', 'CALLIND', 'RETURN') else ''
-            lines.append(' ' + prefix + g.op(mn, o, ins, jump, None))
+            lines.append(' ' + prefix + call_marker(g, mn, ins, nxt, g.op(mn, o, ins, jump, None)))
             if fast and mn in EXIT_OPS:
                 vs.reset()  # following code is reachable only through labels
         if len(ops) in rel_targets:
@@ -644,7 +678,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              function_entries=(),
              stats: dict | None = None,
              fast_entry_locals: bool = False,
-             fast_entry_locals_max=None):
+             fast_entry_locals_max=None,
+             fast_direct_calls: bool = False):
     """Return ([part sources], main source, unsupported ops).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
@@ -668,6 +703,12 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
         raise ValueError('fast entry chunks require separate register/RAM spaces')
     if fast_entry_locals and fast_entry_chunks is None:
         raise ValueError('fast entry locals require fast entry chunks')
+    if fast_direct_calls and (fast_entry_chunks is None or fast_entry_locals):
+        raise ValueError('fast direct calls require fast entry chunks without locals')
+    g.call_markers = fast_direct_calls
+    chunk_of = ({addr: i // CHUNK for i, (addr, _, _) in enumerate(insns)}
+                if fast_direct_calls else {})
+    fast_calls = 0
     fast_promoted = 0
     entries = (entry_points(insns, function_entries,
                             [pe.image_base + pe.entry_rva] + [e['va'] for e in pe.exports()])
@@ -750,7 +791,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 if i in removed:
                     out.append(' ;')
                 else:
-                    out.append(' ' + g.op(mn, o, ins, jump, None))
+                    out.append(' ' + call_marker(g, mn, ins, nxt, g.op(mn, o, ins, jump, None)))
             for reg, (_, wrote) in cache.items():
                 if wrote:
                     out.append(f' wr(R+0x{reg[1]:x},{reg[2]},{g.reg_cache[reg]});')
@@ -787,6 +828,11 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 if fast_entry_locals:
                     fast, promoted = promote_fast_locals(fast, ident, ci, fast_entry_locals_max)
                     fast_promoted += promoted
+                if fast_direct_calls:
+                    split = fast.index('#undef GR') + 1  # leave the complete chunk untouched
+                    tail, made = direct_calls(fast[split:], ident, ci, chunk_of)
+                    fast = fast[:split] + tail
+                    fast_calls += made
                 out[start:] = fast
                 fast_done += 1
                 fast_kept += kept
@@ -814,6 +860,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
         stats.update(fast_chunks=fast_done, fast_entries=fast_kept, fast_instructions=fast_total)
         if fast_entry_locals:
             stats['fast_locals'] = fast_promoted
+        if fast_direct_calls:
+            stats['direct_calls'] = fast_calls
     def join(lines):
         return '\n'.join(lines) + '\n'
     return [join(b) for b in bodies], join(out), g.unsupported
@@ -860,6 +908,9 @@ def main() -> int:
                          'registers in a local array, written back at every exit; OFF by default')
     ap.add_argument('--fast-entry-locals-max', type=lambda v: int(v, 0), metavar='OFFSET',
                     help='only promote guest register bytes below OFFSET (e.g. 0x300: GPRs and flags)')
+    ap.add_argument('--fast-direct-calls', action='store_true',
+                    help='EXPERIMENT (needs --fast-entry-chunks): fast chunks call the target chunk of a CALL '
+                         'directly and continue at the return address; OFF by default')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -924,7 +975,8 @@ def main() -> int:
                                              fast_entry_chunks=fast_entry_chunks,
                                              function_entries=funcs, stats=stats,
                                              fast_entry_locals=args.fast_entry_locals,
-                                             fast_entry_locals_max=args.fast_entry_locals_max)
+                                             fast_entry_locals_max=args.fast_entry_locals_max,
+                                             fast_direct_calls=args.fast_direct_calls)
     if args.parts == 1:
         args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
         files = [args.out]
@@ -944,7 +996,8 @@ def main() -> int:
     if stats.get('fast_chunks'):
         print(f"fast entry chunks: {stats['fast_chunks']}, dispatch cases "
               f"{stats['fast_entries']} of {stats['fast_instructions']} instructions"
-              + (f", register locals in {stats['fast_locals']}" if 'fast_locals' in stats else ''))
+              + (f", register locals in {stats['fast_locals']}" if 'fast_locals' in stats else '')
+              + (f", direct calls {stats['direct_calls']}" if 'direct_calls' in stats else ''))
     if unsupported:
         print('unsupported:', unsupported)
     return 0

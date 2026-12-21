@@ -12,6 +12,7 @@ extern uint8_t R[];    // p-code register space
 extern uint8_t U[];    // p-code unique (temporary) space
 extern uint32_t PC;
 extern int recomp_miss;  // set when PC is not an instruction start
+extern int recomp_depth;  // nesting of direct chunk calls (pcode2c --fast-direct-calls)
 
 #define G(a) (MEM + (uint32_t)(a))
 

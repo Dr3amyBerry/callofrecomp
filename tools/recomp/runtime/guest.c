@@ -46,6 +46,7 @@ uint8_t R[0x2000];
 uint8_t U[0x400000];
 uint32_t PC;
 int recomp_miss;
+int recomp_depth;  // nesting of direct chunk calls (pcode2c --fast-direct-calls)
 
 #define THUNK_BASE 0xFFF00000u
 #define THUNK_MAX 4096
