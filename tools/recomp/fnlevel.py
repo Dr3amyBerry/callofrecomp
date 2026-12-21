@@ -106,10 +106,17 @@ def _flag_bytes(v):
     return {b for b in range(v[1], v[1] + v[2]) if b in FLAGS} if v and v[0] == 'r' else set()
 
 
+# CALLOTHERs that only read their inputs and write their output (x87 math,
+# lock-prefix markers): pcode2c emits them as pure helper calls, so they are
+# ordinary dataflow ops here. Any other CALLOTHER may observe R and is refused.
+PURE_CALLOTHER = frozenset({'fsin', 'fcos', 'fptan', 'fpatan', 'fscale', 'fsqrt', 'f2xm1',
+                            'fyl2x', 'frndint', 'log2', 'LOCK', 'UNLOCK'})
+
+
 class Analysis:
     """Op-level CFG of one function plus flag and register-cell dataflow."""
 
-    def __init__(self, body, chunk_of, abi_flags=False):
+    def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset()):
         self.body = body
         self.index = {a: j for j, (a, _, _) in enumerate(body)}
         self.end_of = {a + n: j for j, (a, n, _) in enumerate(body)}
@@ -157,7 +164,7 @@ class Analysis:
                     elif mn in EXIT_KIND:
                         self.exit_kind[node] = EXIT_KIND[mn]
                     else:
-                        if mn == 'CALLOTHER':
+                        if mn == 'CALLOTHER' and ins[0][1] not in pure_ops:
                             raise ValueError(f'unsupported CALLOTHER at {addr:x}')
                         s.append((j, i + 1))
                 self.succ[node] = s
@@ -575,7 +582,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     if not body:
         raise ValueError('empty function')
     lo = body[0][0]
-    an = Analysis(body, chunk_of, abi_flags)
+    pure = frozenset(k for k, v in userops.items() if v in PURE_CALLOTHER)
+    an = Analysis(body, chunk_of, abi_flags, pure)
     g = FnGen(userops, an, ident)
     g.chunk_of = chunk_of
     g.direct_calls = 0
