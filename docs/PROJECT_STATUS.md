@@ -6,7 +6,7 @@ Actualizado: 2026-12-20.
 
 **Call of Duty 1.5 jugable a 60 FPS en teléfonos modestos.** El teléfono de referencia es el TECNO CK6n (Helio G85, Mali-G52). La APK 0.2.4 da ≈ 22 FPS con ≈ 44 ms de CPU por frame. Dónde investigar y en qué orden: [ROADMAP](ROADMAP.md).
 
-**2026-12-20:** la pila x87 virtual con vcache (`pcode2c --x87-virtual-stack --x87-value-cache`) **dobla los FPS**: 21,4 → 42,2 FPS y 45,1 → 22,9 ms de CPU por frame, en un A/B/A/B válido con imagen idéntica. Falta probar el juego más allá de la escena fija antes de activarla por defecto. Sumándole la poda de entradas (`--fast-entry-chunks`, 31 chunks) llega a **47,0 FPS y 20,4 ms**: +11 % en otro A/B/A/B válido. Para 60 FPS quedan ≈ 3,7 ms por frame en la escena ligera. La escena pesada (`.local/fixtures/tecno-heavy/`) está pendiente de medir.
+**2026-12-20:** la pila x87 virtual con vcache (`pcode2c --x87-virtual-stack --x87-value-cache`) **dobla los FPS**: 21,4 → 42,2 FPS y 45,1 → 22,9 ms de CPU por frame, en un A/B/A/B válido con imagen idéntica. Falta probar el juego más allá de la escena fija antes de activarla por defecto. Sumándole la poda de entradas (`--fast-entry-chunks`, 31 chunks) llega a **47,0 FPS y 20,4 ms**: +11 % en otro A/B/A/B válido. Para 60 FPS quedan ≈ 3,7 ms por frame en la escena ligera. Escena pesada (`.local/fixtures/tecno-heavy/`: cuerpo a tierra bajo el alambre con fuego de ametralladora): **base 11,5 FPS / 85 ms → mejor actual 37,4 FPS / 26 ms (×3,2)**. El runner restaura el perfil de escena (config + partida) antes de cada fase (`--scene-profile`).
 
 ## Qué funciona
 
