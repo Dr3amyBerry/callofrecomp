@@ -495,8 +495,11 @@ def direct_calls(lines, ident, ci, chunk_of):
     """Call the target chunk directly and continue at the return address (step 3).
 
     If the callee comes back with PC at the expected return address the
-    caller continues with a goto; any other PC (tail jump, missing code) is
-    handed to the dispatcher exactly as before. Depth is bounded.
+    caller continues with a goto. The callee's RET normally leaves recomp_miss
+    set (the return address is outside its chunk), so it is cleared: the flag
+    only belongs to the chunk the dispatcher called. Any other PC goes back to
+    the dispatcher, which re-resolves it and still reports genuinely missing
+    code. Depth is bounded.
     """
     made = 0
 
@@ -509,7 +512,8 @@ def direct_calls(lines, ident, ci, chunk_of):
         callee = f'{ident}_chunk_{chunk_of[target]}'
         return (f'PC=0x{target:x}u; if (recomp_depth < {DIRECT_CALL_DEPTH}) '
                 f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; /*@flush*/ {callee}(); /*@reload*/ '
-                f'recomp_depth--; if (!recomp_miss && PC == 0x{ret:x}u) goto L_{ret:x}; }} return;')
+                f'recomp_depth--; if (PC == 0x{ret:x}u) {{ recomp_miss = 0; goto L_{ret:x}; }} '
+                f'recomp_miss = 0; }} return;')
     return [CALL_EXIT.sub(sub, l) for l in lines], made
 
 

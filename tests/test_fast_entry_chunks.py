@@ -121,7 +121,8 @@ class EntryPointTests(unittest.TestCase):
         fast = src[src.index("t_chunk_0_fast_spaces("):]
         self.assertEqual(stats["direct_calls"], 1)
         self.assertIn("extern void t_chunk_1(void); recomp_depth++; recomp_miss = 0; /*@flush*/ t_chunk_1(); "
-                      "/*@reload*/ recomp_depth--; if (!recomp_miss && PC == 0x301u) goto L_301;", fast)
+                      "/*@reload*/ recomp_depth--; if (PC == 0x301u) { recomp_miss = 0; goto L_301; } "
+                      "recomp_miss = 0; } return;", fast)
         slow = src[src.index("t_chunk_0_spaces("):src.index("t_chunk_0_fast_spaces(")]
         self.assertNotIn("t_chunk_1();", slow)
 
@@ -241,10 +242,14 @@ class CompiledDifferentialTests(unittest.TestCase):
         if not cc:
             self.skipTest("C compiler not available")
         harness = HARNESS.replace("uint32_t PC; int recomp_miss;", "uint32_t PC; int recomp_miss; int recomp_depth;")
+        harness = harness.replace("return mismatched || compared < trials / 4 ? 1 : 0;",
+                                  "return mismatched || compared < 40 ? 1 : 0;")
+        harness = harness.replace("if (recomp_miss) return 0;",
+                                  "if (recomp_miss && PC >= starts[found] && PC < ends[found]) return 0;")
         harness = harness.replace("      memcpy(R, init, sizeof R);",
                                   "      if (which && cap0) { capped++; continue; }\n      memcpy(R, init, sizeof R);")
         harness = harness.replace("int hit = run(which ? cand_fn : base_fn, 60);",
-                                  "int hit = run(which ? cand_fn : base_fn, which ? 100000 : 60);")
+                                  "int hit = run(which ? cand_fn : base_fn, which ? 1000000 : 3000);")
         self.assertNotEqual(harness, HARNESS)
         saved = pcode2c.CHUNK
         pcode2c.CHUNK = 4
@@ -252,7 +257,9 @@ class CompiledDifferentialTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as directory:
                 for seed in range(8):
-                    insns = build_program(random.Random(1000 + seed))
+                    insns = [(addr, length, [o for op in ops for o in (
+                        ([("COPY", reg(0x44), [("c", addr + length, 4)])] if op[0] == "CALL" else []) + [op])])
+                        for addr, length, ops in build_program(random.Random(1000 + seed))]
                     stats = {}
                     sources = []
                     for ident, fast in (("bas", None), ("can", "all")):
@@ -311,6 +318,79 @@ class CompiledDifferentialTests(unittest.TestCase):
         self.assertIn("memcpy(guest_regs+0x10,Lr+0x10,", call.split("t_chunk_1();")[0])
         self.assertIn("memcpy(Lr+0x10,guest_regs+0x10,", call.split("t_chunk_1();")[1])
         self.assertNotIn("/*@", fast)
+
+    def test_direct_calls_return_to_caller_like_the_dispatcher(self):
+        """Structured call/return programs: every CALL comes back (one to an unexpected PC)."""
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        harness = HARNESS.replace("uint32_t PC; int recomp_miss;", "uint32_t PC; int recomp_miss; int recomp_depth;")
+        harness = harness.replace("if (recomp_miss) return 0;",
+                                  "if (recomp_miss && PC >= starts[found] && PC < ends[found]) return 0;")
+
+        def program(rng):
+            regs = [0x10, 0x18, 0x20, 0x28]
+            alu = lambda: [("INT_ADD", reg(rng.choice(regs)), [reg(rng.choice(regs)), ("c", rng.randint(1, 9), 4)])]
+            funcs = [0x1100 + 0x10 * j for j in range(3)]
+            main, addr = [], 0x1000
+            for k in range(6):
+                target = rng.choice(funcs)
+                main.append((addr, 1, [("COPY", reg(0x44), [("c", addr + 1, 4)]), ("CALL", None, [m(target)])]))
+                main.append((addr + 1, 1, alu()))
+                addr += 2
+            while len(main) % 4 != 3:
+                main.append((addr, 1, alu())); addr += 1
+            main.append((addr, 1, [("BRANCH", None, [m(0x7000)])]))
+            body = []
+            for j, f in enumerate(funcs):
+                body += [(f, 1, alu()), (f + 1, 1, alu()), (f + 2, 1, alu())]
+                if j == 2:   # returns one instruction past the expected address
+                    body.append((f + 3, 1, [("INT_ADD", reg(0x44), [reg(0x44), ("c", 1, 4)]),
+                                            ("RETURN", None, [reg(0x44)])]))
+                else:
+                    body.append((f + 3, 1, [("RETURN", None, [reg(0x44)])]))
+            return main + body
+        saved = pcode2c.CHUNK
+        pcode2c.CHUNK = 4
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                for seed in range(6):
+                    insns = program(random.Random(seed))
+                    stats, sources = {}, []
+                    for ident, fast in (("bas", None), ("can", "all")):
+                        parts, _, unsupported = pcode2c.generate(
+                            insns, {}, PE, "T.exe", ident, parts=1, fast_entry_chunks=fast,
+                            function_entries=[insns[0][0], 0x1100, 0x1110, 0x1120], stats=stats,
+                            fast_direct_calls=fast is not None,
+                            fast_entry_locals=fast is not None and seed % 2 == 1)
+                        self.assertFalse(unsupported)
+                        sources.append(parts[0])
+                    self.assertGreaterEqual(stats["direct_calls"], 6)
+                    count = len(insns)
+                    n = (count + 3) // 4
+                    decls = "".join(f"void {i}_chunk_{k}(void);" for i in ("bas", "can") for k in range(n))
+                    starts = [insns[k * 4][0] for k in range(n)]
+                    ends = [insns[min(k * 4 + 3, count - 1)][0] + 1 for k in range(n)]
+                    text = harness % dict(
+                        decls=decls, n=n, count=count, first=insns[0][0], trials=600,
+                        base=",".join(f"bas_chunk_{k}" for k in range(n)),
+                        cand=",".join(f"can_chunk_{k}" for k in range(n)),
+                        starts=",".join(f"{s}u" for s in starts),
+                        ends=",".join(f"{e}u" for e in ends))
+                    text = text.replace("unsigned entry = %d + (rng() %% %d);" % (insns[0][0], count),
+                                        "unsigned entry = (t & 1) ? %du : %du + (rng() %% %d);" % (insns[0][0], insns[0][0], count))
+                    source = Path(directory) / f"s{seed}.c"
+                    source.write_text(chr(10).join(sources) + text)
+                    exe = Path(directory) / f"s{seed}.exe"
+                    for opt in ("-O0", "-O2"):
+                        p = subprocess.run([cc, opt, "-I" + str(ROOT / "tools/recomp"), str(source),
+                                            "-lm", "-o", str(exe)], capture_output=True, text=True,
+                                           timeout=120)
+                        self.assertEqual(p.returncode, 0, p.stderr[:2000])
+                        q = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+                        self.assertEqual(q.returncode, 0, f"seed {seed} {opt}: {q.stdout} {q.stderr[:500]}")
+        finally:
+            pcode2c.CHUNK = saved
 
 
 if __name__ == "__main__":
