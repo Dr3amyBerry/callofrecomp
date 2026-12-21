@@ -508,7 +508,7 @@ def direct_calls(lines, ident, ci, chunk_of):
         made += 1
         callee = f'{ident}_chunk_{chunk_of[target]}'
         return (f'PC=0x{target:x}u; if (recomp_depth < {DIRECT_CALL_DEPTH}) '
-                f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; {callee}(); '
+                f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; /*@flush*/ {callee}(); /*@reload*/ '
                 f'recomp_depth--; if (!recomp_miss && PC == 0x{ret:x}u) goto L_{ret:x}; }} return;')
     return [CALL_EXIT.sub(sub, l) for l in lines], made
 
@@ -557,6 +557,7 @@ def promote_fast_locals(lines, ident, ci, max_offset=None):
     written = {o + k for kind, o, n in accesses if kind == 'wr' for k in range(n)}
     size = max(touched) + 1
     flush = ' '.join(f'memcpy(guest_regs+0x{o:x},Lr+0x{o:x},{n});' for o, n in byte_ranges(written))
+    copy_in = ' '.join(f'memcpy(Lr+0x{o:x},guest_regs+0x{o:x},{n});' for o, n in byte_ranges(touched))
     rewritten = []
     for l in body:
         if l == default:
@@ -564,6 +565,7 @@ def promote_fast_locals(lines, ident, ci, max_offset=None):
             continue
         l = GUEST_ACCESS.sub(lambda m: (f'{m[1]}(Lr+0x{m[2]},{m[3]}' if local(int(m[2], 16))
                                         else m[0]), l)
+        l = l.replace('/*@flush*/', flush).replace('/*@reload*/', copy_in)
         rewritten.append(l.replace('return;', 'goto L_fast_exit;'))
     if rewritten[-1] != '}':
         return lines, False
@@ -703,8 +705,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
         raise ValueError('fast entry chunks require separate register/RAM spaces')
     if fast_entry_locals and fast_entry_chunks is None:
         raise ValueError('fast entry locals require fast entry chunks')
-    if fast_direct_calls and (fast_entry_chunks is None or fast_entry_locals):
-        raise ValueError('fast direct calls require fast entry chunks without locals')
+    if fast_direct_calls and fast_entry_chunks is None:
+        raise ValueError('fast direct calls require fast entry chunks')
     g.call_markers = fast_direct_calls
     chunk_of = ({addr: i // CHUNK for i, (addr, _, _) in enumerate(insns)}
                 if fast_direct_calls else {})
@@ -825,14 +827,14 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
             out[start:] = body
             if fast_entry_chunks == 'all' or (fast_entry_chunks is not None and ci in fast_entry_chunks):
                 fast, kept = fast_chunk_copy(out[start:], ident, ci, entries)
-                if fast_entry_locals:
-                    fast, promoted = promote_fast_locals(fast, ident, ci, fast_entry_locals_max)
-                    fast_promoted += promoted
                 if fast_direct_calls:
                     split = fast.index('#undef GR') + 1  # leave the complete chunk untouched
                     tail, made = direct_calls(fast[split:], ident, ci, chunk_of)
                     fast = fast[:split] + tail
                     fast_calls += made
+                if fast_entry_locals:  # after direct calls: flush/reload around them
+                    fast, promoted = promote_fast_locals(fast, ident, ci, fast_entry_locals_max)
+                    fast_promoted += promoted
                 out[start:] = fast
                 fast_done += 1
                 fast_kept += kept

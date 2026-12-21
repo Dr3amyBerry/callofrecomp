@@ -120,8 +120,8 @@ class EntryPointTests(unittest.TestCase):
         src = parts[0]
         fast = src[src.index("t_chunk_0_fast_spaces("):]
         self.assertEqual(stats["direct_calls"], 1)
-        self.assertIn("extern void t_chunk_1(void); recomp_depth++; recomp_miss = 0; t_chunk_1(); "
-                      "recomp_depth--; if (!recomp_miss && PC == 0x301u) goto L_301;", fast)
+        self.assertIn("extern void t_chunk_1(void); recomp_depth++; recomp_miss = 0; /*@flush*/ t_chunk_1(); "
+                      "/*@reload*/ recomp_depth--; if (!recomp_miss && PC == 0x301u) goto L_301;", fast)
         slow = src[src.index("t_chunk_0_spaces("):src.index("t_chunk_0_fast_spaces(")]
         self.assertNotIn("t_chunk_1();", slow)
 
@@ -259,7 +259,9 @@ class CompiledDifferentialTests(unittest.TestCase):
                         parts, _, unsupported = pcode2c.generate(
                             insns, {}, PE, "T.exe", ident, parts=1, fast_entry_chunks=fast,
                             function_entries=[insns[0][0]], stats=stats,
-                            fast_direct_calls=fast is not None)
+                            fast_direct_calls=fast is not None,
+                            fast_entry_locals=fast is not None and seed % 2 == 1,
+                            fast_entry_locals_max=0x30 if seed % 4 == 3 else None)
                         self.assertFalse(unsupported)
                         sources.append(parts[0])
                     made += stats.get("direct_calls", 0)
@@ -287,6 +289,28 @@ class CompiledDifferentialTests(unittest.TestCase):
         finally:
             pcode2c.CHUNK = saved
         self.assertGreater(made, 4, "random programs produced too few direct calls")
+
+    def test_locals_flush_before_and_reload_after_a_direct_call(self):
+        insns = [
+            (0x300, 1, [("COPY", reg(0x10), [("c", 7, 4)]), ("CALL", None, [m(0x304)])]),
+            (0x301, 1, [("COPY", reg(0x14), [reg(0x10)])]),
+            (0x302, 1, [("RETURN", None, [reg(0x44)])]),
+            (0x303, 1, [("COPY", reg(0x18), [("c", 1, 4)])]),
+            (0x304, 1, [("RETURN", None, [reg(0x44)])]),
+        ]
+        saved = pcode2c.CHUNK
+        pcode2c.CHUNK = 4
+        try:
+            parts, _, _ = pcode2c.generate(insns, {}, PE, "T.exe", "t", fast_entry_chunks="all",
+                                           function_entries=[0x300, 0x304], fast_direct_calls=True,
+                                           fast_entry_locals=True)
+        finally:
+            pcode2c.CHUNK = saved
+        fast = parts[0][parts[0].index("t_chunk_0_fast_spaces("):]
+        call = fast[fast.index("recomp_miss = 0;"):fast.index("recomp_depth--;")]
+        self.assertIn("memcpy(guest_regs+0x10,Lr+0x10,", call.split("t_chunk_1();")[0])
+        self.assertIn("memcpy(Lr+0x10,guest_regs+0x10,", call.split("t_chunk_1();")[1])
+        self.assertNotIn("/*@", fast)
 
 
 if __name__ == "__main__":
