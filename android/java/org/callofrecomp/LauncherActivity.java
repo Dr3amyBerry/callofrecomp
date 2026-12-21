@@ -115,8 +115,15 @@ public final class LauncherActivity extends Activity {
         ImageView mark = new ImageView(this);
         int markId = getResources().getIdentifier("ic_launcher_foreground", "drawable", getPackageName());
         if (markId != 0) mark.setImageResource(markId);
-        GradientDrawable markBg = rounded(Color.rgb(46, 53, 36), dp(18), Color.rgb(74, 86, 56));
-        mark.setBackground(markBg);
+        int markBgId = getResources().getIdentifier("ic_launcher_background", "drawable", getPackageName());
+        if (markBgId != 0) mark.setBackgroundResource(markBgId);
+        else mark.setBackground(rounded(Color.rgb(46, 53, 36), dp(18), 0));
+        mark.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(18));
+            }
+        });
+        mark.setClipToOutline(true); mark.setElevation(dp(4));
         header.addView(mark, new LinearLayout.LayoutParams(dp(68), dp(68)));
         LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(14), 0, 0, 0);
