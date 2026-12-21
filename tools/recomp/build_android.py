@@ -77,8 +77,9 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a")
     parser.add_argument("--recomp-opt", choices=("0", "1", "2"), default="2")
-    parser.add_argument("--x87-double-slots", action="store_true",
-                        help="compile with CODRECOMP_X87_DOUBLE_SLOTS (recomp_out from pcode2c --x87-double-slots)")
+    parser.add_argument("--no-x87-double-slots", dest="x87_double_slots", action="store_false",
+                        help="compile without CODRECOMP_X87_DOUBLE_SLOTS (recomp_out from regenerate.py "
+                             "--no-default-args); the default matches regenerate.py's default translation")
     parser.add_argument("--cpu-profile", action="store_true",
                         help="compile optional sampled guest CPU diagnostics")
     parser.add_argument("--gl-profile", action="store_true",
@@ -221,6 +222,9 @@ def main():
                      "requires exception-safe fallback before APK testing")
     if args.core_hot_o2 and args.recomp_opt != "1":
         parser.error("--core-hot-o2 requires --recomp-opt 1")
+    if args.native_x87_region and args.x87_double_slots:
+        parser.error("--native-x87-region (WSA) keeps binary80 slots: regenerate with --no-default-args "
+                     "and build with --no-x87-double-slots")
     if args.wsa_uncap_bench and args.abi != "x86_64":
         parser.error("--wsa-uncap-bench is for --abi x86_64 WSA only")
     if not args.sdk or not args.java:

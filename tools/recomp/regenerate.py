@@ -105,7 +105,11 @@ def instruction_count(pcode: Path) -> int:
 # Default translation (A/B/A/B 2026-12-21, TECNO heavy training scene: +10.5 % FPS
 # over 0.2.5; Stalingrad crossing 54.6 -> 38.75 ms). cgamex86 and uix86 go without
 # direct calls (Android compass hooks live in cgamex86).
-FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all']
+# 0.2.6 (A/B/A/B 2026-12-21: +13 % FPS over E): x87 ST slots as binary64 in all
+# four modules (build with CODRECOMP_X87_DOUBLE_SLOTS, the builder default) and
+# the verified hot CoDSP functions as typed function units (fnlevel.py).
+FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all', '--x87-double-slots']
+FNLEVEL_FUNCTIONS = {'codsp': ROOT / 'analysis/fnlevel_hot_codsp.txt'}
 DEFAULT_PCODE2C_ARGS = {
     'codsp': FAST + ['--fast-direct-calls'],
     'gamex86': FAST + ['--fast-direct-calls'],
@@ -156,8 +160,17 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run([sys.executable, str(ROOT / 'tools/recomp/pcode2c.py'), str(pcode), str(binary),
                         '-o', str(args.out / f'{module}_recomp.c'), '--parts', str(parts),
                         *module_args], check=True)
+        units = []
+        if not args.no_default_args and module in FNLEVEL_FUNCTIONS:
+            units = FNLEVEL_FUNCTIONS[module].read_text(encoding='utf-8').strip()
+            subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
+                            '--pe', str(binary), '--functions', units, '--c-dir', str(args.out),
+                            *(['--x87-double-slots'] if '--x87-double-slots' in module_args else [])],
+                           check=True, stdout=subprocess.DEVNULL)
+            units = units.split(',')
+            print(f'[{module}] fnlevel units: {len(units)}', flush=True)
         report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
-                          'pcode_sha256': pcode_sha, 'pcode2c_args': module_args}
+                          'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units}
     generated = sorted(args.out.glob('*_recomp*.c'))
     (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
     (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
