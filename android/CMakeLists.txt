@@ -119,12 +119,17 @@ if(CODRECOMP_NATIVE_X87_REGION)
     set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS CODRECOMP_NATIVE_X87_REGION)
   endforeach()
 endif()
-set(RECOMP_OPTIMIZATION "1" CACHE STRING "Generated-code optimization (0 or 1)")
+set(RECOMP_OPTIMIZATION "1" CACHE STRING "Generated-code optimization (0, 1 or 2)")
 # Hundreds of thousands of short-lived generated arrays do not need variable
 # debug records. Keep PC-to-source line information without enormous DWARF trees.
 set_source_files_properties(${GENERATED} PROPERTIES COMPILE_OPTIONS "-gline-tables-only")
 if(RECOMP_OPTIMIZATION STREQUAL "0")
   set_source_files_properties(${GENERATED} PROPERTIES COMPILE_OPTIONS "-O0")
+endif()
+# Experiment: -O2 for all generated code, FP contraction off (no FMA fusion).
+if(RECOMP_OPTIMIZATION STREQUAL "2")
+  set_source_files_properties(${GENERATED} PROPERTIES COMPILE_OPTIONS
+    "-gline-tables-only;-O2;-ffp-contract=off")
 endif()
 target_include_directories(main PRIVATE "${ROOT}/tools/recomp" "${ROOT}/tools/recomp/runtime"
   "${SDL2_SOURCE_DIR}/include" "${GL4ES_SOURCE_DIR}/include")

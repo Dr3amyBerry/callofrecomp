@@ -2,8 +2,8 @@
 """Short map benchmark on the phone: load a map from the console, measure a fixed window.
 
 Default scene: ``stalingrad`` (Volga crossing; the boat moves by script, so the
-camera moves without input).  ``god`` keeps the player alive (planes kill a
-player who stays still).  For screening only; a full A/B/A/B still uses
+camera moves without input).  The window ends before the plane that kills a
+player who stays still; keep skip + seconds <= 40.  For screening only; a full A/B/A/B still uses
 android_abab.py.
 
     python tools/recomp/diagnostics/android_mapbench.py --serial S --out DIR A.apk B.apk ...
@@ -38,6 +38,7 @@ def summarize(rows: list[tuple[float, float]]) -> dict:
 class Bench:
     def __init__(self, serial: str, out: Path):
         self.serial, self.out = serial, out
+        self.simpleperf: Path | None = None
 
     def adb(self, *args: str, check: bool = True) -> str:
         env = dict(os.environ, MSYS_NO_PATHCONV='1')
@@ -81,15 +82,23 @@ class Bench:
         time.sleep(15)
         self.adb('shell', 'input', 'tap', '1190', '1010')
         time.sleep(3)
-        self.console('god')
         start = len(FRAME.findall(self.log()))
-        time.sleep(skip + seconds)
+        if self.simpleperf:
+            time.sleep(skip)
+            subprocess.run([sys.executable, str(self.simpleperf / 'app_profiler.py'), '-p', PACKAGE,
+                            '-r', f'-e cpu-clock -f 2000 --duration {int(seconds)}', '-nb',
+                            '-o', str(self.out / f'{label}-perf.data')],
+                           env=dict(os.environ, ANDROID_SERIAL=self.serial, MSYS_NO_PATHCONV='1'),
+                           capture_output=True)
+        else:
+            time.sleep(skip + seconds)
         text = self.log()
         self.adb('shell', 'screencap', '-p', '/sdcard/mapbench.png', check=False)
         png = self.out / f'{label}.png'
         self.adb('pull', '/sdcard/mapbench.png', str(png), check=False)
         rows = [(float(a), float(b)) for a, b in FRAME.findall(text)][start:]
         rows = rows[int(skip):int(skip + seconds)]  # one row per second
+        self.adb('shell', 'am', 'force-stop', PACKAGE)
         fatal = [l for l in text.splitlines() if 'FATAL' in l][:3]
         (self.out / f'{label}.log').write_text(text, encoding='utf-8')
         result = {'label': label, 'apk': str(apk), **summarize(rows), 'fatal': fatal}
@@ -104,10 +113,12 @@ def main(argv=None) -> int:
     p.add_argument('--map', default='stalingrad')
     p.add_argument('--skip', type=float, default=10, help='seconds after start before measuring')
     p.add_argument('--seconds', type=float, default=30)
+    p.add_argument('--simpleperf', type=Path, help='NDK simpleperf dir: profile the window')
     p.add_argument('apks', nargs='+', type=Path)
     a = p.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
     bench = Bench(a.serial, a.out)
+    bench.simpleperf = a.simpleperf
     results = []
     for i, apk in enumerate(a.apks):
         results.append(bench.run(apk, chr(ord('A') + i), a.map, a.skip, a.seconds))

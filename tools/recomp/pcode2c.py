@@ -12,6 +12,7 @@ The generated C is derived from proprietary code: write it under recomp_out/.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import re
 import sys
@@ -448,6 +449,28 @@ def entry_points(insns, function_entries=(), extra=()):
                       (not prev_ops or prev_ops[-1][0] not in EXIT_OPS))
         if not falls_into:
             entries.add(addr)
+    # Jump-table cases are often also reached by fallthrough or a direct
+    # branch, so the rule above misses them and every switch dispatch fell to
+    # the slow chunk (CoDSP 0x4f5940: 3.3 % of the Stalingrad crossing). In a
+    # function with a BRANCHIND every block leader is an entry.
+    starts = sorted(set(function_entries))
+    if starts:
+        leaders = set(direct_targets)
+        for i, (addr, length, ops) in enumerate(insns):
+            if ops and ops[-1][0] in EXIT_OPS | {'CBRANCH'}:
+                leaders.add(addr + length)
+            if any(mnem == 'CBRANCH' for mnem, _, _ in ops):
+                leaders.add(addr + length)
+        ranges = set()
+        for addr, _, ops in insns:
+            if any(mnem == 'BRANCHIND' for mnem, _, _ in ops):
+                k = bisect.bisect_right(starts, addr)
+                if k:
+                    ranges.add((starts[k - 1], starts[k] if k < len(starts) else insns[-1][0] + 1))
+        for lo, hi in ranges:
+            for addr, _, _ in insns:
+                if lo <= addr < hi and addr in leaders and addr in index:
+                    entries.add(addr)
     return entries
 
 

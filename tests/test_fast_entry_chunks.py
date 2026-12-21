@@ -50,6 +50,20 @@ class EntryPointTests(unittest.TestCase):
         entries = pcode2c.entry_points(insns, function_entries=[0x100])
         self.assertEqual(entries, {0x100, 0x102, 0x104, 0x106})
 
+    def test_jump_table_cases_reached_by_fallthrough_are_entries(self):
+        plain = [("COPY", reg(0x10), [("c", 1, 4)])]
+        insns = [
+            (0x300, 1, [("BRANCHIND", None, [reg(0x0)])]),   # switch dispatch
+            (0x301, 1, [("CBRANCH", None, [m(0x303), reg(0x20a)])]),  # case 0
+            (0x302, 1, plain),                               # case 1, also fallthrough
+            (0x303, 1, [("RETURN", None, [reg(0x44)])]),     # case 2, also a branch target
+        ]
+        without = pcode2c.entry_points(insns)
+        self.assertNotIn(0x302, without)
+        self.assertNotIn(0x303, without)
+        entries = pcode2c.entry_points(insns, function_entries=[0x300])
+        self.assertTrue({0x301, 0x302, 0x303} <= entries)
+
     def test_fallthrough_across_chunk_boundary_is_an_entry(self):
         plain = [("COPY", reg(0x10), [("c", 1, 4)])]
         insns = [(0x200 + k, 1, plain) for k in range(6)]
