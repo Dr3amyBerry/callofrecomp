@@ -10,7 +10,7 @@
 
 **Estado del proyecto:** [Estado actual](docs/PROJECT_STATUS.md) · [Hacia 60 FPS](docs/ROADMAP.md) · [Índice documental](docs/INDEX.md).
 
-**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.4) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues)
+**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues)
 
 **Call of Duty clásico para Android, mediante recompilación estática de la versión PC 1.5.**
 
@@ -20,7 +20,7 @@ Usa los menús y recursos de tu instalación de PC, con controles táctiles
 límite de 60 FPS en teléfonos. La APK experimental WSA usa límite 120 y las
 optimizaciones medidas por separado. Necesitas tu propia copia del juego.
 
-[**Descargar APK**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.4)
+[**Descargar APK**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5)
 · [**Preparar archivos del juego**](https://dr3amyberry.github.io/callofrecomp/)
 · [**Desarrollo y evidencia técnica**](docs/INDEX.md)
 

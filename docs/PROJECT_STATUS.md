@@ -20,15 +20,18 @@ Actualizado: 2026-12-20.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 409 Python (11 omitidos), tests JVM de Android y CTest. |
 
-## Bloqueos actuales
+## Versión 0.2.5 (2026-12-21)
 
-1. **`recomp_out/` está vacío.** El C generado y los `.pcode` se borraron el 2026-12-19. Solo se pueden empaquetar APK con código nativo ya compilado (`--package-only`).
-2. **Clave de firma nueva.** La clave de la v0.2.0–v0.2.4 se perdió. La nueva está fuera del repo, en `../callofrecomp-backup-key/` (ver README). La 0.2.5 no podrá instalarse encima de la 0.2.4: hay que avisarlo en las notas de la versión.
-3. **Regenerar `recomp_out/`** sigue siendo necesario para cualquier cambio de código nativo (todo el [ROADMAP](ROADMAP.md)).
+- Solo ARM64. WSA sigue en la 0.2.4.
+- Clave de firma nueva: no se instala encima de la 0.2.4, hay que desinstalar antes.
+- Receta de la APK (CoDSP; `gamex86`/`cgamex86` sin flags):
+  `regenerate.py --modules codsp --skip-export` con `--x87-virtual-stack --x87-value-cache --fast-entry-chunks=<31 calientes + 66> --fast-direct-calls`.
+  La lista de chunks está en el [registro](OPTIMIZATION_LEDGER.md).
+- Escena pesada del TECNO: 11,5 → 40,65 FPS (criba rápida). Escena ligera con vstack + vcache + poda: 21,4 → 47,0 FPS (A/B/A/B).
 
-## Pendiente para la 0.2.5
+## Pendiente
 
-- APK candidata ARM64 lista sin regenerar: `--package-only` con el `libmain` de la build base del 2026-10-24 (flags por defecto de `main`, idéntico byte a byte), el Java actual y la clave nueva (SHA-256 `9632b4a5…`). Instalada y probada en el TECNO.
-- La APK x86_64 se puede hacer igual, con las librerías de la 0.2.4 WSA.
-- Escribir las notas de la versión, incluido el cambio de firma.
+- A/B/A/B completo de la combinación de la 0.2.5 y partida larga (movimiento, combate, guardar/cargar).
+- `gamex86`/`cgamex86` con vstack + vcache + poda: repetir la criba. La primera falló el control de escena porque se tocó el teléfono.
+- Llamadas indirectas (CALLIND) por un helper del runtime.
 - Responder los issues: #1, #2, #4 y #5 quedan resueltos o documentados. Siguen abiertos #3 (mando) y #6 (United Offensive, no planeado).

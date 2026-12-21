@@ -6,7 +6,9 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 
 **Estados:** `integrado` · `opt-in` (OFF por defecto) · `inconcluso` · `sin ganancia` · `regresivo` · `bloqueado`.
 
-**Referencia TECNO:** APK 0.2.4 ≈ 22 FPS, ≈ 44 ms CPU/frame. Mejor medido (2026-12-20): pila x87 virtual + vcache + poda de entradas ≈ 47 FPS, ≈ 20,4 ms. Dirección actual: [ROADMAP](ROADMAP.md).
+**Referencia TECNO:** APK 0.2.4 ≈ 22 FPS, ≈ 44 ms CPU/frame. Mejor medido (2026-12-20): pila x87 virtual + vcache + poda de entradas ≈ 47 FPS, ≈ 20,4 ms.
+
+**APK 0.2.5 (ARM64):** solo CoDSP con `--x87-virtual-stack --x87-value-cache --fast-direct-calls --fast-entry-chunks=186,152,187,88,19,151,18,83,29,20,86,84,154,87,142,141,122,150,178,143,28,153,22,173,174,140,89,37,92,184,55,66`. Escena pesada 40,65 FPS, 23,7 ms. Dirección actual: [ROADMAP](ROADMAP.md).
 
 ## En producción
 
@@ -23,6 +25,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 | `pcode2c --fast-entry-chunks=all` (221 chunks) frente a 31 calientes | sin ganancia | Escena pesada TECNO 2026-12-20: 37,15 frente a 37,35 FPS (25,9–26,2 ms), dentro del ruido; APK +7 MB. Quedarse con la lista caliente |
 | `pcode2c --fast-entry-locals` (todos los registros guest en array local, paso 2) | **regresivo leve** | Offline (chunk 186): escrituras −70 %, lecturas −41 %. **TECNO, escena pesada, A/B/A/B válido: 37,05 → 36,1 FPS (−2,6 %)**. Hipótesis: cada entrada y salida del chunk (frecuentes, porque CALL/RET pasan por el dispatcher) copia ~200 bytes, incluidas las ranuras x87. Con `--fast-entry-locals-max 0x300` (solo GPR y flags), criba rápida en la escena pesada: 37,35 → 37,95 FPS (+1,6 %, ruido). No compensa mientras CALL/RET pasen por el dispatcher |
 | **`pcode2c --fast-direct-calls`** (paso 3: CALL a otro chunk como llamada C directa + `goto` al retorno) | **opt-in, criba positiva** | Solo CoDSP y desde chunks rápidos (1.065 llamadas); profundidad máxima 200 (`recomp_depth`). La primera APK abortó al arrancar: el RET del callee deja `recomp_miss` puesto; corregido en `718442f` con un diferencial estructurado que falla con el código antiguo. **Criba rápida, escena pesada: 37,15 → 38,7 FPS (+4,2 %), 26,0 → 25,0 ms**, sin errores. Falta A/B/A/B |
+| vstack + vcache + poda en `gamex86` (con llamadas directas) y `cgamex86` | inconcluso | Criba rápida en la escena pesada, 2026-12-21: A1 40,7 FPS; B1 falló el control de escena (13,5 % frente al 12 % permitido) porque se tocó el teléfono durante la fase. Repetir |
 | Chunks con op no soportada (CoDSP 29, `swi` nunca ejecutado) envueltos con `--fast-entry-chunks` (`4648290`) | criba positiva | Perfil nuevo del TECNO (escena pesada): `codsp_chunk_29` era el símbolo nº 1 (5,6 %) porque se quedaba sin separación de espacios, poda ni llamadas directas. **Criba rápida: 38,4 → 40,65 FPS (+5,9 %), 25,1 → 23,7 ms**, sin errores |
 | `pcode2c --x87-virtual-stack` sola | opt-in | ≈ +5 % (2026-10-24, A/B incompleto) |
 | `--arm64-local-guest-state` | opt-in, inconcluso | 19,57 → 22,12 FPS brutos, con A1 anómalo |
