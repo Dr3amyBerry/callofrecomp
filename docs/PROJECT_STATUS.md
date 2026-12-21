@@ -35,6 +35,8 @@ Actualizado: 2026-12-20.
 
 ## Pendiente
 
+- **Medir en el TECNO las APK de la noche del 2026-12-21** (`.local/profiles/runs/tecno/2026-12-21/stalingrad/builds/`), en una sola criba de Stalingrado (~12 min): `android_mapbench.py --serial <S> --out <dir> E-O2-jumptables.apk G-fnlevel37-barrier.apk H-x87double.apk I-all.apk`. E = defecto actual; G = + 37 funciones `fnlevel`; H = + x87 en `double`; I = todo. Después, imagen y partida de la mejor, y A/B/A/B antes de activarla por defecto.
+
 - **Bug sin reproducir: imagen en una esquina.** Captura de un usuario desconocido (Reddit, 2026-12-21), pantalla 2800×1260 (20:9), barra de estado visible: el juego ocupa solo ~46 % arriba a la izquierda y el resto queda gris. Hipótesis: ese teléfono ignora el tamaño fijo del buffer EGL que pide `GameActivity` (el motor dibuja con `r_customwidth/height` del buffer, pero la superficie real es la pantalla completa). Comprobar `SurfaceHolder.setFixedSize` y la escala del `SurfaceView` en dispositivos 20:9.
 - **Soporte para mandos** (issue #3).
 
