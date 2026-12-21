@@ -126,6 +126,18 @@ class EntryPointTests(unittest.TestCase):
         slow = src[src.index("t_chunk_0_spaces("):src.index("t_chunk_0_fast_spaces(")]
         self.assertNotIn("t_chunk_1();", slow)
 
+    def test_chunk_with_unsupported_op_is_wrapped_only_with_fast_entries(self):
+        plain = [("COPY", reg(0x10), [("c", 1, 4)])]
+        insns = [(0x300, 1, plain), (0x301, 1, [("CALLOTHER", None, [("c", 0, 4)])]),
+                 (0x302, 1, plain), (0x303, 1, plain)]
+        default, _, unsupported = pcode2c.generate(insns, {0: "swi"}, PE, "T.exe", "t")
+        self.assertTrue(unsupported)
+        self.assertNotIn("t_chunk_0_spaces(", default[0])
+        fast, _, _ = pcode2c.generate(insns, {0: "swi"}, PE, "T.exe", "t", fast_entry_chunks="all",
+                                      function_entries=[0x300])
+        self.assertIn("static void t_chunk_0_fast_spaces(", fast[0])
+        self.assertIn('unsupported("swi");', fast[0])
+
     def test_default_output_is_unchanged(self):
         rng = random.Random(7)
         insns = build_program(rng)

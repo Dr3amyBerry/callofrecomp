@@ -816,10 +816,13 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
         out.append(' }')
         out.append('}')
         out.append('')
-        if separate_spaces and g.unsupported == unsupported_before:
+        if separate_spaces and (g.unsupported == unsupported_before or fast_entry_chunks is not None):
             # guest_init reserves RAM separately from the static register array.
             # Restrict only these two spaces, not addresses within either space.
-            # Fatal diagnostics read global registers: retain their old path.
+            # Fatal diagnostics read global registers: the default build retains
+            # their old path. With fast entry chunks (experiment) a chunk holding
+            # an unsupported op (CoDSP 29: a never-executed SWI) is wrapped too;
+            # reaching that op still aborts, only its register dump may be stale.
             body = [line.replace('R+', 'guest_regs+').replace('G(', 'GR(')
                     for line in out[start:]]
             body[0] = (f'static void {ident}_chunk_{ci}_spaces('
