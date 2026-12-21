@@ -22,6 +22,8 @@ import java.util.Locale;
 
 public final class LauncherActivity extends Activity {
     private TextView status;
+    /** Voluntary donation page; nothing in the app is unlocked by it. */
+    static final String DONATE_URL = "https://ko-fi.com/yosoydreamy";
     private Button play, choose, choosePackage;
     private boolean importing;
     public static File originals(Context c) { return new File(c.getExternalFilesDir(null), "originals"); }
@@ -74,6 +76,11 @@ public final class LauncherActivity extends Activity {
         play.setOnClickListener(v -> { if (!importing && valid(originals(this))) startActivity(new Intent(this, GameActivity.class)); });
         Button log = new Button(this); log.setText(UiText.t("Ver registro", "View log")); layout.addView(log);
         log.setOnClickListener(v -> showLog());
+        Button donate = new Button(this); donate.setText(UiText.t("Apoyar en Ko-fi", "Support on Ko-fi")); layout.addView(donate);
+        donate.setOnClickListener(v -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL))); }
+            catch (android.content.ActivityNotFoundException e) { status.setText(DONATE_URL); }
+        });
         setContentView(layout); refresh();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }

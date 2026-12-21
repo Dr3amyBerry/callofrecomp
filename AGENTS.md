@@ -56,6 +56,11 @@ Los microajustes no marcan la agenda.
 - El builder nunca la regenera: crear una nueva exige `--new-keystore`.
 - La clave de la v0.2.0–v0.2.4 se perdió el 2026-12-19, así que la 0.2.5 no actualiza a la 0.2.4.
 
+## Versiones publicadas
+
+- Las notas de **cada** release llevan el enlace de apoyo: [Ko-fi](https://ko-fi.com/yosoydreamy) (donación voluntaria; no desbloquea nada).
+- La app tiene un botón «Apoyar en Ko-fi» en el lanzador; no quitarlo.
+
 ## Archivos privados (`.local/`, ignorado por git)
 
 | Carpeta | Contenido | ¿Se puede regenerar? |

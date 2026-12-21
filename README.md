@@ -21,7 +21,7 @@ CallofRecomp is an independent, experimental open-source project focused on brin
 
 **Quick links:**
 [**Support on Ko-fi**](https://ko-fi.com/yosoydreamy)
-· [**Download APK (v0.2.5)**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5)
+· [**Download APK (v0.2.5)**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.6)
 · [**Web Packager**](https://dr3amyberry.github.io/callofrecomp/)
 · [**Project Status**](docs/PROJECT_STATUS.md)
 · [**60 FPS Roadmap**](docs/ROADMAP.md)
@@ -31,7 +31,7 @@ CallofRecomp is an independent, experimental open-source project focused on brin
 
 ### Getting Started on Android
 
-1. Download `callofrecomp-arm64.apk` from the [latest release](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) and install it on your phone.
+1. Download `callofrecomp-arm64.apk` from the [latest release](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.6) and install it on your phone.
 2. On your PC, open the [web packager](https://dr3amyberry.github.io/callofrecomp/).
 3. Select your **Call of Duty 1.5** installation folder and generate the `.codpack` file.
 4. Copy the `.codpack` file to your phone, open CallofRecomp, and tap **Import .codpack package**.
@@ -152,7 +152,7 @@ Proyecto independiente y experimental centrado en la campaña de un jugador. Usa
 
 **Enlaces rápidos:**
 [**Apoyar en Ko-fi**](https://ko-fi.com/yosoydreamy)
-· [**Descargar APK (v0.2.5)**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5)
+· [**Descargar APK (v0.2.5)**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.6)
 · [**Empaquetador web**](https://dr3amyberry.github.io/callofrecomp/)
 · [**Estado actual**](docs/PROJECT_STATUS.md)
 · [**Hacia 60 FPS**](docs/ROADMAP.md)
@@ -162,7 +162,7 @@ Proyecto independiente y experimental centrado en la campaña de un jugador. Usa
 
 ### Empezar en Android
 
-1. Descarga `callofrecomp-arm64.apk` del [último release](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) e instálalo en tu teléfono.
+1. Descarga `callofrecomp-arm64.apk` del [último release](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.6) e instálalo en tu teléfono.
 2. En tu PC, abre el [empaquetador web](https://dr3amyberry.github.io/callofrecomp/).
 3. Selecciona la carpeta de tu instalación **Call of Duty 1.5** y crea el archivo `.codpack`.
 4. Copia ese archivo al teléfono, abre CallofRecomp y pulsa **Importar paquete .codpack**.

@@ -20,14 +20,11 @@ Actualizado: 2026-12-20.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 409 Python (11 omitidos), tests JVM de Android y CTest. |
 
-## Versión 0.2.5 (2026-12-21)
+## Versión 0.2.6 (2026-12-21)
 
-- Solo ARM64. WSA sigue en la 0.2.4.
-- Clave de firma nueva: no se instala encima de la 0.2.4, hay que desinstalar antes.
-- Receta de la APK (CoDSP; `gamex86`/`cgamex86` sin flags):
-  `regenerate.py --modules codsp --skip-export` con `--x87-virtual-stack --x87-value-cache --fast-entry-chunks=<31 calientes + 66> --fast-direct-calls`.
-  La lista de chunks está en el [registro](OPTIMIZATION_LEDGER.md).
-- Escena pesada del TECNO: 11,5 → 40,65 FPS (criba rápida). Escena ligera con vstack + vcache + poda: 21,4 → 47,0 FPS (A/B/A/B).
+- Solo ARM64; WSA sigue en la 0.2.4. Misma clave que la 0.2.5: actualiza encima.
+- Traducción por defecto = I: `regenerate.py` sin argumentos (x87 en `double` en los 4 módulos, poda y llamadas directas, 37 funciones calientes de CoDSP con `fnlevel.py`, lista en `analysis/fnlevel_hot_codsp.txt`) y `build_android.py` sin argumentos.
+- TECNO: entrenamiento pesado 51 FPS / 18,0 ms (A/B/A/B válido frente a E); Stalingrado 35,9 FPS / 27,1 ms (criba).
 
 ## Traducción por defecto (desde 2026-12-21)
 
@@ -35,7 +32,7 @@ Actualizado: 2026-12-20.
 
 ## Pendiente
 
-- **Medir en el TECNO las APK de la noche del 2026-12-21** (`.local/profiles/runs/tecno/2026-12-21/stalingrad/builds/`), en una sola criba de Stalingrado (~12 min): `android_mapbench.py --serial <S> --out <dir> E-O2-jumptables.apk G-fnlevel37-barrier.apk H-x87double.apk I-all.apk`. E = defecto actual; G = + 37 funciones `fnlevel`; H = + x87 en `double`; I = todo. Después, imagen y partida de la mejor, y A/B/A/B antes de activarla por defecto.
+- Perfil nuevo de la 0.2.6 (Stalingrado y entrenamiento) para la siguiente lista de funciones calientes: resto de CoDSP, `gamex86`, `cgamex86`, `uix86`.
 
 - **Bug sin reproducir: imagen en una esquina.** Captura de un usuario desconocido (Reddit, 2026-12-21), pantalla 2800×1260 (20:9), barra de estado visible: el juego ocupa solo ~46 % arriba a la izquierda y el resto queda gris. Hipótesis: ese teléfono ignora el tamaño fijo del buffer EGL que pide `GameActivity` (el motor dibuja con `r_customwidth/height` del buffer, pero la superficie real es la pantalla completa). Comprobar `SurfaceHolder.setFixedSize` y la escala del `SurfaceView` en dispositivos 20:9.
 - **Soporte para mandos** (issue #3).
