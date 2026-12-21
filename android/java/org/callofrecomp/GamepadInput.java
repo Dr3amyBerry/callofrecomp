@@ -1,29 +1,34 @@
 package org.callofrecomp;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import java.util.Map;
 
 /**
  * XInput-style gamepads (Android's standard gamepad layout) mapped onto the
  * same keys and mouse events as the touch controls.
  *
- * Left stick moves, right stick looks (and moves the menu cursor), RT fires
- * (and clicks in menus), LT aims. A jump, B crouch, X reload, Y next weapon,
- * LB use, RB grenade, L3 prone, R3 melee, D-pad left/right lean, up
- * objectives, down prone, Start menu, Select objectives.
+ * Left stick moves, right stick looks (and moves the menu cursor). Buttons,
+ * analog triggers (as BUTTON_L2/R2) and the D-pad hat (as DPAD_*) go through
+ * the player's mapping (ControlSettings); defaults: RT fire, LT aim, A jump,
+ * B crouch, X reload, Y next weapon, LB use, RB grenade, LS/D-down prone,
+ * RS melee, D-left/right lean, D-up/Select objectives, Start menu.
  */
 final class GamepadInput {
-    /** Look speed at full deflection, in touch-look units per second (see TouchInput.look). */
+    /** Look speed at full deflection and sensitivity 1.0, in touch-look units per second. */
     static final float LOOK_RATE = 2.2f;
     static final float STICK_DEAD = 0.15f, TRIGGER_ON = 0.5f, TRIGGER_OFF = 0.35f;
     private final TouchInput input;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private Map<Integer, String> mapping = ControlSettings.defaultMapping();
+    private float sensitivity = 1f, signX = 1f, signY = 1f;
     private float lookX, lookY;
-    private boolean fire, aim, hatLeft, hatRight, hatUp, hatDown;
+    private boolean lt, rt, hatLeft, hatRight, hatUp, hatDown;
     private long lastTick;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -31,18 +36,34 @@ final class GamepadInput {
             float dt = Math.min(0.05f, (now - lastTick) / 1000f);
             lastTick = now;
             if (lookX == 0 && lookY == 0) return;
-            input.look(lookX * LOOK_RATE * dt, lookY * LOOK_RATE * dt);
+            float rate = LOOK_RATE * sensitivity * dt;
+            input.look(signX * lookX * rate, signY * lookY * rate);
             handler.postDelayed(this, 8);
         }
     };
 
     GamepadInput(TouchInput input) { this.input = input; }
 
+    /** Re-reads mapping, sensitivity and inversion from the saved settings. */
+    void reload(Context context) {
+        releaseAll();
+        mapping = ControlSettings.mapping(context);
+        sensitivity = ControlSettings.sensitivity(context);
+        signX = ControlSettings.invertX(context) ? -1f : 1f;
+        signY = ControlSettings.invertY(context) ? -1f : 1f;
+    }
+
     static boolean fromGamepad(int source) {
         return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
             || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
     }
 
+    static boolean isPadKey(KeyEvent e) {
+        return KeyEvent.isGamepadButton(e.getKeyCode())
+            || (fromGamepad(e.getSource()) && action(e.getKeyCode()) != null);
+    }
+
+    /** Default action of a button (also the factory mapping). */
     static String action(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A: return "jump";
@@ -67,49 +88,60 @@ final class GamepadInput {
 
     /** Returns true when the event came from a gamepad and was consumed. */
     boolean key(KeyEvent e) {
-        if (!fromGamepad(e.getSource()) && !KeyEvent.isGamepadButton(e.getKeyCode())) return false;
-        String action = action(e.getKeyCode());
-        if (action == null) return false;
-        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) input.action(action, true);
-        else if (e.getAction() == KeyEvent.ACTION_UP) input.action(action, false);
+        if (!isPadKey(e)) return false;
+        int code = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        // Pads with analog triggers (DualShock 4, Xbox, GameSir) also send digital
+        // L2/R2: the axes own those buttons, or every pull would act twice.
+        boolean digitalTrigger = (code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2)
+            && hasAnalogTriggers(e.getDevice());
+        if (digitalTrigger) return true;
+        if (e.getRepeatCount() == 0 || !down) send(code, down);
         return true;
     }
 
     /** Returns true when the event came from a gamepad and was consumed. */
     boolean motion(MotionEvent e) {
         if (!fromGamepad(e.getSource()) || e.getAction() != MotionEvent.ACTION_MOVE) return false;
+        float rtv = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
+        float ltv = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
+        float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
         input.move(axis(e, MotionEvent.AXIS_X), axis(e, MotionEvent.AXIS_Y));
         float x = curve(axis(e, MotionEvent.AXIS_Z)), y = curve(axis(e, MotionEvent.AXIS_RZ));
         boolean wasIdle = lookX == 0 && lookY == 0;
         lookX = x; lookY = y;
         if (wasIdle && (x != 0 || y != 0)) { lastTick = SystemClock.uptimeMillis(); handler.post(tick); }
-        float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
-        float lt = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
-        fire = trigger("fire", fire, rt);
-        aim = trigger("aim", aim, lt);
-        float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
-        hatLeft = hat("lean_left", hatLeft, hx < -0.5f);
-        hatRight = hat("lean_right", hatRight, hx > 0.5f);
-        hatUp = hat("objectives", hatUp, hy < -0.5f);
-        hatDown = hat("prone", hatDown, hy > 0.5f);
+        rt = edge(KeyEvent.KEYCODE_BUTTON_R2, rt, rt ? rtv > TRIGGER_OFF : rtv > TRIGGER_ON);
+        lt = edge(KeyEvent.KEYCODE_BUTTON_L2, lt, lt ? ltv > TRIGGER_OFF : ltv > TRIGGER_ON);
+        hatLeft = edge(KeyEvent.KEYCODE_DPAD_LEFT, hatLeft, hx < -0.5f);
+        hatRight = edge(KeyEvent.KEYCODE_DPAD_RIGHT, hatRight, hx > 0.5f);
+        hatUp = edge(KeyEvent.KEYCODE_DPAD_UP, hatUp, hy < -0.5f);
+        hatDown = edge(KeyEvent.KEYCODE_DPAD_DOWN, hatDown, hy > 0.5f);
         return true;
     }
 
     void releaseAll() {
         lookX = lookY = 0; handler.removeCallbacks(tick);
-        fire = aim = hatLeft = hatRight = hatUp = hatDown = false;
+        lt = rt = hatLeft = hatRight = hatUp = hatDown = false;
         input.releaseAll();
     }
 
-    private boolean trigger(String action, boolean held, float value) {
-        boolean now = held ? value > TRIGGER_OFF : value > TRIGGER_ON;
-        if (now != held) input.action(action, now);
+    private void send(int code, boolean down) {
+        String action = mapping.get(code);
+        if (action != null) input.action(action, down);
+    }
+
+    private boolean edge(int code, boolean held, boolean now) {
+        if (now != held) send(code, now);
         return now;
     }
 
-    private boolean hat(String action, boolean held, boolean now) {
-        if (now != held) input.action(action, now);
-        return now;
+    private static boolean hasAnalogTriggers(InputDevice device) {
+        if (device == null) return false;
+        for (int axis : new int[]{MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER,
+                                  MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS})
+            if (device.getMotionRange(axis) != null) return true;
+        return false;
     }
 
     private static float axis(MotionEvent e, int axis) {

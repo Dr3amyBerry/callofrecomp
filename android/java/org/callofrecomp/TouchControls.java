@@ -21,7 +21,6 @@ final class TouchControls extends FrameLayout {
         GameActivity.nativeInput(kind, code, x, y));
     private final RetroTouchView retro;
     private final MenuPointer menu;
-    private final Button toggle;
     private boolean visible;
 
     TouchControls(Context context) {
@@ -62,6 +61,7 @@ final class TouchControls extends FrameLayout {
         retro.setGameplayLayout(new RetroTouchLayout("callofrecomp_sp_training_v1", layout));
         retro.setLookWhileHoldingAction("fire", true);
         retro.setAutoHideOnController(false);
+        retro.setEditButtonVisible(false);  // the in-game gear (GameActivity) opens the editor
         retro.setListener(new RetroTouchAdapter() {
             @Override public void onAction(String action, boolean pressed) {
                 if (action.equals("menu") && pressed) {
@@ -77,21 +77,22 @@ final class TouchControls extends FrameLayout {
                 if (editing) input.releaseAll();
             }
         });
-        toggle = new Button(context);
-        toggle.setTextSize(11); toggle.setAlpha(.72f);
-        toggle.setContentDescription(UiText.t("Mostrar u ocultar controles táctiles", "Show or hide touch controls"));
-        toggle.setOnClickListener(v -> showControls(!visible));
-        int size = Math.round(48 * getResources().getDisplayMetrics().density);
-        // Leave RetroTouch's movable settings icon in the upper-right accessible.
-        addView(toggle, new LayoutParams(size * 3, size, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         showControls(false);
     }
     private void showControls(boolean show) {
         releaseAll(); visible = show;
+        if (!show) retro.setEditing(false);
         retro.setMode(show ? RetroTouchMode.GAMEPLAY : RetroTouchMode.OFF);
         menu.setVisibility(show ? View.GONE : View.VISIBLE);
-        toggle.setText(show ? UiText.t("OCULTAR", "HIDE") : UiText.t("CONTROLES", "CONTROLS"));
     }
+    boolean touchVisible() { return visible; }
+    void setTouchVisible(boolean show) { showControls(show); }
+    boolean editing() { return retro.isEditing(); }
+    void editLayout(boolean edit) {
+        if (edit) { showControls(true); retro.setEditing(true); }
+        else { retro.setEditing(false); retro.saveLayout(); }
+    }
+    void resetLayout() { retro.resetToDefault(); retro.saveLayout(); }
     void releaseAll() {
         retro.resetInputState(); input.releaseAll(); menu.cancel();
     }

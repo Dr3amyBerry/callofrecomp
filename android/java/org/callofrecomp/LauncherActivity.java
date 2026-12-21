@@ -9,7 +9,6 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.widget.CheckBox;
 import android.provider.DocumentsContract;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -92,12 +91,10 @@ public final class LauncherActivity extends Activity {
             catch (android.content.ActivityNotFoundException e) { status.setText(DONATE_URL); }
         });
         // Below Play on purpose: the A/B runner taps Play at a fixed position.
-        CheckBox fps = new CheckBox(this);
-        fps.setText(UiText.t("Mostrar FPS durante el juego", "Show FPS while playing"));
-        fps.setChecked(showFps(this));
-        fps.setOnCheckedChangeListener((box, on) ->
-            getSharedPreferences("display", MODE_PRIVATE).edit().putBoolean("fps", on).apply());
-        layout.addView(fps);
+        Button settings = new Button(this);
+        settings.setText(UiText.t("Ajustes (mando, FPS)", "Settings (controller, FPS)"));
+        settings.setOnClickListener(v -> ControlSettings.show(this, null));
+        layout.addView(settings);
         setContentView(layout); refresh();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
@@ -197,9 +194,6 @@ public final class LauncherActivity extends Activity {
             for (File child : children) erase(child);
         }
         if (!file.delete()) throw new IOException(UiText.t("No se pudo borrar ", "Could not delete ") + file.getName());
-    }
-    static boolean showFps(Context context) {
-        return context.getSharedPreferences("display", MODE_PRIVATE).getBoolean("fps", false);
     }
     /** Device summary plus the last {@code limit} bytes of the game log, for bug reports. */
     private String logReport(int limit) {

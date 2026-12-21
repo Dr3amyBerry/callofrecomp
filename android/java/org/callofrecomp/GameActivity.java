@@ -23,6 +23,21 @@ import java.nio.charset.StandardCharsets;
 public final class GameActivity extends SDLActivity {
     private TouchControls controls;
     private final GamepadInput gamepad = new GamepadInput(new TouchInput(GameActivity::nativeInput));
+    private void setFpsVisible(boolean on) {
+        if (fps == null) return;
+        loadingHandler.removeCallbacks(updateFps);
+        fps.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) loadingHandler.post(updateFps);
+    }
+    private final ControlSettings.Game gameHooks = new ControlSettings.Game() {
+        @Override public boolean touchVisible() { return controls != null && controls.touchVisible(); }
+        @Override public void setTouchVisible(boolean visible) { if (controls != null) controls.setTouchVisible(visible); }
+        @Override public boolean editingTouchLayout() { return controls != null && controls.editing(); }
+        @Override public void editTouchLayout(boolean edit) { if (controls != null) controls.editLayout(edit); }
+        @Override public void resetTouchLayout() { if (controls != null) controls.resetLayout(); }
+        @Override public void setFpsVisible(boolean visible) { GameActivity.this.setFpsVisible(visible); }
+        @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
+    };
     private View loading;
     private TextView loadingText;
     private final Handler loadingHandler = new Handler(Looper.getMainLooper());
@@ -100,6 +115,7 @@ public final class GameActivity extends SDLActivity {
         }
         super.onCreate(saved);
         setWindowStyle(true);
+        gamepad.reload(this);
         if (mLayout != null) {
             controls = new TouchControls(this);
             mLayout.addView(controls, new ViewGroup.LayoutParams(-1, -1));
@@ -116,19 +132,25 @@ public final class GameActivity extends SDLActivity {
             overlay.addView(box, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
             loading = overlay; mLayout.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
             loadingHandler.post(updateLoading);
-            if (LauncherActivity.showFps(this)) {
-                fps = new TextView(this);
-                fps.setTextColor(Color.rgb(170, 255, 120)); fps.setTextSize(14);
-                fps.setShadowLayer(3, 1, 1, Color.BLACK); fps.setPadding(16, 8, 16, 8);
-                mLayout.addView(fps, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
-                loadingHandler.post(updateFps);
-            }
+            fps = new TextView(this);
+            fps.setTextColor(Color.rgb(170, 255, 120)); fps.setTextSize(14);
+            fps.setShadowLayer(3, 1, 1, Color.BLACK); fps.setPadding(16, 8, 16, 8);
+            mLayout.addView(fps, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+            setFpsVisible(ControlSettings.showFps(this));
+            // Always-visible translucent gear: touch controls, FPS and controller settings.
+            TextView gear = new TextView(this);
+            gear.setText("⚙"); gear.setTextSize(26); gear.setTextColor(Color.WHITE); gear.setAlpha(.45f);
+            gear.setShadowLayer(4, 0, 0, Color.BLACK); gear.setGravity(Gravity.CENTER);
+            gear.setContentDescription(UiText.t("Ajustes", "Settings"));
+            int gearSize = Math.round(48 * getResources().getDisplayMetrics().density);
+            gear.setOnClickListener(v -> ControlSettings.show(this, gameHooks));
+            mLayout.addView(gear, new FrameLayout.LayoutParams(gearSize, gearSize, Gravity.TOP | Gravity.END));
         }
     }
     @Override protected void onResume() {
         super.onResume();
         if (loading != null) { loadingHandler.removeCallbacks(updateLoading); loadingHandler.post(updateLoading); }
-        if (fps != null) { loadingHandler.removeCallbacks(updateFps); loadingHandler.post(updateFps); }
+        if (fps != null) setFpsVisible(ControlSettings.showFps(this));
     }
     @Override protected void onPause() {
         loadingHandler.removeCallbacks(updateLoading); loadingHandler.removeCallbacks(updateFps);
