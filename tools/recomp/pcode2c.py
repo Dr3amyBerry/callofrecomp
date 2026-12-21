@@ -1220,7 +1220,9 @@ def main() -> int:
                                              function_units=units,
                                              x87_double_slots=args.x87_double_slots)
     if args.parts == 1:
-        args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
+        # drop the repeated header (comment, include, guard if any, blank line)
+        skip = 3 + (len(X87_DOUBLE_SLOTS_GUARD) if args.x87_double_slots else 0)
+        args.out.write_text(bodies[0] + main_src.split('\n', skip)[skip])
         files = [args.out]
     else:
         files = [args.out.with_name(f'{args.out.stem}_p{k}.c') for k in range(args.parts)]
