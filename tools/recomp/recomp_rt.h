@@ -229,6 +229,32 @@ static inline double x87_fscale(double a, double b) { return ldexp(a, (int)b); }
 static inline double x87_fsqrt(double a) { return sqrt(a); }
 static inline double x87_frndint(double a) { return nearbyint(a); }
 
+// x87 register stack layout. Ghidra's SLEIGH keeps ST0..ST7 at R+0x1100+16*k
+// (no TOP). By default each slot holds an Intel binary80. With
+// CODRECOMP_X87_DOUBLE_SLOTS (pcode2c --x87-double-slots) it holds a binary64
+// in its first 8 bytes, never a signalling NaN. Every module and the runtime
+// must agree: such modules reference recomp_x87_double_slots_abi (defined by
+// runtime/guest.c only in that mode) and module_load rejects a mismatch.
+#define X87_ST(regs, k) ((regs) + 0x1100 + 16 * (k))
+#ifdef CODRECOMP_X87_DOUBLE_SLOTS
+#if defined(CODRECOMP_HOT_X87_FASTPATH) || defined(CODRECOMP_X87_FCOM_FASTPATH) ||     defined(CODRECOMP_NATIVE_X87_REGION) || defined(CODRECOMP_X87_NAN_BITS)
+#error "CODRECOMP_X87_DOUBLE_SLOTS is incompatible with the binary80 x87 fast paths/native region"
+#endif
+enum { X87_SLOT_BYTES = 8 };
+static inline double x87_st_get(const uint8_t *regs, int k) { return f2d(rd(X87_ST(regs, k), 8), 8); }
+static inline void x87_st_set(uint8_t *regs, int k, double v) { wr(X87_ST(regs, k), 8, d2f(x87_q(v), 8)); }
+#else
+enum { X87_SLOT_BYTES = 10 };
+static inline double x87_st_get(const uint8_t *regs, int k) { return f2d(rd(X87_ST(regs, k), 10), 10); }
+static inline void x87_st_set(uint8_t *regs, int k, double v) { wr(X87_ST(regs, k), 10, d2f(v, 10)); }
+#endif
+// FLD-style push of a host result (x86 float return values live in ST0).
+static inline void x87_st_push(uint8_t *regs, double v) {
+    for (int i = 7; i > 0; i--) wr(X87_ST(regs, i), X87_SLOT_BYTES, rd(X87_ST(regs, i - 1), X87_SLOT_BYTES));
+    x87_st_set(regs, 0, v);
+}
+extern const int recomp_x87_double_slots_abi;
+
 u128 cpuid_ptr(void);
 u128 rdtsc_val(void);  // real mode: host x86 TSC or portable 1-GHz counter; trace mode: deterministic
 void unsupported(const char *what);
@@ -243,6 +269,7 @@ typedef struct {
     int chunk_count;
     const recomp_import *imports;  // terminated by {0}
     const recomp_export *exports;  // terminated by {0}
+    const int *x87_double_slots;   // &recomp_x87_double_slots_abi with --x87-double-slots, else NULL
 } recomp_module;
 
 // ---- runtime/guest.c ----

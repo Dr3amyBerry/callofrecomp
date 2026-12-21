@@ -71,6 +71,12 @@ void guest_fatal(const char *fmt, ...) {
 
 void unsupported(const char *what) { guest_fatal("unsupported %s", what); }
 
+#ifdef CODRECOMP_X87_DOUBLE_SLOTS
+// Referenced by every module translated with pcode2c --x87-double-slots: a
+// runtime built without the define does not link with them.
+const int recomp_x87_double_slots_abi = 1;
+#endif
+
 u128 cpuid_ptr(void) { return SCRATCH; }  // zeroed: report no CPU features
 
 u128 rdtsc_val(void) {
@@ -615,6 +621,11 @@ int module_load(const recomp_module *m, const char *path) {
             return 1;
         }
     }
+#ifdef CODRECOMP_X87_DOUBLE_SLOTS
+    // x87 slots are shared by all modules: a binary80 module would misread them.
+    if (!m->x87_double_slots)
+        guest_fatal("%s was not translated with --x87-double-slots", m->name);
+#endif
     if (loaded_count == 16 || m->chunk_count < 0
             || m->chunk_count > 4096 - all_chunk_count) return 0;
     if (!m->image_size ||

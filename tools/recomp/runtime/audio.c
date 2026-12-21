@@ -338,8 +338,7 @@ K(set_volume_pan) { lock(); sample *s = lookup(A(0)); if (s) { s->volume = clamp
 K(set_volume) { lock(); sample *s = lookup(A(0)); if (s) s->volume = clamp01(F32(A(1))); unlock(); return 0; }
 K(volume) {
     lock(); sample *s = lookup(A(0)); float v = s ? s->volume : 0; unlock();
-    for (int i = 7; i > 0; i--) wr(R + 0x1100 + i * 16, 10, rd(R + 0x1100 + (i - 1) * 16, 10));
-    wr(R + 0x1100, 10, d2f(v, 10)); // x86 float result is returned in x87 ST0
+    x87_st_push(R, v); // x86 float result is returned in x87 ST0
     return 0;
 }
 K(volume_pan) { lock(); sample *s = lookup(A(0)); if (s) { if (A(1)) wr(G(A(1)), 4, d2f(s->volume, 4)); if (A(2)) wr(G(A(2)), 4, d2f(s->pan, 4)); } unlock(); return 0; }
