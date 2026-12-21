@@ -604,6 +604,102 @@ def promote_fast_locals(lines, ident, ci, max_offset=None):
     return lines[:start + 1] + new_body + trailing, True
 
 
+LABEL = re.compile(r'^L_([0-9a-f]+):$')
+GOTO = re.compile(r'goto L_([0-9a-f]+);')
+
+
+def function_unit(lines, ident, ci, lo, hi, chunk, entries, chunk_of):
+    """Translate guest function [lo, hi) as one C function (prototype).
+
+    The instruction bodies are copied from the chunk's fast translation. Guest
+    registers the function touches live in a local array (copied in at entry,
+    written back at every exit and around calls); calls to other code become
+    direct C calls that continue at the return address; any other jump out of
+    the function sets PC and returns. The fast chunk enters it at `lo`.
+    Returns (lines, info) or (lines, None) when the function cannot be cut.
+    """
+    fast = f'{ident}_chunk_{ci}_fast_spaces'
+    fn = f'{ident}_fn_{lo:x}'
+    s = next(i for i, l in enumerate(lines) if l.startswith(f'static void {fast}('))
+    undef = next(i for i in range(s, len(lines)) if lines[i] == '#undef GR')
+    go = next(i for i in range(s, undef) if lines[i] == ' goto dyn;')
+    prologue = lines[s + 2:go]
+    labels = [(i, int(LABEL.match(lines[i])[1], 16)) for i in range(go, undef)
+              if LABEL.match(lines[i])]
+    if not any(a == lo for _, a in labels):
+        return lines, None
+    inside = {a for a, _, _ in chunk if lo <= a < hi}
+    dyn = next(i for i in range(go, undef) if lines[i] == 'dyn:')
+    bounds = [i for i, _ in labels] + [dyn]
+    body = []
+    for k, (i, a) in enumerate(labels):
+        if a not in inside:
+            continue
+        body.extend(lines[i:bounds[k + 1]])
+        if k + 1 < len(labels) and labels[k + 1][1] not in inside:
+            body.append(f' goto L_{labels[k + 1][1]:x};')  # textual fallthrough
+    calls = {}
+    for addr, length, ops in chunk:
+        for mnem, _, ins in ops:
+            if mnem == 'CALL' and ins and ins[0][0] != 'c':
+                calls[addr] = (ins[0][1], addr + length)
+    out, cur, made = [], None, 0
+    for l in body:
+        m = LABEL.match(l)
+        if m:
+            cur = int(m[1], 16)
+
+        def sub(g):
+            nonlocal made
+            t = int(g[1], 16)
+            if t in inside:
+                return g[0]
+            call = calls.get(cur)
+            if call and call[0] == t and call[1] in inside and t in chunk_of:
+                made += 1
+                callee = f'{ident}_chunk_{chunk_of[t]}'
+                return (f'PC=0x{t:x}u; if (recomp_depth < {DIRECT_CALL_DEPTH}) '
+                        f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; /*@flush*/ '
+                        f'{callee}(); /*@reload*/ recomp_depth--; if (PC == 0x{call[1]:x}u) '
+                        f'{{ recomp_miss = 0; goto L_{call[1]:x}; }} recomp_miss = 0; }} return;')
+            return f'{{ PC=0x{t:x}u; return; }}'
+        out.append(GOTO.sub(sub, l))
+    cases = [f'  case 0x{a:x}u: goto L_{a:x};' for a in sorted(inside) if a in entries or a == lo]
+    text = out + ['dyn:', ' switch (PC) {', *cases, '  default: return;', ' }']
+    accesses = [(m[1], int(m[2], 16), int(m[3])) for l in text for m in GUEST_ACCESS.finditer(l)]
+    uses = sum(l.count('guest_regs') for l in text)
+    locals_ok = bool(accesses) and uses == len(accesses)
+    if locals_ok:
+        touched = {o + k for _, o, n in accesses for k in range(n)}
+        written = {o + k for kind, o, n in accesses if kind == 'wr' for k in range(n)}
+        flush = ' '.join(f'memcpy(guest_regs+0x{o:x},Lr+0x{o:x},{n});'
+                         for o, n in byte_ranges(written))
+        copy_in = ' '.join(f'memcpy(Lr+0x{o:x},guest_regs+0x{o:x},{n});'
+                           for o, n in byte_ranges(touched))
+        text = [GUEST_ACCESS.sub(lambda m: f'{m[1]}(Lr+0x{m[2]},{m[3]}', l)
+                .replace('/*@flush*/', flush).replace('/*@reload*/', copy_in)
+                .replace('return;', 'goto L_fn_exit;') for l in text]
+        head = [f' uint8_t Lr[{max(touched) + 1}];', ' ' + copy_in]
+        tail = [f'L_fn_exit: {flush} return;']
+    else:
+        text = [l.replace('/*@flush*/', '').replace('/*@reload*/', '') for l in text]
+        head, tail = [], []
+    unit = ([f'static void {fn}(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {{',
+             '#define GR(a) (guest_mem + (uint32_t)(a))', *prologue, *head, ' goto dyn;']
+            + text + tail + ['}', '#undef GR', ''])
+    entry = f'{{ PC=0x{lo:x}u; {fn}(guest_regs, guest_mem); goto dyn; }}'
+    patched = []
+    for i, l in enumerate(lines):
+        if s < i < undef:
+            if l == f'  case 0x{lo:x}u: goto L_{lo:x};':
+                l = f'  case 0x{lo:x}u: {fn}(guest_regs, guest_mem); return;'
+            else:
+                l = l.replace(f'goto L_{lo:x};', entry)
+        patched.append(l)
+    return patched[:s] + unit + patched[s:], {'calls': made, 'locals': locals_ok,
+                                               'instructions': len(inside)}
+
+
 def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
                              dead_temps, local_temporaries, values=False):
     """Emit one chunk with the x87 stack renamed inside straight-line runs.
@@ -708,7 +804,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              stats: dict | None = None,
              fast_entry_locals: bool = False,
              fast_entry_locals_max=None,
-             fast_direct_calls: bool = False):
+             fast_direct_calls: bool = False,
+             function_units=()):
     """Return ([part sources], main source, unsupported ops).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
@@ -735,8 +832,10 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     if fast_direct_calls and fast_entry_chunks is None:
         raise ValueError('fast direct calls require fast entry chunks')
     g.call_markers = fast_direct_calls
+    if function_units and fast_entry_chunks is None:
+        raise ValueError('function units require fast entry chunks')
     chunk_of = ({addr: i // CHUNK for i, (addr, _, _) in enumerate(insns)}
-                if fast_direct_calls else {})
+                if fast_direct_calls or function_units else {})
     fast_calls = 0
     fast_promoted = 0
     entries = (entry_points(insns, function_entries,
@@ -862,6 +961,11 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                     tail, made = direct_calls(fast[split:], ident, ci, chunk_of)
                     fast = fast[:split] + tail
                     fast_calls += made
+                for lo, hi in function_units:
+                    if chunk_of.get(lo) == ci:
+                        fast, info = function_unit(fast, ident, ci, lo, hi, chunk, entries, chunk_of)
+                        if stats is not None:
+                            stats.setdefault('function_units', {})[f'{lo:x}'] = info
                 if fast_entry_locals:  # after direct calls: flush/reload around them
                     fast, promoted = promote_fast_locals(fast, ident, ci, fast_entry_locals_max)
                     fast_promoted += promoted
@@ -943,6 +1047,9 @@ def main() -> int:
     ap.add_argument('--fast-direct-calls', action='store_true',
                     help='EXPERIMENT (needs --fast-entry-chunks): fast chunks call the target chunk of a CALL '
                          'directly and continue at the return address; OFF by default')
+    ap.add_argument('--function-units', metavar='ADDR[,ADDR]',
+                    help='PROTOTYPE (needs --fast-entry-chunks): translate these guest functions as '
+                         'whole C functions with registers in locals; each ends at the next function entry')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -996,6 +1103,13 @@ def main() -> int:
         fast_entry_chunks = ('all' if args.fast_entry_chunks == 'all' else
                              frozenset(int(x) for x in args.fast_entry_chunks.split(',')))
     stats = {}
+    units = []
+    if args.function_units:
+        starts = sorted(set(funcs))
+        for v in args.function_units.split(','):
+            lo = int(v, 16)
+            later = [a for a in starts if a > lo]
+            units.append((lo, later[0] if later else lo + 0x10000))
     bodies, main_src, unsupported = generate(insns, userops, pe, args.pe.name, ident, args.parts,
                                              not args.global_temporaries, not args.shared_spaces,
                                              not args.keep_dead_flags, args.prune_dead_temporaries,
@@ -1008,7 +1122,8 @@ def main() -> int:
                                              function_entries=funcs, stats=stats,
                                              fast_entry_locals=args.fast_entry_locals,
                                              fast_entry_locals_max=args.fast_entry_locals_max,
-                                             fast_direct_calls=args.fast_direct_calls)
+                                             fast_direct_calls=args.fast_direct_calls,
+                                             function_units=units)
     if args.parts == 1:
         args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
         files = [args.out]
@@ -1030,6 +1145,8 @@ def main() -> int:
               f"{stats['fast_entries']} of {stats['fast_instructions']} instructions"
               + (f", register locals in {stats['fast_locals']}" if 'fast_locals' in stats else '')
               + (f", direct calls {stats['direct_calls']}" if 'direct_calls' in stats else ''))
+    if stats.get('function_units'):
+        print('function units:', stats['function_units'])
     if unsupported:
         print('unsupported:', unsupported)
     return 0
