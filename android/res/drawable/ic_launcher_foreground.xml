@@ -1,56 +1,63 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Original CallofRecomp mark: a WWII-style steel helmet with a star, shaded
-     for depth. 108dp adaptive canvas; artwork inside the 66dp safe zone. -->
+<!-- Original CallofRecomp mark: an M1-style steel helmet in side view (front
+     brim left, flared rear skirt right), olive drab with a leather chin strap
+     and a star. 108dp adaptive canvas; artwork inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- soft ground shadow -->
-    <path android:pathData="M26,76 A28,5 0 1,0 82,76 A28,5 0 1,0 26,76 Z">
+    <!-- ground shadow -->
+    <path android:pathData="M24,76 A31,4.5 0 1,0 86,76 A31,4.5 0 1,0 24,76 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="54" android:centerY="76"
-                android:gradientRadius="28" android:startColor="#66000000" android:endColor="#00000000" />
+            <gradient android:type="radial" android:centerX="55" android:centerY="76"
+                android:gradientRadius="31" android:startColor="#80000000" android:endColor="#00000000" />
         </aapt:attr>
     </path>
-    <!-- brim underside (dark, gives thickness) -->
-    <path android:fillColor="#6E6040"
-        android:pathData="M20,64 Q54,74 88,64 L88,69 Q54,80 20,69 Z" />
-    <!-- dome, lit from the upper left -->
-    <path android:pathData="M29,64 C29,40 40,27 54,27 C68,27 79,40 79,64 Q54,70 29,64 Z">
+    <!-- inside of the helmet seen under the front brim -->
+    <path android:fillColor="#1F2316"
+        android:pathData="M22,66.5 Q34,70.5 50,69.5 Q66,68.5 86,71.5 Q70,72.5 50,72 Q32,72 23,68.5 Z" />
+    <!-- shell -->
+    <path android:pathData="M21.5,66 Q22.5,63 26,62.2 C27,42 40,28.5 56,28.5 C72,28.5 84,41 85,57 C85.6,62.5 87.5,66.5 90.5,70.5 Q88.5,72.2 85,71.6 Q66,67.2 46,67.4 Q31,67.6 21.5,66 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="radial" android:centerX="44" android:centerY="38"
-                android:gradientRadius="42" android:startColor="#F7EBC2"
-                android:centerColor="#C9B47C" android:endColor="#7E6C43" />
+            <gradient android:type="radial" android:centerX="49" android:centerY="41"
+                android:gradientRadius="46" android:startColor="#A2AA7A"
+                android:centerColor="#6B7449" android:endColor="#323820" />
         </aapt:attr>
     </path>
-    <!-- rim edge where the dome meets the brim -->
-    <path android:fillColor="#00000000" android:strokeColor="#5E5234" android:strokeWidth="1.2"
-        android:pathData="M29.5,63.5 Q54,69.5 78.5,63.5" />
-    <!-- brim top surface -->
-    <path android:pathData="M20,62 Q54,71 88,62 L88,65 Q54,75 20,65 Z">
+    <!-- lit rim of the brim and skirt -->
+    <path android:fillColor="#00000000" android:strokeColor="#9DA574" android:strokeWidth="1.1"
+        android:strokeLineCap="round"
+        android:pathData="M22,66 Q31,67.4 46,67.2 Q66,67 85,71.4" />
+    <!-- dome highlight -->
+    <path android:pathData="M33,50 C34,39 42,32 52,30.5 C44,35 38.5,42 37,52 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="20" android:startY="62"
-                android:endX="88" android:endY="66" android:startColor="#E9D9A6"
-                android:centerColor="#CDB985" android:endColor="#8F7C4F" />
+            <gradient android:type="linear" android:startX="34" android:startY="32"
+                android:endX="40" android:endY="52" android:startColor="#B3FFFFFF" android:endColor="#00FFFFFF" />
         </aapt:attr>
     </path>
-    <!-- specular highlight on the dome -->
-    <path android:pathData="M37,48 C38,38 45,31.5 52,30.5 C46,34 41,40 40,49 Z">
+    <!-- shade on the rear of the dome -->
+    <path android:pathData="M70,32 C80,38 85,48 85,57 C85.4,61 86.4,64 88,67 L80,66 C79,52 76,40 70,32 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="38" android:startY="32"
-                android:endX="44" android:endY="49" android:startColor="#CCFFFFFF" android:endColor="#00FFFFFF" />
+            <gradient android:type="linear" android:startX="72" android:startY="40"
+                android:endX="86" android:endY="56" android:startColor="#00000000" android:endColor="#66000000" />
         </aapt:attr>
     </path>
-    <!-- chin strap -->
-    <path android:fillColor="#00000000" android:strokeColor="#5E4E30" android:strokeWidth="2.2"
-        android:strokeLineCap="round" android:pathData="M33,68 Q36,80 46,82.5 M75,68 Q72,80 62,82.5" />
-    <!-- star: dark bevel underneath, then the lit face -->
-    <path android:fillColor="#7A2E16"
-        android:pathData="M54.6,38.8 L57.2,46.2 L65.1,46.4 L58.8,51.1 L61.1,58.6 L54.6,54.1 L48.1,58.6 L50.4,51.1 L44.1,46.4 L52,46.2 Z" />
-    <path android:pathData="M54,38 L56.6,45.4 L64.5,45.6 L58.2,50.3 L60.5,57.8 L54,53.3 L47.5,57.8 L49.8,50.3 L43.5,45.6 L51.4,45.4 Z">
+    <!-- star on the side -->
+    <path android:fillColor="#3A1A0C"
+        android:pathData="M57.5,40.7 L59.6,46.6 L65.9,46.8 L60.9,50.6 L62.7,56.6 L57.5,53 L52.3,56.6 L54.1,50.6 L49.1,46.8 L55.4,46.6 Z" />
+    <path android:pathData="M57,40 L59.1,45.9 L65.4,46.1 L60.4,49.9 L62.2,55.9 L57,52.3 L51.8,55.9 L53.6,49.9 L48.6,46.1 L54.9,45.9 Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="47" android:startY="39"
-                android:endX="61" android:endY="57" android:startColor="#FF9A62" android:endColor="#C2471F" />
+            <gradient android:type="linear" android:startX="51" android:startY="41"
+                android:endX="63" android:endY="56" android:startColor="#FFAE74" android:endColor="#C8481F" />
         </aapt:attr>
     </path>
+    <!-- leather chin strap across the front brim, with its buckle -->
+    <path android:fillColor="#00000000" android:strokeColor="#5A2C16" android:strokeWidth="3.4"
+        android:strokeLineCap="round" android:pathData="M27,64.4 Q42,62.6 60,65.4 Q72,67.6 81,69.8" />
+    <path android:fillColor="#00000000" android:strokeColor="#A3613A" android:strokeWidth="1"
+        android:strokeLineCap="round" android:pathData="M27.5,63.3 Q42,61.5 60,64.3 Q72,66.5 81,68.7" />
+    <path android:fillColor="#2B2B26" android:pathData="M34.2,60.6 L37.8,60.1 L38.4,64.8 L34.8,65.3 Z" />
+    <path android:fillColor="#7C7C70" android:pathData="M34.6,61.1 L37.3,60.7 L37.5,62 L34.8,62.4 Z" />
+    <!-- canvas strap end at the rear -->
+    <path android:fillColor="#B7B07C" android:pathData="M84.5,66.5 Q89,66 90.5,69.5 Q90,72.5 87,72.8 Q85,70 84.5,66.5 Z" />
 </vector>
