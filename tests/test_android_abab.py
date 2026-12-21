@@ -161,6 +161,32 @@ class ABABTests(unittest.TestCase):
         self.assertTrue(result['restored'])
         self.assertEqual(len(list((self.run / 'logs').glob('A*.log'))), 2)
 
+    def test_quick_mode_runs_one_pair_and_reports_a_screening_verdict(self):
+        events = []
+
+        class Fake(abab.Runner):
+            def preflight(self):
+                events.append('preflight')
+
+            def stage(self, label):
+                events.append(label)
+                return frames(22.0 if label == 'A1' else 25.0, 45.0 if label == 'A1' else 39.0)
+
+            def restore(self):
+                events.append('restore')
+
+        plan = abab.load_plan(self.prepare(quick=True))
+        self.assertEqual((plan['mode'], plan['order']), ('quick', ['A1', 'B1']))
+        runner = Fake(plan)
+        self.assertEqual((runner.settle_windows, runner.capture_seconds), (60, 30))
+        result = runner.execute()
+        self.assertEqual(events, ['preflight', 'A1', 'B1', 'restore'])
+        self.assertEqual(result['status'], 'completed_quick_ab')
+        self.assertEqual(result['analysis']['status'], 'screen_faster')
+        self.assertAlmostEqual(result['analysis']['fps_delta_pct'], 13.64, places=2)
+        full = abab.Runner({'run': str(self.run), 'serial': 'test-tecno', 'mode': 'full'})
+        self.assertEqual(full.capture_seconds, 55)
+
     def test_partial_failure_restores_and_preserves_error(self):
         runner, events = self.fake_runner(fail_at='B1')
         with self.assertRaisesRegex(RuntimeError, 'stage failed'):

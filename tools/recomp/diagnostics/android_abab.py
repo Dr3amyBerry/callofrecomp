@@ -33,6 +33,12 @@ RUNS = ROOT / '.local/profiles/runs'
 PACKAGE = 'org.callofrecomp'
 LOG = 'files/profile/codrecomp.log'
 MIN_SETTLE_WINDOWS = 100  # ~100 s of frame-stat windows after CL_InitCGame
+# Quick screening: one A/B pair, shorter settle and capture (~6-7 min instead of ~35).
+# The training scene's post-load slow phase lasted ~45 s, so settle stays above it.
+QUICK_ORDER = ('A1', 'B1')
+QUICK_SETTLE_WINDOWS = 60
+QUICK_CAPTURE_SECONDS = 30
+QUICK_GATE = {'last': 20, 'edge': 5, 'min_warmup': 6}
 SOURCES = (Path(__file__).resolve(), ROOT / 'tools/local_capture.py',
            ROOT / 'tools/recomp/analyze_frame_stats.py',
            ROOT / 'tools/recomp/diagnostics/stable_frame_gate.py',
@@ -116,7 +122,8 @@ def profile_files(scene_profile: Path) -> dict:
 
 def prepare_plan(*, run: Path, baseline: Path, candidate: Path, restore: Path,
                  protected_files: Path, scene_reference: Path, serial: str,
-                 reference_fps: float, scene_profile: Path | None = None) -> Path:
+                 reference_fps: float, scene_profile: Path | None = None,
+                 quick: bool = False) -> Path:
     if not __debug__:
         raise RuntimeError('Do not use optimized Python')
     run = validate_run(run)
@@ -143,7 +150,8 @@ def prepare_plan(*, run: Path, baseline: Path, candidate: Path, restore: Path,
         if path in profile and profile[path]['sha256'] != expected:
             raise ValueError('Scene profile and protected save disagree: ' + path)
     plan = {'schema': 1, 'run': str(run), 'serial': serial, 'package': PACKAGE,
-            'order': list(LABELS), 'artifacts': artifacts, 'protected_saves': saves,
+            'mode': 'quick' if quick else 'full',
+            'order': list(QUICK_ORDER if quick else LABELS), 'artifacts': artifacts, 'protected_saves': saves,
             'profile_files': profile,
             'scene': scene, 'reference_fps': reference_fps,
             'navigation': 'tecno-release024-training-checkpoint-2026-10-15',
@@ -162,7 +170,10 @@ def load_plan(path: Path) -> dict:
     run = validate_run(Path(plan['run']))
     if path.resolve() != run / 'reports/abab-plan.json':
         raise ValueError('Plan must be stored in its own run')
-    if (plan['schema'] != 1 or plan['package'] != PACKAGE or plan['order'] != list(LABELS) or
+    mode = plan.get('mode', 'full')
+    if (plan['schema'] != 1 or plan['package'] != PACKAGE or
+            plan['order'] != list(QUICK_ORDER if mode == 'quick' else LABELS) or
+            mode not in ('full', 'quick') or
             plan['navigation'] != 'tecno-release024-training-checkpoint-2026-10-15' or
             not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', plan['serial']) or
             not math.isfinite(plan['reference_fps']) or plan['reference_fps'] <= 0):
@@ -184,6 +195,22 @@ def load_plan(path: Path) -> dict:
     # Recompute the reference; never trust an independently edited fingerprint.
     plan['scene']['fingerprint'] = _fingerprint(Path(plan['scene']['path']).read_bytes())
     return plan
+
+
+def quick_compare(a: dict, b: dict) -> dict:
+    """Screening verdict from one stable A/B pair; never a substitute for A/B/A/B."""
+    fps = 100.0 * (b['median_fps'] - a['median_fps']) / a['median_fps']
+    cpu = 100.0 * (b['median_cpu_ms'] - a['median_cpu_ms']) / a['median_cpu_ms']
+    if fps >= 3.0 and cpu <= -3.0:
+        verdict = 'screen_faster'
+    elif fps <= -3.0 and cpu >= 3.0:
+        verdict = 'screen_slower'
+    else:
+        verdict = 'screen_no_clear_difference'
+    return {'status': verdict, 'a_fps': a['median_fps'], 'b_fps': b['median_fps'],
+            'a_cpu_ms': a['median_cpu_ms'], 'b_cpu_ms': b['median_cpu_ms'],
+            'fps_delta_pct': round(fps, 2), 'cpu_delta_pct': round(cpu, 2),
+            'limitation': 'One pair only: confirm with a full A/B/A/B before enabling by default'}
 
 
 def install_sessions(text: str) -> dict:
@@ -231,6 +258,18 @@ class Runner:
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, command, stdout, stderr)
         return stdout
+
+    @property
+    def quick(self) -> bool:
+        return self.plan.get('mode') == 'quick'
+
+    @property
+    def settle_windows(self) -> int:
+        return QUICK_SETTLE_WINDOWS if self.quick else MIN_SETTLE_WINDOWS
+
+    @property
+    def capture_seconds(self) -> int:
+        return QUICK_CAPTURE_SECONDS if self.quick else 55
 
     def log(self) -> str:
         return self.adb('exec-out', 'run-as', PACKAGE, 'cat', LOG).decode(errors='replace')
@@ -454,7 +493,7 @@ class Runner:
             # The checkpoint has a post-load slow phase (~17 FPS, ~55 ms CPU)
             # of variable length that is stable on its own and can end in the
             # middle of a capture (2026-10-24 B1). Never measure before it is over.
-            if len(parse_frames(loaded)) < MIN_SETTLE_WINDOWS:
+            if len(parse_frames(loaded)) < self.settle_windows:
                 return False
             gate = capture_gate(loaded, last=20, edge=5,
                                 reference_fps=self.plan['reference_fps'] if label[0] == 'A' else None)
@@ -463,7 +502,7 @@ class Runner:
             return gate['stable']
 
         try:
-            self.wait_log(warmed, timeout=MIN_SETTLE_WINDOWS * 2 + 180)
+            self.wait_log(warmed, timeout=self.settle_windows * 2 + 180)
         except RuntimeError as exc:
             # A slow A1 must not silently become a comparison with a faster B.
             # Diagnose the failed run *before* the finally handler restores A.
@@ -483,7 +522,7 @@ class Runner:
         if not re.fullmatch(rb'[0-9]+', pid):
             raise RuntimeError('No unique live game PID')
         # Log reads and environment monitoring stay outside the measurement window.
-        for _ in range(11):
+        for _ in range(self.capture_seconds // 5):
             time.sleep(5)
         after = self.log()
         if not after.startswith(before) or self.adb('shell', 'pidof', PACKAGE).strip() != pid:
@@ -522,17 +561,24 @@ class Runner:
             self.preflight()
             started = True
             captures = {}
-            for label in LABELS:
+            gates = {}
+            for label in self.plan['order']:
                 text = self.stage(label)
                 write_text(self.run / 'logs' / (label + '.log'), text)
-                gate = capture_gate(text, reference_fps=self.plan['reference_fps'] if label[0] == 'A' else None)
+                gate = capture_gate(text, reference_fps=self.plan['reference_fps'] if label[0] == 'A' else None,
+                                    **(QUICK_GATE if self.quick else {}))
+                gates[label] = gate
                 write_json(self.run / 'metrics' / (label + '-stability.json'), gate)
                 if not gate['stable']:
                     raise RuntimeError(label + ' stability gate failed: ' + str(gate['reason_codes']))
                 captures[label] = text
                 result['completed_stages'].append(label)
-            result['analysis'] = analyze_abab(captures, expected_baseline_fps=self.plan['reference_fps'])
-            result['status'] = 'completed_abab'
+            if self.quick:
+                result['analysis'] = quick_compare(gates['A1'], gates['B1'])
+                result['status'] = 'completed_quick_ab'
+            else:
+                result['analysis'] = analyze_abab(captures, expected_baseline_fps=self.plan['reference_fps'])
+                result['status'] = 'completed_abab'
             result['limitation'] = 'Coarse scene and temporal checks; no automatic proof of full fidelity or sustained FPS'
             return result
         except BaseException as exc:
@@ -561,6 +607,8 @@ def main():
         prepare.add_argument('--' + name, type=Path, required=True)
     prepare.add_argument('--scene-profile', type=Path,
                          help='fixture dir with profile/ (config, saves) restored before every stage')
+    prepare.add_argument('--quick', action='store_true',
+                         help='screening: one A/B pair, 60 s settle, 30 s capture (~6-7 min)')
     prepare.add_argument('--serial', required=True)
     prepare.add_argument('--reference-fps', type=float, required=True)
     execute = commands.add_parser('run', help='Connect/install/measure/restore on the specified physical device')
