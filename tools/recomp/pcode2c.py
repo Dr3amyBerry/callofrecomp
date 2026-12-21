@@ -493,7 +493,7 @@ def byte_ranges(offsets):
     return [tuple(r) for r in runs]
 
 
-def promote_fast_locals(lines, ident, ci):
+def promote_fast_locals(lines, ident, ci, max_offset=None):
     """Keep the fast chunk's guest registers in a local array (step 2 of the ROADMAP).
 
     Every register byte the chunk touches is copied into `Lr` once at entry;
@@ -515,6 +515,10 @@ def promote_fast_locals(lines, ident, ci):
     uses = sum(l.count('guest_regs') for l in body)
     if not accesses or uses != len(accesses) + 1 or body.count(default) != 1:
         return lines, False
+    local = (lambda off: True) if max_offset is None else (lambda off: off < max_offset)
+    accesses = [a for a in accesses if local(a[1])]
+    if not accesses:
+        return lines, False
     touched = {o + k for _, o, n in accesses for k in range(n)}
     written = {o + k for kind, o, n in accesses if kind == 'wr' for k in range(n)}
     size = max(touched) + 1
@@ -524,7 +528,8 @@ def promote_fast_locals(lines, ident, ci):
         if l == default:
             rewritten.append('  default: goto L_fast_slow;')
             continue
-        l = l.replace('(guest_regs+0x', '(Lr+0x')
+        l = GUEST_ACCESS.sub(lambda m: (f'{m[1]}(Lr+0x{m[2]},{m[3]}' if local(int(m[2], 16))
+                                        else m[0]), l)
         rewritten.append(l.replace('return;', 'goto L_fast_exit;'))
     if rewritten[-1] != '}':
         return lines, False
@@ -638,7 +643,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              fast_entry_chunks=None,
              function_entries=(),
              stats: dict | None = None,
-             fast_entry_locals: bool = False):
+             fast_entry_locals: bool = False,
+             fast_entry_locals_max=None):
     """Return ([part sources], main source, unsupported ops).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
@@ -779,7 +785,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
             if fast_entry_chunks == 'all' or (fast_entry_chunks is not None and ci in fast_entry_chunks):
                 fast, kept = fast_chunk_copy(out[start:], ident, ci, entries)
                 if fast_entry_locals:
-                    fast, promoted = promote_fast_locals(fast, ident, ci)
+                    fast, promoted = promote_fast_locals(fast, ident, ci, fast_entry_locals_max)
                     fast_promoted += promoted
                 out[start:] = fast
                 fast_done += 1
@@ -852,6 +858,8 @@ def main() -> int:
     ap.add_argument('--fast-entry-locals', action='store_true',
                     help='EXPERIMENT (needs --fast-entry-chunks): keep the fast chunks\' guest '
                          'registers in a local array, written back at every exit; OFF by default')
+    ap.add_argument('--fast-entry-locals-max', type=lambda v: int(v, 0), metavar='OFFSET',
+                    help='only promote guest register bytes below OFFSET (e.g. 0x300: GPRs and flags)')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -915,7 +923,8 @@ def main() -> int:
                                              args.x87_value_cache,
                                              fast_entry_chunks=fast_entry_chunks,
                                              function_entries=funcs, stats=stats,
-                                             fast_entry_locals=args.fast_entry_locals)
+                                             fast_entry_locals=args.fast_entry_locals,
+                                             fast_entry_locals_max=args.fast_entry_locals_max)
     if args.parts == 1:
         args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
         files = [args.out]

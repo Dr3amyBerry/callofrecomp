@@ -89,6 +89,21 @@ class EntryPointTests(unittest.TestCase):
         self.assertIn("default: goto L_fast_slow;", fast)
         self.assertNotIn("(guest_regs+0x", fast.split("L_fast_exit:")[0].split("memcpy(Lr+0x200")[1])
 
+    def test_locals_limit_keeps_higher_offsets_in_memory(self):
+        insns = [
+            (0x300, 1, [("COPY", reg(0x10), [reg(0x14)])]),
+            (0x301, 1, [("COPY", ("r", 0x200, 1), [("c", 1, 1)])]),
+            (0x302, 1, [("BRANCH", None, [m(0x500)])]),
+        ]
+        parts, _, _ = pcode2c.generate(insns, {}, PE, "T.exe", "t", fast_entry_chunks="all",
+                                       function_entries=[0x300], fast_entry_locals=True,
+                                       fast_entry_locals_max=0x100)
+        fast = parts[0][parts[0].index("t_chunk_0_fast_spaces("):]
+        self.assertIn("uint8_t Lr[24];", fast)
+        self.assertIn("wr(Lr+0x10,4,rd(Lr+0x14,4));", fast)
+        self.assertIn("wr(guest_regs+0x200,1,", fast)
+        self.assertIn("L_fast_exit: memcpy(guest_regs+0x10,Lr+0x10,4); return;", fast)
+
     def test_default_output_is_unchanged(self):
         rng = random.Random(7)
         insns = build_program(rng)
@@ -169,7 +184,8 @@ class CompiledDifferentialTests(unittest.TestCase):
                             insns, {}, PE, "T.exe", ident, parts=1, x87_virtual_stack=True,
                             x87_value_cache=True, fast_entry_chunks=fast,
                             function_entries=[insns[0][0]],
-                            fast_entry_locals=fast is not None and seed % 2 == 1)
+                            fast_entry_locals=fast is not None and seed % 2 == 1,
+                            fast_entry_locals_max=0x300 if seed % 4 == 3 else None)
                         self.assertFalse(unsupported)
                         sources.append(parts[0])
                     self.assertIn("_fast_spaces(", sources[1])
