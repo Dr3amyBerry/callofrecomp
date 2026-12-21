@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original CallofRecomp mark: a sand-coloured sight reticle on olive.
+     108dp adaptive canvas; artwork stays inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- outer ring -->
+    <path android:fillColor="#00000000" android:strokeColor="#E8D9A8" android:strokeWidth="4.5"
+        android:pathData="M54,32 A22,22 0 1,1 53.99,32 Z" />
+    <!-- crosshair ticks, leaving the centre open -->
+    <path android:fillColor="#00000000" android:strokeColor="#E8D9A8" android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M54,24 L54,42 M54,66 L54,84 M24,54 L42,54 M66,54 L84,54" />
+    <!-- centre dot -->
+    <path android:fillColor="#D9643A"
+        android:pathData="M54,50.5 A3.5,3.5 0 1,1 53.99,50.5 Z" />
+</vector>

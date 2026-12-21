@@ -337,7 +337,11 @@ def main():
             jar.write(path, path.relative_to(classes).as_posix())
     run(build_tools / f"d8{batch}", "--min-api", "26", "--lib", android_jar, "--output", dex, class_jar, retro_jar, env=env)
     unsigned, aligned = package / "unsigned.apk", package / "aligned.apk"
-    run(build_tools / f"aapt2{exe}", "link", "-I", android_jar, "--manifest", root / "android/AndroidManifest.xml", "-o", unsigned)
+    # Original launcher icon (android/res); no commercial artwork is packaged.
+    compiled_res = package / "res.zip"
+    run(build_tools / f"aapt2{exe}", "compile", "--dir", root / "android/res", "-o", compiled_res)
+    run(build_tools / f"aapt2{exe}", "link", "-I", android_jar, "--manifest", root / "android/AndroidManifest.xml",
+        "-R", compiled_res, "--auto-add-overlay", "-o", unsigned)
     with zipfile.ZipFile(unsigned, "a") as apk:
         apk.write(dex / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
         apk.write(deps / "SDL/LICENSE.txt", "assets/licenses/SDL2.txt", compress_type=zipfile.ZIP_DEFLATED)

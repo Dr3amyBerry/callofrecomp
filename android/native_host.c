@@ -16,6 +16,12 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeInput(
     return window_push_input(kind, control, x, y);
 }
 
+extern int window_fps(void);
+JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeFps(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return window_fps();  /* frames per second x10, updated twice a second */
+}
+
 extern int window_load_state(void);
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadState(
     JNIEnv *env, jclass cls) {

@@ -16,6 +16,8 @@
 #include "loading_status.h"
 
 static loading_status load_status = {.phase = ATOMIC_VAR_INIT(1)};
+volatile int window_fps10;
+int window_fps(void) { return window_fps10; }
 int window_load_state(void) { return loading_status_get(&load_status); }
 
 #define HDC_MAIN 0x00002001u
@@ -569,6 +571,16 @@ K(SwapBuffers) {
         pending_menu_click = 0;
         mouse_buttons |= 1; post(0x0201, mouse_buttons, pending_menu_position);
         mouse_buttons &= ~1u; post(0x0202, mouse_buttons, pending_menu_position);
+    }
+    {   /* Always-on, cheap: frames per second x10 for the optional on-screen counter. */
+        static Uint64 fps_start; static unsigned fps_frames;
+        Uint64 fps_now = SDL_GetPerformanceCounter(), fps_freq = SDL_GetPerformanceFrequency();
+        if (!fps_start) fps_start = fps_now;
+        fps_frames++;
+        if (fps_now - fps_start >= fps_freq / 2) {
+            window_fps10 = (int)(fps_frames * 10.0 * (double)fps_freq / (double)(fps_now - fps_start) + 0.5);
+            fps_frames = 0; fps_start = fps_now;
+        }
     }
     if (stats) {
         static Uint64 previous, start;

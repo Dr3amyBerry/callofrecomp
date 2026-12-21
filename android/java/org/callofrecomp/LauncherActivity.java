@@ -7,7 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.widget.CheckBox;
 import android.provider.DocumentsContract;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -76,11 +78,26 @@ public final class LauncherActivity extends Activity {
         play.setOnClickListener(v -> { if (!importing && valid(originals(this))) startActivity(new Intent(this, GameActivity.class)); });
         Button log = new Button(this); log.setText(UiText.t("Ver registro", "View log")); layout.addView(log);
         log.setOnClickListener(v -> showLog());
+        Button saveLog = new Button(this); saveLog.setText(UiText.t("Guardar registro", "Save log")); layout.addView(saveLog);
+        saveLog.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
+            .putExtra(Intent.EXTRA_TITLE, "callofrecomp-log.txt"), 3));
+        Button shareLog = new Button(this); shareLog.setText(UiText.t("Compartir registro", "Share log")); layout.addView(shareLog);
+        shareLog.setOnClickListener(v -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+            .setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "CallofRecomp log")
+            .putExtra(Intent.EXTRA_TEXT, logReport(60000)), UiText.t("Compartir registro", "Share log"))));
         Button donate = new Button(this); donate.setText(UiText.t("Apoyar en Ko-fi", "Support on Ko-fi")); layout.addView(donate);
         donate.setOnClickListener(v -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL))); }
             catch (android.content.ActivityNotFoundException e) { status.setText(DONATE_URL); }
         });
+        // Below Play on purpose: the A/B runner taps Play at a fixed position.
+        CheckBox fps = new CheckBox(this);
+        fps.setText(UiText.t("Mostrar FPS durante el juego", "Show FPS while playing"));
+        fps.setChecked(showFps(this));
+        fps.setOnCheckedChangeListener((box, on) ->
+            getSharedPreferences("display", MODE_PRIVATE).edit().putBoolean("fps", on).apply());
+        layout.addView(fps);
         setContentView(layout); refresh();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
@@ -93,6 +110,17 @@ public final class LauncherActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == 3) {
+            if (result != RESULT_OK || data == null || data.getData() == null) return;
+            try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                if (out == null) throw new IOException("no output");
+                out.write(logReport(4 << 20).getBytes(StandardCharsets.UTF_8));
+                status.setText(UiText.t("Registro guardado.", "Log saved."));
+            } catch (IOException e) {
+                status.setText(UiText.t("No se pudo guardar el registro.", "Could not save the log."));
+            }
+            return;
+        }
         if ((request != 1 && request != 2) || result != RESULT_OK || data == null || data.getData() == null || importing) return;
         Uri tree = data.getData();
         importing = true; play.setEnabled(false); choose.setEnabled(false); choosePackage.setEnabled(false); status.setText(UiText.t("Importando…", "Importing…"));
@@ -169,6 +197,30 @@ public final class LauncherActivity extends Activity {
             for (File child : children) erase(child);
         }
         if (!file.delete()) throw new IOException(UiText.t("No se pudo borrar ", "Could not delete ") + file.getName());
+    }
+    static boolean showFps(Context context) {
+        return context.getSharedPreferences("display", MODE_PRIVATE).getBoolean("fps", false);
+    }
+    /** Device summary plus the last {@code limit} bytes of the game log, for bug reports. */
+    private String logReport(int limit) {
+        String version;
+        try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Exception e) { version = "?"; }
+        StringBuilder text = new StringBuilder();
+        text.append("CallofRecomp ").append(version).append('\n')
+            .append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+            .append(" (").append(Build.HARDWARE).append(")\n")
+            .append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT)
+            .append("), ABI ").append(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "?").append('\n')
+            .append("Graphics mode: ").append(performanceMode(this)).append("\n\n");
+        File log = new File(profile(this), "codrecomp.log");
+        try (RandomAccessFile in = new RandomAccessFile(log, "r")) {
+            long offset = Math.max(0, in.length() - limit); in.seek(offset);
+            byte[] data = new byte[(int)(in.length() - offset)]; in.readFully(data);
+            if (offset > 0) text.append("[...]\n");
+            text.append(new String(data, StandardCharsets.UTF_8));
+        } catch (IOException e) { text.append(UiText.t("Todavía no hay registro del juego.", "There is no game log yet.")); }
+        return text.toString();
     }
     private void showLog() {
         String text;

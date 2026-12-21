@@ -22,11 +22,21 @@ import java.nio.charset.StandardCharsets;
 
 public final class GameActivity extends SDLActivity {
     private TouchControls controls;
+    private final GamepadInput gamepad = new GamepadInput(new TouchInput(GameActivity::nativeInput));
     private View loading;
     private TextView loadingText;
     private final Handler loadingHandler = new Handler(Looper.getMainLooper());
     private int loadingPhase = -1;
     public static native int nativeLoadState();
+    public static native int nativeFps();
+    private TextView fps;
+    private final Runnable updateFps = new Runnable() {
+        @Override public void run() {
+            int tenths = nativeFps();
+            fps.setText(tenths > 0 ? String.format(java.util.Locale.ROOT, "%d FPS", (tenths + 5) / 10) : "");
+            loadingHandler.postDelayed(this, 500);
+        }
+    };
     private final Runnable updateLoading = new Runnable() {
         @Override public void run() {
             int phase = nativeLoadState();
@@ -106,22 +116,39 @@ public final class GameActivity extends SDLActivity {
             overlay.addView(box, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
             loading = overlay; mLayout.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
             loadingHandler.post(updateLoading);
+            if (LauncherActivity.showFps(this)) {
+                fps = new TextView(this);
+                fps.setTextColor(Color.rgb(170, 255, 120)); fps.setTextSize(14);
+                fps.setShadowLayer(3, 1, 1, Color.BLACK); fps.setPadding(16, 8, 16, 8);
+                mLayout.addView(fps, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+                loadingHandler.post(updateFps);
+            }
         }
     }
     @Override protected void onResume() {
         super.onResume();
         if (loading != null) { loadingHandler.removeCallbacks(updateLoading); loadingHandler.post(updateLoading); }
+        if (fps != null) { loadingHandler.removeCallbacks(updateFps); loadingHandler.post(updateFps); }
     }
     @Override protected void onPause() {
-        loadingHandler.removeCallbacks(updateLoading);
+        loadingHandler.removeCallbacks(updateLoading); loadingHandler.removeCallbacks(updateFps);
         if (controls != null) controls.releaseAll();
+        gamepad.releaseAll();
         super.onPause();
     }
     @Override protected void onDestroy() {
-        loadingHandler.removeCallbacks(updateLoading); super.onDestroy();
+        loadingHandler.removeCallbacks(updateLoading); loadingHandler.removeCallbacks(updateFps); super.onDestroy();
+    }
+    /** Gamepads go to GamepadInput before SDL (which would not deliver them to the engine). */
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        return gamepad.key(event) || super.dispatchKeyEvent(event);
+    }
+    @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        return gamepad.motion(event) || super.dispatchGenericMotionEvent(event);
     }
     @Override public void onWindowFocusChanged(boolean focus) {
         if (!focus && controls != null) controls.releaseAll();
+        if (!focus) gamepad.releaseAll();
         super.onWindowFocusChanged(focus);
     }
 }
