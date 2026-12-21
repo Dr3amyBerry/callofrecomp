@@ -1,0 +1,770 @@
+#!/usr/bin/env python3
+"""Function-level, typed translation of hot guest functions (fnlevel backend).
+
+One guest function becomes one C function whose guest state is typed C
+locals instead of bytes behind `guest_regs`:
+
+* every non-x87 register group the function touches (EAX with AL/AH/AX,
+  each flag byte, EIP, FPU words, single XMM lanes ...) that spans at most
+  8 bytes is a uint32_t/uint64_t local; sub-register reads and writes are
+  shifts and masks;
+* p-code temporaries of at most 8 bytes are typed locals, not `T[]` bytes;
+* integer p-code operations on operands of at most 8 bytes use 32/64-bit
+  C arithmetic; everything else (floats, division, wider values, the x87
+  stack, its binary64 value cache) is emitted by pcode2c's own `Gen` and
+  `emit_virtual_stack_chunk`, so its semantics are pcode2c's by construction;
+* registers are loaded at an entry only when live there, stored at an exit
+  only when possibly written since the last synchronisation, flushed before
+  and reloaded (only the live ones) after a direct call to other guest code;
+* flag writes that no read or exit can observe inside the function are not
+  emitted. `abi_flags=True` (opt-in) also treats CF/PF/ZF/SF/OF as dead at
+  CALL/CALLIND/RETURN, an MSVC calling-convention assumption.
+
+The unit is entered from the function's fast chunk at each of its dispatcher
+entries (function start, call return sites ...): `patch_fast_chunk` replaces
+those `case` lines. Any other PC keeps using the chunk translation.
+
+The generated C is derived from proprietary code: never commit it.
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pcode2c  # noqa: E402
+from pcode2c import Gen, rel, emit_virtual_stack_chunk, DIRECT_CALL_DEPTH  # noqa: E402
+from flag_liveness import FLAGS, PURE  # noqa: E402
+from x87_virtual_stack import touches_stack  # noqa: E402
+
+CT = {32: 'uint32_t', 64: 'uint64_t', 128: 'u128'}
+EXIT_KIND = {'BRANCHIND': 'jump', 'CALLIND': 'call', 'RETURN': 'ret'}
+TYPED_OPS = frozenset('''COPY LOAD STORE INT_ADD INT_SUB INT_MULT INT_AND INT_OR INT_XOR
+INT_EQUAL INT_NOTEQUAL INT_LESS INT_LESSEQUAL INT_SLESS INT_SLESSEQUAL INT_CARRY INT_SCARRY
+INT_SBORROW INT_ZEXT INT_SEXT INT_NEGATE INT_2COMP BOOL_NEGATE BOOL_AND BOOL_OR BOOL_XOR
+PIECE SUBPIECE POPCOUNT INT_LEFT INT_RIGHT INT_SRIGHT BRANCH CALL CBRANCH BRANCHIND CALLIND
+RETURN'''.split())
+SAFE_CALLOTHER = frozenset(('LOCK', 'UNLOCK', 'rdtsc', 'fsin', 'fcos', 'fptan', 'fpatan', 'fscale',
+                            'fsqrt', 'f2xm1', 'fyl2x', 'frndint', 'log2'))
+
+
+def bits_of(n):
+    return 32 if n <= 4 else 64 if n <= 8 else 128
+
+
+def lit(value, n):
+    return f'0x{value:x}u' if n <= 4 else f'0x{value:x}ull'
+
+
+def mlit(n):
+    return lit((1 << 8 * n) - 1, n)
+
+
+def msk(e, n, bits):
+    """Canonical (zero-extended) n-byte value of expression e of C type `bits`."""
+    return e if 8 * n == bits else f'(({e})&{mlit(n)})'
+
+
+def cast(e, frm, to):
+    return e if frm == to else f'(({CT[to]})({e}))'
+
+
+def sext(e, n):
+    """int64_t sign extension of a canonical n-byte value (n <= 8)."""
+    if n in (1, 2, 4, 8):
+        return f'((int64_t)(int{8 * n}_t)({e}))'
+    s = 64 - 8 * n
+    return f'(((int64_t)((uint64_t)({e})<<{s}))>>{s})'
+
+
+class Cell:
+    __slots__ = ('name', 'base', 'span', 'bits', 'flag')
+
+    def __init__(self, name, base, span, flag=False):
+        self.name, self.base, self.span, self.bits, self.flag = name, base, span, bits_of(span), flag
+
+    def covers(self, v):
+        return v[1] == self.base and v[2] == self.span
+
+
+def _groups(ranges):
+    """Merge overlapping [lo, hi) byte ranges (adjacent ranges stay apart)."""
+    out = []
+    for lo, hi in sorted(ranges):
+        if out and lo < out[-1][1]:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return [tuple(g) for g in out]
+
+
+def _flag_bytes(v):
+    return {b for b in range(v[1], v[1] + v[2]) if b in FLAGS} if v and v[0] == 'r' else set()
+
+
+class Analysis:
+    """Op-level CFG of one function plus flag and register-cell dataflow."""
+
+    def __init__(self, body, chunk_of, abi_flags=False):
+        self.body = body
+        self.index = {a: j for j, (a, _, _) in enumerate(body)}
+        self.end_of = {a + n: j for j, (a, n, _) in enumerate(body)}
+        self.abi = abi_flags
+        self.nodes, self.succ, self.exit_kind, self.sync = [], {}, {}, {}
+        self.call_target = {}
+        index = self.index
+        for j, (addr, length, ops) in enumerate(body):
+            nxt = addr + length
+            for i in range(len(ops) + 1):
+                node = (j, i)
+                self.nodes.append(node)
+                s = []
+                if i == len(ops):
+                    if j + 1 < len(body) and body[j + 1][0] == nxt:
+                        s.append((j + 1, 0))
+                    else:
+                        self.exit_kind[node] = 'jump'
+                else:
+                    mn, _, ins = ops[i]
+                    if mn in ('BRANCH', 'CBRANCH', 'CALL'):
+                        kind = 'call' if mn == 'CALL' else 'jump'
+                        tgt = ins[0]
+                        if tgt[0] == 'c':
+                            t = i + rel(tgt[1])
+                            if t < 0:
+                                raise ValueError(f'backward relative branch before op 0 at {addr:x}')
+                            if t < len(ops):
+                                s.append((j, t))
+                            elif nxt in index:
+                                s.append((index[nxt], 0))
+                            else:
+                                self.exit_kind[node] = kind
+                        else:
+                            t = tgt[1]
+                            if t in index:
+                                s.append((index[t], 0))
+                            else:
+                                self.exit_kind[node] = kind
+                                if mn == 'CALL' and t in chunk_of and nxt in index:
+                                    self.sync[node] = (index[nxt], 0)
+                                    self.call_target[node] = (t, nxt)
+                        if mn == 'CBRANCH':
+                            s.append((j, i + 1))
+                    elif mn in EXIT_KIND:
+                        self.exit_kind[node] = EXIT_KIND[mn]
+                    else:
+                        if mn == 'CALLOTHER':
+                            raise ValueError(f'unsupported CALLOTHER at {addr:x}')
+                        s.append((j, i + 1))
+                self.succ[node] = s
+        self.order = list(reversed(self.nodes))
+        self.removed = self._dead_flags()
+        self._cells()
+        self._dirty()
+        self._live()
+
+    def op(self, node):
+        j, i = node
+        ops = self.body[j][2]
+        return ops[i] if i < len(ops) else None
+
+    def observed_flags(self, kind):
+        return set() if self.abi and kind in ('call', 'ret') else set(FLAGS)
+
+    def _backward(self, gen, kill):
+        live = {n: set() for n in self.nodes}
+        changed = True
+        while changed:
+            changed = False
+            for n in self.order:
+                out = set()
+                for s in self.succ[n]:
+                    out |= live[s]
+                new = gen(n) | (out - kill(n))
+                if new != live[n]:
+                    live[n] = new
+                    changed = True
+        return live
+
+    def _dead_flags(self):
+        removed = set()
+        while True:
+            def gen(n, removed=removed):
+                op = self.op(n)
+                g = set()
+                if op is not None and n not in removed:
+                    for v in op[2]:
+                        g |= _flag_bytes(v)
+                if n in self.exit_kind:
+                    g |= self.observed_flags(self.exit_kind[n])
+                return g
+
+            def kill(n, removed=removed):
+                op = self.op(n)
+                return _flag_bytes(op[1]) if op is not None and n not in removed else set()
+            live = self._backward(gen, kill)
+            new = set()
+            for n in self.nodes:
+                op = self.op(n)
+                if op is None or n in removed or n in self.exit_kind:
+                    continue
+                mn, out, _ = op
+                fb = _flag_bytes(out)
+                if not fb or mn not in PURE or len(fb) != out[2]:
+                    continue
+                if not fb & set().union(*(live[s] for s in self.succ[n])):
+                    new.add(n)
+            if not new:
+                return removed
+            removed |= new
+
+    @staticmethod
+    def _layout(ranges, prefix, make):
+        """Map each [lo, hi) access to the locals that hold it.
+
+        A group of overlapping accesses spanning at most 8 bytes is one
+        local; a wider group whose accesses are all whole 4-byte lanes
+        (SSE: movss/movsd/movups) is one uint32_t per lane; anything else
+        stays in its original byte storage. Returns {(off, size): [Cell]}.
+        """
+        mapping = {}
+        for lo, hi in _groups(ranges):
+            inside = [(a, b) for a, b in ranges if lo <= a and b <= hi]
+            if hi - lo <= 8:
+                cell = make(f'{prefix}_{lo:x}', lo, hi - lo)
+                for a, b in inside:
+                    mapping[(a, b - a)] = [cell]
+            elif all((a - lo) % 4 == 0 and (b - a) % 4 == 0 for a, b in inside):
+                lanes = {o: make(f'{prefix}_{o:x}', o, 4) for o in range(lo, hi, 4)}
+                for a, b in inside:
+                    mapping[(a, b - a)] = [lanes[o] for o in range(a, b, 4)]
+        return mapping
+
+    def _cells(self):
+        ranges = set()
+        for _, _, ops in self.body:
+            for _, out, ins in ops:
+                for v in (out, *ins):
+                    if v and v[0] == 'r' and not touches_stack(v):
+                        ranges.add((v[1], v[1] + v[2]))
+        made = {}
+
+        def reg(name, base, span):
+            return made.setdefault(name, Cell(name, base, span,
+                                              flag=set(range(base, base + span)) <= FLAGS))
+        self.reg_cells = self._layout(ranges, 'rc', reg)   # (off, size) -> [Cell]
+        self.cells = list(made.values())
+        # typed temporaries per instruction; values never cross instructions
+        self.tmp_cells = {}  # (j, off, size) -> [Cell]
+        self.tmp_decl = {}
+
+        def tmp(name, base, span):
+            name = f'{name}_{span}'
+            return self.tmp_decl.setdefault(name, Cell(name, base, span))
+        for j, (_, _, ops) in enumerate(self.body):
+            rs = {(v[1], v[1] + v[2]) for _, out, ins in ops for v in (out, *ins) if v and v[0] == 'u'}
+            for (a, n), cells in self._layout(rs, 'ut', tmp).items():
+                self.tmp_cells[(j, a, n)] = cells
+
+    def reg_cell(self, v):
+        return self.reg_cells.get((v[1], v[2])) if v and v[0] == 'r' else None
+
+    def _rw(self, n):
+        """(reads, writes, kills) of promoted register cells at node n."""
+        op = self.op(n)
+        if op is None or n in self.removed:
+            return set(), set(), set()
+        _, out, ins = op
+        reads = {c for v in ins for c in (self.reg_cell(v) or ())}
+        writes, kills = set(), set()
+        cells = self.reg_cell(out)
+        if cells:
+            writes |= set(cells)
+            if len(cells) > 1 or cells[0].covers(out):
+                kills |= set(cells)
+            else:
+                reads |= set(cells)
+        return reads, writes, kills
+
+    def _dirty(self):
+        rw = {n: self._rw(n) for n in self.nodes}
+        self.rw = rw
+        dirty = {n: set() for n in self.nodes}
+        changed = True
+        while changed:
+            changed = False
+            for n in self.nodes:
+                out = dirty[n] | rw[n][1]
+                for s in self.succ[n]:
+                    if not out <= dirty[s]:
+                        dirty[s] |= out
+                        changed = True
+        self.dirty = dirty
+
+    def flush_set(self, n):
+        kind = self.exit_kind.get(n)
+        if kind is None:
+            return set()
+        if self.abi and kind in ('call', 'ret'):
+            return {c for c in self.dirty[n] if not c.flag}
+        return set(self.dirty[n])
+
+    def _live(self):
+        self.live = self._backward(lambda n: self.rw[n][0] | self.flush_set(n),
+                                   lambda n: self.rw[n][2])
+
+
+def _sorted(cells):
+    return sorted(cells, key=lambda c: c.base)
+
+
+class FnGen(Gen):
+    """pcode2c.Gen with typed locals for promoted registers and temporaries."""
+
+    def __init__(self, userops, an: Analysis, ident):
+        super().__init__(userops)
+        self.an = an
+        self.ident = ident
+        self.cur = None
+        self.node_of = {}
+        for j, (_, _, ops) in enumerate(an.body):
+            for i, (_, _, ins) in enumerate(ops):
+                self.node_of[id(ins)] = (j, i)
+        self.typed = self.fallback = 0
+
+    # ---- storage ----
+    def cell_of(self, v):
+        if v is None:
+            return None
+        if v[0] == 'r':
+            return self.an.reg_cell(v)
+        if v[0] == 'u' and self.cur is not None:
+            return self.an.tmp_cells.get((self.cur[0], v[1], v[2]))
+        return None
+
+    def trd(self, v):
+        """(C expression, bits) of the canonical value of varnode v."""
+        n = v[2]
+        b = bits_of(n)
+        if v[0] == 'c':
+            if n > 8:
+                return None
+            return lit(v[1] & ((1 << 8 * min(n, 8)) - 1), n), b
+        cells = self.cell_of(v)
+        if not cells:
+            if n > 8:
+                return None
+            return f'(({CT[b]}){super().rd(v)})', b
+        if len(cells) > 1:  # whole 4-byte lanes, low lane first
+            parts = [f'(({CT[b]}){c.name}<<{32 * k})' if k else f'(({CT[b]}){c.name})'
+                     for k, c in enumerate(cells)]
+            return '(' + '|'.join(parts) + ')', b
+        c = cells[0]
+        if c.covers(v):
+            return c.name, c.bits
+        sh = 8 * (v[1] - c.base)
+        e = f'({c.name}>>{sh})' if sh else c.name
+        return cast(msk(e, n, c.bits), c.bits, b), b
+
+    def twr(self, v, e, eb):
+        """Statement storing canonical typed expression e (bits eb) to varnode v."""
+        n = v[2]
+        cells = self.cell_of(v)
+        if not cells:
+            return super().wr(v, f'(u128)({e})')
+        if len(cells) > 1:
+            lanes = ' '.join(f'{c.name}=(uint32_t)(fnl_w>>{32 * k});' if k else f'{c.name}=(uint32_t)fnl_w;'
+                             for k, c in enumerate(cells))
+            return f'{{ {CT[eb]} fnl_w=({e}); {lanes} }}'
+        c = cells[0]
+        if c.covers(v):
+            return f'{c.name}={cast(e, eb, c.bits)};'
+        sh = 8 * (v[1] - c.base)
+        m = (1 << 8 * n) - 1
+        keep = ((1 << 8 * c.span) - 1) & ~(m << sh)
+        val = cast(msk(e, n, eb), eb, c.bits)
+        return f'{c.name}=({c.name}&{lit(keep, c.span)})|({val}<<{sh});'
+
+    def rd(self, v):
+        if self.cell_of(v):
+            e, b = self.trd(v)
+            return e if b == 128 else f'((u128)({e}))'
+        return super().rd(v)
+
+    def wr(self, v, expr):
+        cells = self.cell_of(v)
+        if cells:
+            if len(cells) > 1:
+                return self.twr(v, f'((u128)({expr}))', 128)
+            b = bits_of(v[2])
+            return self.twr(v, msk(f'(({CT[b]})({expr}))', v[2], b), b)
+        return super().wr(v, expr)
+
+    # ---- operations ----
+    def _typed_ok(self, mnem, out, ins):
+        if mnem not in TYPED_OPS:
+            return False
+        for v in (out, *ins):
+            if v is not None and (v[2] > 8 or touches_stack(v)):
+                return False
+        return True
+
+    def _lanes_mem(self, mnem, out, ins):
+        """LOAD/STORE of a lane group as per-lane accesses from one host pointer.
+
+        Byte-identical to the single wide memcpy (same pointer, same bytes);
+        separate lane accesses let clang's SLP vectorizer see SSE code.
+        """
+        v = out if mnem == 'LOAD' else ins[2]
+        cells = self.cell_of(v)
+        if not cells or len(cells) < 2 or touches_stack(ins[1]) or ins[1][2] > 8:
+            return None
+        a, _ = self.trd(ins[1])
+        if mnem == 'LOAD':
+            body = ' '.join(f'{c.name}=(uint32_t)rd(fnl_p+{4 * k},4);' for k, c in enumerate(cells))
+            return f'{{ const uint8_t *fnl_p=G((uint32_t){a}); {body} }}'
+        body = ' '.join(f'wr(fnl_p+{4 * k},4,(u128){c.name});' for k, c in enumerate(cells))
+        return f'{{ uint8_t *fnl_p=G((uint32_t){a}); {body} }}'
+
+    def _op(self, mnem, out, ins, jump, rel_label):
+        if mnem in ('LOAD', 'STORE'):
+            text = self._lanes_mem(mnem, out, ins)
+            if text is not None:
+                self.typed += 1
+                return text
+        if self._typed_ok(mnem, out, ins):
+            text = self._typed(mnem, out, ins, jump)
+            if text is not None:
+                self.typed += 1
+                return text
+        self.fallback += 1
+        return super()._op(mnem, out, ins, jump, rel_label)
+
+    def _typed(self, mnem, out, ins, jump):
+        n = out[2] if out else 0
+        C = bits_of(n) if out else 32
+        A = self.trd
+        if mnem == 'COPY':
+            e, b = A(ins[0])
+            return self.twr(out, cast(e, b, C), C)
+        if mnem == 'LOAD':
+            a, _ = A(ins[1])
+            return self.twr(out, f'(({CT[C]})rd(G((uint32_t){a}),{n}))', C)
+        if mnem == 'STORE':
+            a, _ = A(ins[1])
+            e, _ = A(ins[2])
+            return f'wr(G((uint32_t){a}),{ins[2][2]},(u128)({e}));'
+        if mnem in ('BRANCH', 'CALL'):
+            return jump(ins[0])
+        if mnem == 'CBRANCH':
+            b, _ = A(ins[1])
+            return f'if ({b}) {{ {jump(ins[0])} }}'
+        if mnem in EXIT_KIND:
+            a, _ = A(ins[0])
+            return f'PC=(uint32_t){a}; goto dyn;'
+        a, ab = A(ins[0])
+        isz = ins[0][2]
+        if len(ins) > 1:
+            b, bb = A(ins[1])
+            W = max(ab, bb, C)
+            a2, b2 = cast(a, ab, W), cast(b, bb, W)
+        binop = {'INT_ADD': '+', 'INT_SUB': '-', 'INT_MULT': '*', 'INT_AND': '&', 'INT_OR': '|',
+                 'INT_XOR': '^'}
+        cmp = {'INT_EQUAL': '==', 'INT_NOTEQUAL': '!=', 'INT_LESS': '<', 'INT_LESSEQUAL': '<='}
+        scmp = {'INT_SLESS': '<', 'INT_SLESSEQUAL': '<='}
+        if mnem in binop:
+            return self.twr(out, cast(msk(f'({a2}{binop[mnem]}{b2})', n, W), W, C), C)
+        if mnem in cmp:
+            return self.twr(out, f'((uint32_t)({a2}{cmp[mnem]}{b2}))', 32)
+        if mnem in scmp:
+            return self.twr(out, f'((uint32_t)({sext(a, isz)}{scmp[mnem]}{sext(b, ins[1][2])}))', 32)
+        if mnem == 'INT_CARRY':
+            return self.twr(out, f'((uint32_t)({msk(f"{a2}+{b2}", isz, W)}<{a2}))', 32)
+        if mnem in ('INT_SCARRY', 'INT_SBORROW'):
+            fn = 'scarry' if mnem == 'INT_SCARRY' else 'sborrow'
+            return self.twr(out, f'((uint32_t){fn}({a},{b},{isz}))', 32)
+        if mnem == 'INT_ZEXT':
+            return self.twr(out, cast(a, ab, C), C)
+        if mnem == 'INT_SEXT':
+            return self.twr(out, msk(f'(({CT[C]}){sext(a, isz)})', n, C), C)
+        if mnem == 'INT_NEGATE':
+            return self.twr(out, msk(f'(~{cast(a, ab, C)})', n, C), C)
+        if mnem == 'INT_2COMP':
+            return self.twr(out, msk(f'(-{cast(a, ab, C)})', n, C), C)
+        if mnem == 'BOOL_NEGATE':
+            return self.twr(out, f'((uint32_t)!({a}))', 32)
+        if mnem in ('BOOL_AND', 'BOOL_OR', 'BOOL_XOR'):
+            o = {'BOOL_AND': '&', 'BOOL_OR': '|', 'BOOL_XOR': '^'}[mnem]
+            return self.twr(out, cast(f'(({a2}{o}{b2})&1u)', W, 32), 32)
+        if mnem == 'PIECE':
+            e = f'(({cast(a, ab, C)}<<{8 * ins[1][2]})|{cast(b, bb, C)})'
+            return self.twr(out, msk(e, n, C), C)
+        if mnem == 'SUBPIECE':
+            k = 8 * ins[1][1]
+            if k >= ab:
+                return None
+            e = f'({a}>>{k})' if k else a
+            return self.twr(out, cast(msk(e, n, ab), ab, C), C)
+        if mnem == 'POPCOUNT':
+            return self.twr(out, msk(f'((uint32_t)__builtin_popcountll({a}))', n, 32), 32) if C == 32 \
+                else None
+        if mnem == 'INT_LEFT':
+            W2 = max(ab, C)
+            e = msk(f'({cast(a, ab, W2)}<<({b}))', n, W2)
+            return self.twr(out, f'(({b})>={8 * n}u ? ({CT[C]})0 : {cast(e, W2, C)})', C)
+        if mnem == 'INT_RIGHT':
+            e = msk(f'({a}>>({b}))', n, ab)
+            return self.twr(out, f'(({b})>={8 * isz}u ? ({CT[C]})0 : {cast(e, ab, C)})', C)
+        if mnem == 'INT_SRIGHT':
+            e = f'(({CT[C]})(uint64_t)({sext(a, isz)}>>(({b})>63u ? 63u : (unsigned)({b}))))'
+            return self.twr(out, msk(e, n, C), C)
+        return None
+
+    def op(self, mnem, out, ins, jump, rel_label):
+        node = self.node_of[id(ins)]
+        self.cur = node
+        text = super().op(mnem, out, ins, jump, rel_label)
+        an = self.an
+        if node not in an.exit_kind:
+            if 'return;' in text or 'goto dyn;' in text:
+                raise AssertionError(f'unexpected exit in {node}: {text}')
+            return text
+        flush = flush_code(an.flush_set(node))
+        if node in an.sync:
+            t, ret = an.call_target[node]
+            exit_text = f'PC=0x{t:x}u; return;'
+            if not text.endswith(exit_text):
+                raise AssertionError(f'direct call shape at {node}: {text}')
+            callee = f'{self.ident}_chunk_{self.chunk_of[t]}'
+            reload = load_code(an.live[an.sync[node]])
+            call = (f'PC=0x{t:x}u; {flush}{{ extern void {callee}(void); '
+                    f'FNL_ESCAPE(guest_regs, guest_mem); '
+                    f'if (fnl_call({callee}) && PC == 0x{ret:x}u) {{ {reload}goto L_{ret:x}; }} }} '
+                    f'return/*fnl*/;')
+            self.direct_calls += 1
+            return text[:-len(exit_text)] + call
+        text = text.replace('goto dyn;', flush + 'return/*fnl*/;')
+        return text.replace('return;', flush + 'return/*fnl*/;')
+
+
+def flush_code(cells):
+    return ''.join(f'wr(R+0x{c.base:x},{c.span},(u128){c.name}); ' for c in _sorted(cells))
+
+
+def load_code(cells):
+    return ''.join(f'{c.name}=({CT[c.bits]})rd(R+0x{c.base:x},{c.span}); ' for c in _sorted(cells))
+
+
+RAW_EXIT = re.compile(r'PC=0x([0-9a-f]+)u; return;')
+CONV = re.compile(r'\b(f2d|d2f)\(')
+
+
+def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
+               name=None, static=True):
+    """C lines of one function unit plus statistics.
+
+    fn_insns: the function's instructions (address order); entries: the
+    module's dispatcher entries (only those inside the function are used);
+    chunk_of: module address -> chunk index (direct call targets).
+    """
+    body = [(a, n, [(mn, o, list(ins)) for mn, o, ins in ops]) for a, n, ops in fn_insns]
+    if not body:
+        raise ValueError('empty function')
+    lo = body[0][0]
+    an = Analysis(body, chunk_of, abi_flags)
+    g = FnGen(userops, an, ident)
+    g.chunk_of = chunk_of
+    g.direct_calls = 0
+    addrs = set(an.index)
+    out = [' goto fnl_entry;']
+    emit_virtual_stack_chunk(g, body, addrs, out, an.removed, set(), set(), True, values)
+    lines = []
+    for line in out:
+        if 'return;' in line:
+            def sub(m):
+                nxt = int(m[1], 16)
+                j = an.end_of[nxt]
+                node = (j, len(body[j][2]))
+                if an.exit_kind.get(node) != 'jump':
+                    raise AssertionError(f'raw exit without end node: {line}')
+                return f'PC=0x{nxt:x}u; {flush_code(an.flush_set(node))}return/*fnl*/;'
+            line = RAW_EXIT.sub(sub, line)
+            if 'return;' in line:
+                raise AssertionError(f'unhandled return: {line}')
+        lines.append(line.replace('return/*fnl*/;', 'return;'))
+    unit_entries = sorted({lo} | (set(entries) & addrs))
+    # One shared load of every register live at some entry: loading a cell
+    # that is not live is harmless (it equals guest_regs and is not dirty).
+    live_at_entry = set().union(*(an.live[(an.index[e], 0)] for e in unit_entries))
+    # Entry dispatch through a dense byte/halfword index (a jump table)
+    # instead of a compare tree over sparse 32-bit PCs.
+    span = unit_entries[-1] - lo + 1
+    ctype = 'uint8_t' if len(unit_entries) < 255 else 'uint16_t'
+    index = [0] * span
+    for k, e in enumerate(unit_entries):
+        index[e - lo] = k + 1
+    table = ','.join(map(str, index))
+    dispatch = [f' {{ static const {ctype} fnl_idx[{span}] = {{{table}}};',
+                f'  switch (PC - 0x{lo:x}u < {span}u ? fnl_idx[PC - 0x{lo:x}u] : 0) {{']
+    cases = [f'  case {k + 1}: goto L_{e:x};' for k, e in enumerate(unit_entries)]
+    fn = name or f'{ident}_fnl_{lo:x}'
+    decls = [f' {CT[c.bits]} {c.name} = 0;' for c in _sorted(an.cells)]
+    decls += [f' {CT[c.bits]} {c.name} = 0;' for c in sorted(an.tmp_decl.values(), key=lambda c: c.name)]
+    text = ([f'{"static " if static else ""}void {fn}(uint8_t *restrict guest_regs, '
+             'uint8_t *restrict guest_mem) {', '#define GR(a) (guest_mem + (uint32_t)(a))']
+            + decls + lines + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
+                               '  default: return;', ' } }', '}',
+                               '#undef GR', ''])
+    text = [CONV.sub(r'fnl_\1(', l.replace('R+', 'guest_regs+').replace('G(', 'GR('))
+            if not l.startswith('#') else l for l in text]
+    text.insert(0, '#include "fnlevel_rt.h"')
+    flags_written = sum(1 for _, _, ops in body for _, o, _ in ops if _flag_bytes(o))
+    info = {'function': f'{lo:x}', 'instructions': len(body), 'entries': len(unit_entries),
+            'direct_calls': g.direct_calls, 'typed_ops': g.typed, 'fallback_ops': g.fallback,
+            'register_cells': len(an.cells), 'flag_writes': flags_written,
+            'flag_writes_removed': len(an.removed),
+            'chunk_level_flag_writes_removed': len(pcode2c.dead_flag_writes(body)),
+            'abi_flags': abi_flags}
+    return text, unit_entries, info
+
+
+def function_ranges(insns, funcs, los):
+    starts = sorted(set(funcs))
+    out = []
+    for lo in los:
+        k = bisect.bisect_right(starts, lo)
+        hi = starts[k] if k < len(starts) else lo + 0x10000
+        out.append((lo, hi))
+    return out
+
+
+def patch_fast_chunk(lines, ident, ci, unit, unit_entries, lo, name=None):
+    """Insert the unit before chunk ci's fast translation and enter it at its entries."""
+    fn = name or f'{ident}_fnl_{lo:x}'
+    head = f'static void {ident}_chunk_{ci}_fast_spaces('
+    s = next((i for i, l in enumerate(lines) if l.startswith(head)), None)
+    if s is None:
+        raise ValueError(f'chunk {ci} has no fast translation (add it to --fast-entry-chunks)')
+    end = next(i for i in range(s, len(lines)) if lines[i] == '#undef GR')
+    want = {f'  case 0x{e:x}u: goto L_{e:x};': e for e in unit_entries}
+    patched, hit = [], set()
+    for i, l in enumerate(lines):
+        if s < i < end:
+            if l in want:
+                hit.add(want[l])
+                l = f'  case 0x{want[l]:x}u: {fn}(guest_regs, guest_mem); goto dyn;'
+            elif f'goto L_{lo:x};' in l:
+                l = l.replace(f'goto L_{lo:x};', f'{{ PC=0x{lo:x}u; {fn}(guest_regs, guest_mem); goto dyn; }}')
+        patched.append(l)
+    if lo not in hit:
+        raise ValueError(f'function {lo:x} is not a dispatch entry of chunk {ci}')
+    return patched[:s] + list(unit) + patched[s:], sorted(hit)
+
+
+def load_module(pcode, pe_path):
+    insns, userops, funcs = pcode2c.parse(Path(pcode))
+    from pe_inspect import PEFile
+    pe = PEFile(Path(pe_path))
+    entries = pcode2c.entry_points(insns, funcs, [pe.image_base + pe.entry_rva] +
+                                   [e['va'] for e in pe.exports()])
+    chunk_of = {a: i // pcode2c.CHUNK for i, (a, _, _) in enumerate(insns)}
+    return insns, userops, funcs, entries, chunk_of
+
+
+def units_for(insns, userops, funcs, entries, chunk_of, ident, los, **kw):
+    for lo, hi in function_ranges(insns, funcs, los):
+        k = bisect.bisect_left(insns, (lo,))
+        fn = [x for x in insns[k:] if x[0] < hi]
+        if not fn or fn[0][0] != lo:
+            raise ValueError(f'no instruction at {lo:x}')
+        yield lo, build_unit(fn, entries, chunk_of, ident, userops, **kw)
+
+
+def count_arm64(obj, symbols, objdump):
+    """{symbol: (instructions, loads, stores)} from llvm-objdump -d."""
+    text = subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True,
+                          text=True, check=True).stdout
+    res, cur = {}, None
+    for line in text.splitlines():
+        m = re.match(r'^[0-9a-f]+ <(.+)>:$', line)
+        if m:
+            cur = m[1] if m[1] in symbols else None
+            if cur:
+                res[cur] = [0, 0, 0]
+            continue
+        m = re.match(r'^\s+[0-9a-f]+:\s+(\S+)', line)
+        if cur and m:
+            mn = m[1]
+            res[cur][0] += 1
+            if mn.startswith('ld'):
+                res[cur][1] += 1
+            elif mn.startswith('st'):
+                res[cur][2] += 1
+    return {k: tuple(v) for k, v in res.items()}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    for cmd in ('emit', 'patch'):
+        p = sub.add_parser(cmd)
+        p.add_argument('--pcode', type=Path, required=True)
+        p.add_argument('--pe', type=Path, required=True)
+        p.add_argument('--functions', required=True, help='comma-separated hex addresses')
+        p.add_argument('--abi-flags', action='store_true',
+                       help='OPT-IN: CF/PF/ZF/SF/OF dead at CALL/CALLIND/RET (MSVC ABI assumption)')
+        p.add_argument('--no-value-cache', action='store_true',
+                       help='x87 virtual stack without the binary64 value cache')
+    sub.choices['emit'].add_argument('-o', '--out', type=Path, required=True,
+                                     help='C file with the units as extern functions (measurement)')
+    pp = sub.choices['patch']
+    pp.add_argument('--c-dir', type=Path, required=True,
+                    help='directory with pcode2c output <ident>_recomp_p*.c (fast entry chunks on)')
+    pp.add_argument('--out-dir', type=Path, help='write patched parts here (default: in place)')
+    args = ap.parse_args()
+    los = [int(x, 16) for x in args.functions.split(',') if x]
+    insns, userops, funcs, entries, chunk_of = load_module(args.pcode, args.pe)
+    ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
+    kw = dict(values=not args.no_value_cache, abi_flags=args.abi_flags)
+    if args.cmd == 'emit':
+        out = ['// Generated by tools/recomp/fnlevel.py. Do not commit.', '#include "recomp_rt.h"', '']
+        for lo, (unit, _, info) in units_for(insns, userops, funcs, entries, chunk_of, ident, los,
+                                            static=False, **kw):
+            out += unit
+            print(info)
+        args.out.write_text('\n'.join(out) + '\n')
+        return 0
+    parts = sorted(args.c_dir.glob(f'{ident}_recomp_p*.c'),
+                   key=lambda p: int(re.search(r'_p(\d+)\.c$', p.name)[1]))
+    if not parts:
+        parts = [args.c_dir / f'{ident}_recomp.c']
+    texts = {p: p.read_text().split('\n') for p in parts}
+    for lo, (unit, unit_entries, info) in units_for(insns, userops, funcs, entries, chunk_of, ident,
+                                                   los, **kw):
+        ci = chunk_of[lo]
+        head = f'static void {ident}_chunk_{ci}_fast_spaces('
+        part = next((p for p, t in texts.items() if any(l.startswith(head) for l in t)), None)
+        if part is None:
+            raise SystemExit(f'{lo:x}: chunk {ci} has no fast translation; regenerate with '
+                             f'--fast-entry-chunks including {ci}')
+        if any(l.startswith(f'static void {ident}_fnl_{lo:x}(') for l in texts[part]):
+            raise SystemExit(f'{part} already contains the unit for {lo:x}')
+        texts[part], hit = patch_fast_chunk(texts[part], ident, ci, unit, unit_entries, lo)
+        info.update(chunk=ci, part=part.name, patched_entries=len(hit))
+        print(info)
+    out_dir = args.out_dir or args.c_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for p, t in texts.items():
+        target = out_dir / p.name
+        new = '\n'.join(t)
+        if not target.exists() or target.read_text() != new:
+            target.write_text(new)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

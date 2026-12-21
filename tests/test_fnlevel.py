@@ -1,0 +1,368 @@
+"""fnlevel: typed function units must match pcode2c's fast chunk at every module exit."""
+import os
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/recomp"))
+sys.path.insert(0, str(ROOT / "tests"))
+import pcode2c  # noqa: E402
+import fnlevel  # noqa: E402
+import fnlevel_diff  # noqa: E402
+from test_module_flag_liveness import find_cc  # noqa: E402
+from test_x87_virtual_stack import PUSH, POP, fxch, st  # noqa: E402
+
+FL = (0x200, 0x202, 0x206, 0x207, 0x20b)
+GPR = (0x0, 0x4, 0x8, 0xc, 0x14, 0x18, 0x1c)
+SP = ('r', 0x10, 4)
+LOADSP = ('c', 0x1a1, 8)
+
+
+def c(v, n=4):
+    return ('c', v & ((1 << 8 * min(n, 8)) - 1), n)
+
+
+def r(off, n=4):
+    return ('r', off, n)
+
+
+def u(off, n=4):
+    return ('u', off, n)
+
+
+def sub(rng, n):
+    """A GPR view of n bytes: EAX, AX, AL or AH style."""
+    o = rng.choice(GPR)
+    if n == 1 and o < 0x10 and rng.random() < 0.3:
+        return r(o + 1, 1)
+    return r(o, n)
+
+
+def operand(rng, n):
+    return c(rng.choice([0, 1, 2, 7, 0x80, 0x7f, -1, -2, 0x8000, 0x7fffffff, rng.getrandbits(32)]), n) \
+        if rng.random() < 0.3 else sub(rng, n)
+
+
+def push_ret(ret):
+    return [('INT_SUB', SP, [SP, c(4)]), ('STORE', None, [LOADSP, SP, c(ret)])]
+
+
+def ret_ops():
+    return [('LOAD', u(0x900), [LOADSP, SP]), ('INT_ADD', SP, [SP, c(4)]), ('RETURN', None, [u(0x900)])]
+
+
+def flags_of(rng, res, a, b, n, mn):
+    ops = []
+    if mn in ('INT_ADD', 'INT_SUB'):
+        ops.append(('INT_CARRY' if mn == 'INT_ADD' else 'INT_LESS', r(0x200, 1), [a, b]))
+        ops.append(('INT_SCARRY' if mn == 'INT_ADD' else 'INT_SBORROW', r(0x20b, 1), [a, b]))
+    ops.append((mn, res, [a, b]))
+    ops.append(('INT_SLESS', r(0x207, 1), [res, c(0, n)]))
+    ops.append(('INT_EQUAL', r(0x206, 1), [res, c(0, n)]))
+    if rng.random() < 0.7:  # parity, as Ghidra emits it
+        ops += [('INT_ZEXT', u(0x40), [res]) if n < 4 else ('COPY', u(0x40), [res]),
+                ('INT_AND', u(0x44), [u(0x40), c(0xff)]),
+                ('POPCOUNT', u(0x48, 1), [u(0x44)]),
+                ('INT_AND', u(0x49, 1), [u(0x48, 1), c(1, 1)]),
+                ('INT_EQUAL', r(0x202, 1), [u(0x49, 1), c(0, 1)])]
+    return ops
+
+
+def build_module(rng, count=40, abi=False):
+    """Function at 0x1000 (chunk 0, `count` instructions) and callees at 0x2000 (chunk 1)."""
+    base, cbase = 0x1000, 0x2000
+    callees = [cbase + 8 * k for k in range(3)]
+    insns = []
+    for k in range(count - 1):
+        addr, nxt = base + k, base + k + 1
+        roll = rng.random()
+        n = rng.choice((1, 2, 4, 4, 4))
+        if roll < 0.20:
+            mn = rng.choice(['INT_ADD', 'INT_SUB', 'INT_AND', 'INT_OR', 'INT_XOR', 'INT_MULT'])
+            a, b = sub(rng, n), operand(rng, n)
+            ops = flags_of(rng, sub(rng, n), a, b, n, mn)
+        elif roll < 0.27:   # widening multiply, overlapping temporaries, PIECE/SUBPIECE
+            ops = [('INT_ZEXT', u(0x100, 8), [sub(rng, 4)]), ('INT_SEXT', u(0x108, 8), [sub(rng, 4)]),
+                   ('INT_MULT', u(0x110, 8), [u(0x100, 8), u(0x108, 8)]),
+                   ('SUBPIECE', sub(rng, 4), [u(0x110, 8), c(4)]), ('COPY', sub(rng, 4), [u(0x110, 4)]),
+                   ('COPY', sub(rng, 4), [u(0x114, 4)]), ('PIECE', u(0x120, 8), [sub(rng, 4), sub(rng, 4)]),
+                   ('INT_NOTEQUAL', r(0x200, 1), [u(0x120, 8), u(0x110, 8)]),
+                   ('SUBPIECE', sub(rng, 2), [u(0x120, 8), c(rng.randrange(7))])]
+        elif roll < 0.34:   # shifts with any count, including >= width
+            mn = rng.choice(['INT_LEFT', 'INT_RIGHT', 'INT_SRIGHT'])
+            cnt = c(rng.choice([0, 1, 7, 8, 15, 31, 32, 33, 63, 64, 70, 200]), rng.choice((1, 4))) \
+                if rng.random() < 0.6 else sub(rng, 1)
+            ops = [(mn, sub(rng, n), [sub(rng, n), cnt]), ('INT_SRIGHT', u(0x30, 8), [u(0x30, 8), cnt])]
+            ops = [('INT_SEXT', u(0x30, 8), [sub(rng, n)])] + ops + [('SUBPIECE', sub(rng, 4), [u(0x30, 8), c(0)])]
+        elif roll < 0.40:
+            mn = rng.choice(['INT_SEXT', 'INT_ZEXT', 'INT_NEGATE', 'INT_2COMP', 'POPCOUNT'])
+            if mn in ('INT_SEXT', 'INT_ZEXT'):
+                ops = [(mn, sub(rng, 4), [sub(rng, rng.choice((1, 2)))])]
+            elif mn == 'POPCOUNT':
+                ops = [(mn, sub(rng, 1), [sub(rng, n)])]
+            else:
+                ops = [(mn, sub(rng, n), [sub(rng, n)])]
+            ops.append((rng.choice(['INT_SLESSEQUAL', 'INT_LESSEQUAL', 'INT_LESS', 'INT_SLESS']),
+                        r(rng.choice(FL), 1), [sub(rng, n), operand(rng, n)]))
+        elif roll < 0.44:   # flag logic and flag consumers (SETcc, ADC)
+            f1, f2 = rng.choice(FL), rng.choice(FL)
+            ops = [(rng.choice(['BOOL_AND', 'BOOL_OR', 'BOOL_XOR']), r(rng.choice(FL), 1), [r(f1, 1), r(f2, 1)]),
+                   ('BOOL_NEGATE', r(rng.choice(FL), 1), [r(f1, 1)]),
+                   ('INT_ZEXT', sub(rng, 4), [r(f2, 1)]),
+                   ('COPY', sub(rng, 1), [r(f1, 1)])]
+        elif roll < 0.47:   # division through pcode2c's own (fallback) emission
+            ops = [(rng.choice(['INT_DIV', 'INT_REM', 'INT_SDIV', 'INT_SREM']), sub(rng, 4),
+                    [sub(rng, 4), c(rng.choice([3, 7, -5, 1000]))])]
+        elif roll < 0.55:   # guest memory, all widths
+            m = rng.choice((1, 2, 4, 8))
+            ea = [('INT_ADD', u(0x50), [sub(rng, 4), c(rng.randrange(64))])]
+            if rng.random() < 0.5:
+                ops = ea + [('LOAD', u(0x58, m), [LOADSP, u(0x50)])] + (
+                    [('COPY', sub(rng, m), [u(0x58, m)])] if m < 8 else
+                    [('COPY', sub(rng, 4), [u(0x5c)]), ('COPY', r(0x1208, 8), [u(0x58, 8)])])
+            else:
+                ops = ea + [('STORE', None, [LOADSP, u(0x50), sub(rng, m) if m < 8 else r(0x1200, 8)])]
+        elif roll < 0.64:   # SSE lanes: movss/movups/movaps/mulps/shufps-like
+            x0, x1 = 0x1200, 0x1240
+            pick = rng.randrange(6)
+            if pick == 0:
+                ops = [('LOAD', u(0x60), [LOADSP, sub(rng, 4)]), ('INT_ZEXT', r(x0, 16), [u(0x60)])]
+            elif pick == 1:
+                ops = [('LOAD', r(rng.choice((x0, x1)), 16), [LOADSP, sub(rng, 4)])]
+            elif pick == 2:
+                ops = [('STORE', None, [LOADSP, sub(rng, 4), r(rng.choice((x0, x1)), 16)])]
+            elif pick == 3:
+                ops = [('COPY', r(x1, 16), [r(x0, 16)]), ('COPY', u(0x70), [r(x1 + 4 * rng.randrange(4))]),
+                       ('COPY', r(x0 + 4 * rng.randrange(4)), [u(0x70)])]
+            elif pick == 4:
+                ops = [(rng.choice(['FLOAT_MULT', 'FLOAT_ADD']), r(x0 + 4 * i), [r(x0 + 4 * i), r(x1 + 4 * i)])
+                       for i in range(4)]
+            else:
+                ops = [('COPY', r(x0 + 4 * rng.randrange(4)), [sub(rng, 4)]),
+                       ('COPY', sub(rng, 4), [r(x1 + 4 * rng.randrange(4))]),
+                       ('FLOAT2FLOAT', r(0x1300, 8), [r(x0)]), ('COPY', r(0x1210, 8), [r(0x1300, 8)])]
+        elif roll < 0.70:   # x87 through the virtual stack and value cache
+            pick = rng.randrange(5)
+            if pick == 0:
+                ops = list(PUSH) + [('INT2FLOAT', st(0), [sub(rng, 4)])]
+            elif pick == 1:
+                ops = [(rng.choice(['FLOAT_ADD', 'FLOAT_MULT']), st(rng.randrange(3)), [st(0), st(1)])]
+            elif pick == 2:
+                ops = [('FLOAT2FLOAT', r(0x1220), [st(0)])] + list(POP)
+            elif pick == 3:
+                ops = fxch(rng.randrange(1, 4))
+            else:
+                ops = list(PUSH) + [('FLOAT2FLOAT', st(0), [r(0x1240)])]
+        elif roll < 0.78:   # forward conditional branch / relative skip
+            if rng.random() < 0.7:
+                ops = [('CBRANCH', None, [('m', base + rng.randrange(k + 1, count), 4), r(rng.choice(FL), 1)])]
+            else:
+                ops = [('CBRANCH', None, [c(2), r(rng.choice(FL), 1)]), ('COPY', sub(rng, 4), [c(1)]),
+                       ('COPY', r(0x206, 1), [c(1, 1)])]
+        elif roll < 0.81:
+            ops = [('BRANCH', None, [('m', base + rng.randrange(k + 1, count), 4)])]
+        elif roll < 0.89:   # direct call into chunk 1
+            ops = push_ret(nxt) + [('CALL', None, [('m', rng.choice(callees), 4)])]
+        elif roll < 0.93:   # indirect call: through the dispatcher, resumes at a unit entry
+            ops = push_ret(nxt) + [('COPY', u(0x80), [c(rng.choice(callees))]), ('CALLIND', None, [u(0x80)])]
+        elif roll < 0.95:   # computed jump forward inside the function
+            ops = [('COPY', u(0x84), [c(base + rng.randrange(k + 1, count))]), ('BRANCHIND', None, [u(0x84)])]
+        elif roll < 0.96:   # jump out of the module
+            ops = [('BRANCH', None, [('m', 0x7000, 4)])]
+        else:
+            ops = [('COPY', r(0x284), [c(addr)]), ('COPY', r(0x10ac), [sub(rng, 4)])]
+        insns.append((addr, 1, ops))
+    insns.append((base + count - 1, 1, ret_ops()))
+    for j, cal in enumerate(callees):
+        body = [('COPY', r(f, 1), [c(rng.getrandbits(1), 1)]) for f in FL]
+        body += [('INT_ADD', r(0x0), [r(0x0), c(j + 1)]), ('INT_XOR', r(0x4), [r(0x4), r(0x18)]),
+                 ('COPY', r(0x1204), [r(0x0)])]
+        tail = ret_ops()
+        if j == 2 and rng.random() < 0.5:  # returns one instruction past the call site
+            tail = tail[:2] + [('INT_ADD', u(0x900), [u(0x900), c(1)])] + tail[2:]
+        insns.append((cal, 1, body + tail))
+    return insns, count
+
+
+def run_module(testcase, insns, count, seed, abi, trials=400, opts=None):
+    cc = find_cc()
+    if not cc:
+        testcase.skipTest("C compiler not available")
+    srcs, info, n, unit_entries = fnlevel_diff.sources(insns, insns[0][0], count, [insns[0][0]],
+                                                       abi_flags=abi)
+    fn = insns[:count]
+    text = "\n".join(srcs) + fnlevel_diff.harness(insns, count, n, unit_entries,
+                                                  fnlevel_diff.return_sites(fn), trials=trials,
+                                                  seed=seed, abi_flags=abi)
+    with tempfile.TemporaryDirectory() as d:
+        opts = opts or fnlevel_diff.bitwise_opts(cc) + (("-O2", []),)  # plus plain -O2, NaN-tolerant
+        results = fnlevel_diff.compile_and_run(cc, d, f"s{seed}", text, opts)
+    for opt, rc, out in results:
+        testcase.assertEqual(rc, 0, f"seed {seed} {opt} abi={abi}: {out[:3000]}")
+    return info, results
+
+
+def stat(out, key):
+    return int(out.split(f"{key}=")[1].split()[0].split("/")[0])
+
+
+class StaticTests(unittest.TestCase):
+    def test_sub_registers_share_one_typed_local(self):
+        insns = [(0x1000, 1, [('COPY', r(0x0, 1), [c(5, 1)]), ('COPY', r(0x1, 1), [r(0x0, 1)]),
+                              ('INT_ADD', r(0x0, 2), [r(0x0, 2), c(1, 2)]), ('COPY', r(0x4), [r(0x0)])]),
+                 (0x1001, 1, ret_ops())]
+        unit, _, info = fnlevel.build_unit(insns, {0x1000}, {}, 't', {})
+        text = "\n".join(unit)
+        self.assertIn("uint32_t rc_0 = 0;", text)
+        self.assertNotIn("guest_regs+0x1,", text)
+        self.assertIn("rc_0=(rc_0&0xffffff00u)|", text)
+        self.assertIn("wr(guest_regs+0x0,4,(u128)rc_0);", text)  # flushed at RET
+
+    def test_dead_flags_and_abi_switch(self):
+        ops = [('INT_EQUAL', r(0x206, 1), [r(0x0), c(0)]), ('INT_ADD', r(0x0), [r(0x0), c(1)])]
+        insns = [(0x1000, 1, ops), (0x1001, 1, [('INT_EQUAL', r(0x206, 1), [r(0x0), c(1)])]),
+                 (0x1002, 1, ret_ops())]
+        _, _, cons = fnlevel.build_unit(insns, {0x1000}, {}, 't', {})
+        _, _, abi = fnlevel.build_unit(insns, {0x1000}, {}, 't', {}, abi_flags=True)
+        self.assertEqual(cons["flag_writes_removed"], 1)   # overwritten before any read
+        self.assertEqual(abi["flag_writes_removed"], 2)    # the last one dies at RET
+
+    def test_live_registers_reloaded_after_a_direct_call(self):
+        insns = [(0x1000, 1, [('COPY', r(0x18), [c(7)])] + push_ret(0x1001)
+                  + [('CALL', None, [('m', 0x2000, 4)])]),
+                 (0x1001, 1, [('COPY', r(0x4), [r(0x18)])]), (0x1002, 1, ret_ops())]
+        unit, entries, info = fnlevel.build_unit(insns, {0x1000, 0x1001}, {0x2000: 1, 0x1000: 0}, 't', {})
+        text = "\n".join(unit)
+        self.assertEqual(info["direct_calls"], 1)
+        call = text[text.index("fnl_call(t_chunk_1)"):]
+        self.assertIn("rc_18=(uint32_t)rd(guest_regs+0x18,4);", call.split("goto L_1001;")[0])
+        self.assertEqual(entries, [0x1000, 0x1001])
+
+    def test_wide_sse_group_is_split_in_lanes(self):
+        insns = [(0x1000, 1, [('LOAD', r(0x1200, 16), [LOADSP, r(0x0)]),
+                              ('FLOAT_MULT', r(0x1204), [r(0x1204), r(0x1200)]),
+                              ('STORE', None, [LOADSP, r(0x4), r(0x1200, 16)])]), (0x1001, 1, ret_ops())]
+        text = "\n".join(fnlevel.build_unit(insns, {0x1000}, {}, 't', {})[0])
+        for o in (0x1200, 0x1204, 0x1208, 0x120c):
+            self.assertIn(f"uint32_t rc_{o:x} = 0;", text)
+        self.assertIn("wr(fnl_p+12,4,(u128)rc_120c);", text)
+
+    def test_patch_enters_the_unit_at_every_entry(self):
+        insns, count = build_module(random.Random(5))
+        srcs, info, n, unit_entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000])
+        can = srcs[1]
+        self.assertIn("static void can_fnl_1000(", can)
+        for e in unit_entries:
+            self.assertIn(f"case 0x{e:x}u: can_fnl_1000(guest_regs, guest_mem); goto dyn;", can)
+        self.assertEqual(info["patched_entries"], len(unit_entries))
+
+
+CONV_ORACLE = r"""
+#include "fnlevel_rt.h"
+#include <stdio.h>
+uint8_t *MEM, R[0x2000], U[0x400000]; uint32_t PC; int recomp_miss, recomp_depth;
+static uint64_t s = 0x9e3779b97f4a7c15ull;
+static uint64_t next(void) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+int main(void) {
+  long bad = 0, n = 0;
+  static const uint64_t sig[] = {0, 1, 0x7ff, 0x800, 0x400, 0x8000000000000000ull, 0x8000000000000001ull,
+    0x80000000000007ffull, 0x8000000000000800ull, 0xc000000000000000ull, 0xffffffffffffffffull,
+    0x7fffffffffffffffull, 0x4000000000000000ull, 0xfffffffffffff800ull};
+  for (unsigned se = 0; se < 0x10000; se++) {
+    for (unsigned k = 0; k < sizeof sig / sizeof *sig + 24; k++) {
+      uint64_t m = k < sizeof sig / sizeof *sig ? sig[k] : next();
+      if (k >= sizeof sig / sizeof *sig + 12) m = (m | 0x8000000000000000ull) & ~0x7ffull;
+      u128 v = ((u128)se << 64) | m;
+      double a = f2d(v, 10), b = fnl_f2d(v, 10);
+      n++; if (memcmp(&a, &b, 8)) { if (bad++ < 5) printf("f2d %04x %016llx\n", se, (unsigned long long)m); }
+    }
+  }
+  for (long i = 0; i < 4000000; i++) {
+    uint64_t bits = next();
+    if (i & 1) bits = (bits & 0x800fffffffffffffull) | ((uint64_t)(i % 2048) << 52);
+    if (i % 7 == 0) bits &= 0x8000000000000000ull | (i % 3 ? 0 : 0xfull);
+    double d; memcpy(&d, &bits, 8);
+    u128 a = d2f(d, 10), b = fnl_d2f(d, 10);
+    double fa = f2d(a, 10), fb = fnl_f2d(b, 10);
+    n++; if (a != b || memcmp(&fa, &fb, 8)) { if (bad++ < 5) printf("d2f %016llx\n", (unsigned long long)bits); }
+  }
+  printf("%s %ld cases, %ld mismatches\n", bad ? "FAIL" : "PASS", n, bad);
+  return bad != 0;
+}
+"""
+
+
+class ConversionTests(unittest.TestCase):
+    def test_fnl_conversions_are_bit_exact(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "conv.c"
+            src.write_text(CONV_ORACLE)
+            exe = Path(d) / "conv.exe"
+            p = subprocess.run([cc, "-O2", "-I" + str(ROOT / "tools/recomp"), str(src), "-lm", "-o", str(exe)],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr[:2000])
+            q = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)
+            self.assertEqual(q.returncode, 0, q.stdout)
+            self.assertTrue(q.stdout.startswith("PASS"), q.stdout)
+
+    def test_call_depth_matches_pcode2c(self):
+        text = (ROOT / "tools/recomp/fnlevel_rt.h").read_text()
+        self.assertIn(f"#define FNL_CALL_DEPTH {pcode2c.DIRECT_CALL_DEPTH}", text)
+
+
+class CompiledDifferentialTests(unittest.TestCase):
+    def test_random_functions_match_fast_chunk(self):
+        resumed = calls = 0
+        for seed in range(10):
+            insns, count = build_module(random.Random(seed))
+            info, results = run_module(self, insns, count, seed, abi=False)
+            calls += info["direct_calls"]
+            resumed += stat(results[-1][2], "rounds")
+        self.assertGreater(calls, 10)
+        self.assertGreater(resumed, 1000)
+
+    def test_random_functions_match_with_abi_flags(self):
+        removed = 0
+        for seed in range(100, 106):
+            insns, count = build_module(random.Random(seed), abi=True)
+            info, _ = run_module(self, insns, count, seed, abi=True)
+            removed += info["flag_writes_removed"] - info["chunk_level_flag_writes_removed"]
+        self.assertGreater(removed, 0)
+
+
+PCODE = next((p for p in (ROOT / ".local/builds/fnlevel/codsp.pcode", ROOT / "recomp_out/codsp.pcode")
+              if p.exists()), None)
+HOT = [0x5070e0, 0x5061b0, 0x5065e0, 0x4fcae0]
+
+
+@unittest.skipUnless(PCODE and os.environ.get("FNLEVEL_REAL") == "1",
+                     "set FNLEVEL_REAL=1 (needs the private CoDSP p-code; several minutes)")
+class RealFunctionTests(unittest.TestCase):
+    """Hot CoDSP functions (heavy scene) on random states; callees are stubs."""
+
+    def check(self, abi):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        for lo, info, results in fnlevel_diff.verify_functions(PCODE, HOT, trials=150, seed=7,
+                                                              abi_flags=abi, cc=cc):
+            for opt, rc, out in results:
+                self.assertEqual(rc, 0, f"{lo:x} {opt}: {out[:3000]}")
+                self.assertGreater(stat(out, "rounds"), 100, f"{lo:x} {opt}: {out}")
+
+    def test_hot_functions_conservative(self):
+        self.check(False)
+
+    def test_hot_functions_abi_flags(self):
+        self.check(True)
+
+
+if __name__ == "__main__":
+    unittest.main()

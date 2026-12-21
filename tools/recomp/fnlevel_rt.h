@@ -1,0 +1,74 @@
+// Runtime helpers for function units emitted by tools/recomp/fnlevel.py.
+#pragma once
+#include "recomp_rt.h"
+
+// Exact binary80 conversions: the encodings that x87 code produces almost
+// always (finite normal binary64 values and zeros) inline, every other
+// encoding through recomp_rt.h's own f2d/d2f, out of line. Results are
+// bit-identical to f2d/d2f for every input (tests/test_fnlevel.py).
+__attribute__((noinline, unused)) static double fnl_f2d80_slow(u128 v) { return f2d(v, 10); }
+__attribute__((noinline, unused)) static u128 fnl_d2f80_slow(double d) { return d2f(d, 10); }
+
+__attribute__((unused)) static inline double fnl_f2d(u128 v, int n) {
+    if (n == 10) {
+        const uint64_t b = (uint64_t)v;
+        const unsigned se = (unsigned)(v >> 64) & 0xffffu;
+        const unsigned e = se & 0x7fffu;
+        uint64_t bits;
+        if ((unsigned)(e - 15361u) <= 2045u &&
+            (b & UINT64_C(0x80000000000007ff)) == UINT64_C(0x8000000000000000)) {
+            // J bit set, low 11 bits zero (53-bit rounding is exact), normal binary64 range.
+            bits = ((uint64_t)(se & 0x8000u) << 48) | ((uint64_t)(e - 15360u) << 52) |
+                   ((b >> 11) & UINT64_C(0x000fffffffffffff));
+        } else if ((b | e) == 0) {
+            bits = (uint64_t)(se & 0x8000u) << 48;  // +-0
+        } else {
+            return fnl_f2d80_slow(v);
+        }
+        double d;
+        memcpy(&d, &bits, 8);
+        return d;
+    }
+    return f2d(v, n);
+}
+
+__attribute__((unused)) static inline u128 fnl_d2f(double d, int n) {
+    if (n == 10) {
+        uint64_t b;
+        memcpy(&b, &d, 8);
+        const unsigned e = (unsigned)(b >> 52) & 0x7ffu;
+        if ((unsigned)(e - 1u) < 0x7feu) {
+            const unsigned se = (unsigned)((b >> 48) & 0x8000u) | (e + (16383u - 1023u));
+            return ((u128)se << 64) |
+                   (UINT64_C(0x8000000000000000) | ((b & UINT64_C(0x000fffffffffffff)) << 11));
+        }
+        if ((b << 1) == 0)
+            return (u128)((b >> 48) & 0x8000u) << 64;  // +-0
+        return fnl_d2f80_slow(d);
+    }
+    return d2f(d, n);
+}
+
+// Direct call of another chunk, as pcode2c --fast-direct-calls does inline:
+// bounded depth; the callee's RET leaves recomp_miss set, which only belongs
+// to the chunk the dispatcher called. Returns 0 when the depth is exhausted
+// (the caller then returns to the dispatcher with PC at the callee).
+#define FNL_CALL_DEPTH 200
+// The callee reaches guest state through the globals R and MEM, not through
+// the unit's restrict (LLVM noalias) parameters, so C lets the compiler assume
+// the call leaves that memory alone and forward values stored before it to
+// loads after it (ESP after the callee's RET, for instance). Escaping both
+// pointers into an opaque asm with a memory clobber removes that licence.
+// No miscompilation was observed without it (host clang, differential); it
+// costs no instruction. pcode2c --fast-direct-calls has the same pattern.
+#define FNL_ESCAPE(r, m) __asm__ __volatile__("" : : "r"(r), "r"(m) : "memory")
+__attribute__((noinline, unused)) static int fnl_call(void (*fn)(void)) {
+    if (recomp_depth >= FNL_CALL_DEPTH)
+        return 0;
+    recomp_depth++;
+    recomp_miss = 0;
+    fn();
+    recomp_depth--;
+    recomp_miss = 0;
+    return 1;
+}

@@ -1,0 +1,374 @@
+"""Compiled differential check: pcode2c fast chunk vs the same chunk entered through an fnlevel unit.
+
+Both sides are the complete pcode2c translation of a small module (the
+function in chunk 0, callees in later chunks). The candidate differs only in
+that its fast chunk enters `fnlevel.build_unit`'s C function at the unit's
+entries, exactly as `fnlevel.patch_fast_chunk` does in a real build.
+
+The harness runs both from the same random guest state and compares all
+guest registers (0x2000 bytes) and guest memory every time control leaves the
+module. Leaving through a CALL/CALLIND whose return site is in the function
+emulates the callee (pops the return address, random EAX; with --abi-flags
+also random CF/PF/ZF/SF/OF, identical on both sides) and resumes both. With
+abi_flags those five flag bytes are excluded from the comparison: the
+assumption is that no caller or callee reads them across a call boundary.
+
+Guest addresses are folded into a 64 KiB window (`GR` masked) on both sides,
+so random pointers stay valid, and every guest memory access ticks a budget
+so loops whose counts come from random memory end the trial (skipped, not
+compared). Default checks: -O0 and -O2 -ffp-model=strict, both bitwise (see
+bitwise_opts). Plain -O2 can only be compared up to NaN payloads.
+
+    python tools/recomp/fnlevel_diff.py --pcode .local/builds/fnlevel/codsp.pcode \\
+        --functions 5070e0,5061b0 --trials 300 [--abi-flags]
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pcode2c
+import fnlevel
+
+ROOT = Path(__file__).resolve().parents[2]
+PE = SimpleNamespace(imports=lambda: [], exports=lambda: [], image_base=0x400000,
+                     size_of_image=0x400000, entry_rva=0)
+GR_DEF = '#define GR(a) (guest_mem + (uint32_t)(a))'
+GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
+# Every guest memory access ticks a budget; a run that exceeds it (a loop whose
+# count came from random memory) longjmps back to the harness and the trial is
+# skipped on both sides. Same C semantics otherwise.
+PRELUDE = r'''#include <setjmp.h>
+#include <stdint.h>
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks;
+static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
+'''
+SENTINEL = 0xfffe0000
+
+HARNESS = r"""
+#include "recomp_rt.h"
+#include <stdio.h>
+#include <stdlib.h>
+uint8_t *MEM, R[0x2000], U[0x400000]; uint32_t PC; int recomp_miss, recomp_depth;
+%(decls)s
+typedef void (*fn_t)(void);
+#define NCHUNKS %(n)d
+static fn_t tab[2][NCHUNKS] = {{%(ref)s}, {%(can)s}};
+static const uint32_t starts[] = {%(starts)s}, ends[] = {%(ends)s};
+static const uint32_t rets[] = {%(rets)s 0}, entries[] = {%(entries)s};
+#define NRETS %(nrets)d
+#define NENTRIES %(nentries)d
+#define ABI %(abi)d
+#define MEMSZ 0x10000u
+#define SENTINEL %(sentinel)du
+static uint32_t seed = %(seed)du;
+static uint32_t rng(void) { seed = seed * 1664525u + 1013904223u; return seed >> 8; }
+static uint32_t rnd32(void) { return (rng() << 16) ^ rng(); }
+static uint8_t mem[2][MEMSZ + 64], regs[2][0x2000];
+static uint32_t pcs[2];
+static int in_module(uint32_t pc) {
+  for (int i = 0; i < NCHUNKS; i++) if (pc >= starts[i] && pc < ends[i]) return i;
+  return -1;
+}
+static int steps;
+static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step or memory budget */
+  memcpy(R, regs[w], 0x2000); MEM = mem[w]; PC = pcs[w];
+  steps = 0; fnl_ticks = 0;
+  if (setjmp(fnl_jmp)) return 3;
+  int i;
+  while ((i = in_module(PC)) >= 0) {
+    if (++steps > 20000) return 3;
+    recomp_miss = 0; recomp_depth = 0; tab[w][i]();
+    if (recomp_miss && PC >= starts[i] && PC < ends[i]) { memcpy(regs[w], R, 0x2000); pcs[w] = PC; return 2; }
+  }
+  memcpy(regs[w], R, 0x2000); pcs[w] = PC;
+  return 0;
+}
+static uint32_t ld32(const uint8_t *m, uint32_t a) { uint32_t v; memcpy(&v, m + (a & 0xffffu), 4); return v; }
+static void st32(uint8_t *m, uint32_t a, uint32_t v) { memcpy(m + (a & 0xffffu), &v, 4); }
+static int is_flag(unsigned z) { return z == 0x200 || z == 0x202 || z == 0x206 || z == 0x207 || z == 0x20b; }
+static int nan32(const uint8_t *p) { uint32_t b; memcpy(&b, p, 4); return (b & 0x7f800000u) == 0x7f800000u && (b & 0x7fffffu); }
+static int nan64(const uint8_t *p) { uint64_t b; memcpy(&b, p, 8);
+  return (b & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (b & 0xfffffffffffffull); }
+static int nan80(const uint8_t *p) { uint64_t m; memcpy(&m, p, 8);
+  return (((p[9] & 0x7f) << 8 | p[8]) == 0x7fff) && (m << 1); }
+static int same(const uint8_t *x, const uint8_t *y, unsigned n, int regspace, unsigned *at) {
+  for (unsigned z = 0; z < n; z++) {
+    if (x[z] == y[z]) continue;
+    if (regspace && ABI && is_flag(z)) continue;
+#ifndef STRICT
+    { unsigned w = z & ~3u; if (w + 4 <= n && nan32(x + w) && nan32(y + w)) continue; }
+    { int ok = 0; for (int w = (int)(z & ~3u) - 4; w <= (int)(z & ~3u); w += 4)
+        if (w >= 0 && w + 8 <= (int)n && nan64(x + w) && nan64(y + w)) ok = 1;
+      for (int w = (int)z - 9; w <= (int)z; w++)
+        if (w >= 0 && w + 10 <= (int)n && nan80(x + w) && nan80(y + w)) ok = 1;
+      if (ok) continue; }
+#endif
+    *at = z; return 0;
+  }
+  return 1;
+}
+static int small_mode;
+static void dump(const char *what, const uint8_t *x, const uint8_t *y, unsigned at) {
+  unsigned lo = at & ~7u;
+  fprintf(stderr, "  %%s @%%x ref", what, lo); for (unsigned i = 0; i < 16; i++) fprintf(stderr, " %%02x", x[lo + i]);
+  fprintf(stderr, "\n  %%s @%%x can", what, lo); for (unsigned i = 0; i < 16; i++) fprintf(stderr, " %%02x", y[lo + i]);
+  fprintf(stderr, "\n");
+}
+static uint32_t word_raw(void);
+static uint32_t word(void) {
+  uint32_t v = word_raw();
+#ifdef NO_NAN
+  if ((v & 0x7f800000u) == 0x7f800000u) v &= ~0x40000000u;  /* no NaN/Inf input words */
+#endif
+  return v;
+}
+static uint32_t word_raw(void) {
+  unsigned r = rng() %% 100;
+  if (small_mode) {  /* aligned pointers and small counts: loops terminate soon */
+    if (r < 45) return 1 + rng() %% 6;
+    if (r < 75) return rng() & 0xfff0u;
+  }
+  if (r < 40) return rng() %% 16;
+  if (r < 70) { float f = (float)((int)(rng() %% 16000) - 8000) / 1000.0f; uint32_t b; memcpy(&b, &f, 4); return b; }
+  if (r < 90) return (rng() & 0xfffcu) | (rng() %% 4 == 0 ? 0x01000000u : 0);
+  if (r < 95) return 0;
+  return rnd32();
+}
+int main(void) {
+  int mismatches = 0, miss = 0, capped = 0, rounds = 0, resumed = 0, returned = 0, left = 0, distinct = 0;
+  static unsigned char seen[NRETS + 1];
+  for (int t = 0; t < %(trials)d; t++) {
+    small_mode = t %% 3 != 0;
+    for (unsigned i = 0; i < 0x2000; i++) regs[0][i] = (uint8_t)rng();
+#ifdef NO_NAN
+    for (unsigned i = 0; i < 0x2000; i += 4) if ((regs[0][i + 3] & 0x7f) == 0x7f && (regs[0][i + 2] & 0x80)) regs[0][i + 3] &= 0xbf;
+#endif
+    for (unsigned o = 0; o < 0x20; o += 4) { uint32_t v = word(); memcpy(regs[0] + o, &v, 4); }
+    for (unsigned o = 0x200; o < 0x20c; o++) if (rng() %% 8) regs[0][o] &= 1;
+    for (int k = 0; k < 8; k++) if (rng() %% 4) {
+      double d = (double)((int)(rng() %% 20000) - 10000) / 64.0; u128 b = d2f(d, 10);
+      memcpy(regs[0] + 0x1100 + 16 * k, &b, 10); }
+    for (unsigned o = 0x1200; o < 0x1400; o += 4) { uint32_t v = word(); memcpy(regs[0] + o, &v, 4); }
+    for (unsigned a = 0; a < MEMSZ + 64; a += 4) { uint32_t v = word(); memcpy(mem[0] + a, &v, 4); }
+    uint32_t esp = 0x8000u + (rng() %% 0x400u) * 4u - 4u;
+    st32(mem[0], esp, SENTINEL);
+    memcpy(regs[0] + 0x10, &esp, 4);
+    pcs[0] = (rng() %% 4) ? entries[0] : entries[rng() %% NENTRIES];
+    memcpy(regs[1], regs[0], 0x2000); memcpy(mem[1], mem[0], sizeof mem[0]); pcs[1] = pcs[0];
+    for (int round = 0; round < 64; round++) {
+      int s0 = run(0), s1 = run(1);
+      unsigned at = 0;
+      if (s0 == 3 || s1 == 3) { capped++; break; }
+      if (s0 != s1 || pcs[0] != pcs[1]) {
+        fprintf(stderr, "trial %%d round %%d: status %%d/%%d pc %%x/%%x\n", t, round, s0, s1, pcs[0], pcs[1]);
+        mismatches++; break; }
+      if (s0 == 2) { fprintf(stderr, "trial %%d: miss at %%x\n", t, pcs[0]); miss++; break; }
+      rounds++;
+      if (!same(regs[0], regs[1], 0x2000, 1, &at)) {
+        fprintf(stderr, "trial %%d round %%d pc %%x: register byte 0x%%x %%02x/%%02x\n", t, round, pcs[0], at,
+                regs[0][at], regs[1][at]); dump("regs", regs[0], regs[1], at); mismatches++; break; }
+      if (!same(mem[0], mem[1], MEMSZ + 64, 0, &at)) {
+        fprintf(stderr, "trial %%d round %%d pc %%x: memory 0x%%x %%02x/%%02x\n", t, round, pcs[0], at,
+                mem[0][at], mem[1][at]); dump("mem", mem[0], mem[1], at); mismatches++; break; }
+      if (pcs[0] == SENTINEL) { returned++; break; }
+      uint32_t sp; memcpy(&sp, regs[0] + 0x10, 4);
+      uint32_t ra = ld32(mem[0], sp);
+      int k = -1;
+      for (int i = 0; i < NRETS; i++) if (rets[i] == ra) k = i;
+      if (k < 0) { if (left++ < 3) fprintf(stderr, "trial %%d: left the module at pc %%x ([esp]=%%x)\n", t, pcs[0], ra); break; }
+      if (!seen[k]) { seen[k] = 1; distinct++; }
+      resumed++;
+      uint32_t eax = word(); sp += 4;
+      uint8_t fl[5]; for (int f = 0; f < 5; f++) fl[f] = (uint8_t)(rng() & 1);
+      for (int w = 0; w < 2; w++) {
+        memcpy(regs[w] + 0x10, &sp, 4); memcpy(regs[w] + 0x0, &eax, 4); pcs[w] = ra;
+        if (ABI) { regs[w][0x200] = fl[0]; regs[w][0x202] = fl[1]; regs[w][0x206] = fl[2];
+                   regs[w][0x207] = fl[3]; regs[w][0x20b] = fl[4]; }
+      }
+    }
+  }
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d miss=%%d mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, miss, mismatches);
+  return mismatches || miss ? 1 : 0;
+}
+"""
+
+
+def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True):
+    """(reference C, candidate C, unit info) for function chunk 0 of a module."""
+    userops = userops or {}
+    saved = pcode2c.CHUNK
+    pcode2c.CHUNK = chunk_size
+    try:
+        out = []
+        for ident in ('ref', 'can'):
+            parts, _, unsupported = pcode2c.generate(
+                insns, userops, PE, 'T.exe', ident, parts=1, x87_virtual_stack=True,
+                x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
+                fast_direct_calls=True)
+            if unsupported:
+                raise ValueError(f'unsupported ops {unsupported}')
+            out.append(parts[0].split('\n'))
+        chunk_of = {a: i // chunk_size for i, (a, _, _) in enumerate(insns)}
+        entries = pcode2c.entry_points(insns, function_entries, [PE.image_base + PE.entry_rva])
+        fn = [x for x in insns if chunk_of[x[0]] == chunk_of[lo]]
+        unit, unit_entries, info = fnlevel.build_unit(fn, entries, chunk_of, 'can', userops,
+                                                      values=values, abi_flags=abi_flags)
+        out[1], hit = fnlevel.patch_fast_chunk(out[1], 'can', chunk_of[lo], unit, unit_entries, lo)
+        info['patched_entries'] = len(hit)
+        n = (len(insns) + chunk_size - 1) // chunk_size
+        texts = ['\n'.join(o).replace(GR_DEF, GR_MASKED) for o in out]
+        return [PRELUDE + texts[0], texts[1]], info, n, unit_entries
+    finally:
+        pcode2c.CHUNK = saved
+
+
+def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags, starts_at=None):
+    chunks = [insns[k * chunk_size:(k + 1) * chunk_size] for k in range(n)]
+    starts = [c[0][0] for c in chunks]
+    ends = [c[-1][0] + c[-1][1] for c in chunks]
+    entries = starts_at or unit_entries
+    return HARNESS % dict(
+        decls=''.join(f'void {i}_chunk_{k}(void);' for i in ('ref', 'can') for k in range(n)),
+        n=n, ref=','.join(f'ref_chunk_{k}' for k in range(n)),
+        can=','.join(f'can_chunk_{k}' for k in range(n)),
+        starts=','.join(f'{s}u' for s in starts), ends=','.join(f'{e}u' for e in ends),
+        rets=''.join(f'{r}u,' for r in rets), nrets=len(rets),
+        entries=','.join(f'{e}u' for e in entries), nentries=len(entries),
+        abi=int(abi_flags), sentinel=SENTINEL, seed=seed, trials=trials)
+
+
+def return_sites(fn_insns):
+    lo, hi = fn_insns[0][0], fn_insns[-1][0] + fn_insns[-1][1]
+    return sorted({a + n for a, n, ops in fn_insns
+                   if any(mn in ('CALL', 'CALLIND') for mn, _, _ in ops) and lo <= a + n < hi})
+
+
+def compile_and_run(cc, directory, name, text, opts=None, timeout=900):
+    """Returns [(options, returncode, stdout+stderr)]."""
+    opts = opts or bitwise_opts(cc)
+    directory = Path(directory)
+    src = directory / f'{name}.c'
+    src.write_text(text)
+    exe = directory / f'{name}.exe'
+    results = []
+    for opt, extra in opts:
+        label = ' '.join([opt, *extra])
+        p = subprocess.run([cc, opt, *extra, '-I' + str(ROOT / 'tools/recomp'), str(src), '-lm', '-o', str(exe)],
+                           capture_output=True, text=True, timeout=timeout)
+        if p.returncode:
+            results.append((label, p.returncode, 'compile failed: ' + p.stderr[:3000]))
+            continue
+        q = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout)
+        results.append((label, q.returncode, q.stdout + q.stderr[:3000]))
+    return results
+
+
+STUB_BASE = 0x7f000000
+
+
+def real_module(insns, funcs, lo, hi, *, abi_flags):
+    """The guest function [lo, hi) plus one stub per direct call target.
+
+    Calls are retargeted to stubs placed after the function (chunk 1) that pop
+    the return address, set EAX and CF/PF/ZF/SF/OF, and return, so direct
+    calls, flushes and reloads run for real. Returns (insns, chunk_size, entries).
+    """
+    import bisect
+    k = bisect.bisect_left(insns, (lo,))
+    fn = []
+    for a, n, ops in insns[k:]:
+        if a >= hi:
+            break
+        fn.append((a, n, ops))
+    targets = sorted({ins[0][1] for _, _, ops in fn for mn, _, ins in ops
+                      if mn == 'CALL' and ins[0][0] != 'c' and not lo <= ins[0][1] < hi})
+    stub = {t: STUB_BASE + 16 * i for i, t in enumerate(targets)}
+    out = [(a, n, [(mn, o, [('m', stub[ins[0][1]], ins[0][2])] + list(ins[1:])
+                    if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] in stub else ins)
+                   for mn, o, ins in ops]) for a, n, ops in fn]
+    for i, t in enumerate(targets):
+        ops = [('LOAD', ('u', 0x10, 4), [('c', 0x1a1, 8), ('r', 0x10, 4)]),
+               ('INT_ADD', ('r', 0x10, 4), [('r', 0x10, 4), ('c', 4, 4)]),
+               ('COPY', ('r', 0x0, 4), [('c', 0x100 + 4 * i, 4)])]
+        ops += [('COPY', ('r', f, 1), [('c', (i >> b) & 1, 1)])
+                for b, f in enumerate((0x200, 0x202, 0x206, 0x207, 0x20b))]
+        ops.append(('RETURN', None, [('u', 0x10, 4)]))
+        out.append((stub[t], 1, ops))
+    starts = sorted({lo} | {f for f in funcs if lo <= f < hi})
+    return out, len(fn), starts + sorted(stub.values())
+
+
+def bitwise_opts(cc):
+    """-O0 and -O2, both compared bit for bit.
+
+    At -O2 clang may commute FADD/FMUL operands differently in the two
+    translations; with two NaN operands the surviving payload then differs and
+    can flow into addresses (the reference translation does not pin NaN
+    payloads either). -ffp-model=strict keeps FP operations in source order
+    while integer, register and memory code is still fully optimized.
+    """
+    version = subprocess.run([cc, '--version'], capture_output=True, text=True).stdout.lower()
+    if 'clang' in version:
+        return (('-O0', ['-DSTRICT']), ('-O2', ['-DSTRICT', '-ffp-model=strict']))
+    return (('-O0', ['-DSTRICT']), ('-O2', []))
+
+
+def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
+                     opts=None):
+    """Differential check of real guest functions; yields (function, info, results).
+
+    Trials start at the function entry or at any other unit entry that is not
+    a call return site (one Ghidra range often holds several functions).
+    """
+    import shutil
+    import tempfile
+    cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
+    opts = opts or bitwise_opts(cc)
+    insns, userops, funcs = pcode2c.parse(Path(pcode))
+    for lo, hi in fnlevel.function_ranges(insns, funcs, los):
+        mod, size, starts = real_module(insns, funcs, lo, hi, abi_flags=abi_flags)
+        srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags)
+        fn = mod[:size]
+        rets = return_sites(fn)
+        starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets]
+        info['trial_starts'] = len(starts_at)
+        text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
+                                          seed=seed, abi_flags=abi_flags, starts_at=starts_at)
+        with tempfile.TemporaryDirectory(dir=directory) as d:
+            yield lo, info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts)
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description='fnlevel differential check on real guest functions')
+    ap.add_argument('--pcode', type=Path, required=True)
+    ap.add_argument('--functions', required=True)
+    ap.add_argument('--trials', type=int, default=300)
+    ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--abi-flags', action='store_true')
+    ap.add_argument('--cc')
+    ap.add_argument('--also-default-fp', action='store_true',
+                    help='also run -O2 with the default FP model (NaN payloads tolerated where both '
+                         'sides hold a NaN; payload differences that flow into addresses can still diverge)')
+    args = ap.parse_args()
+    import shutil
+    cc = args.cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
+    opts = bitwise_opts(cc) + ((('-O2', []),) if args.also_default_fp else ())
+    bad = 0
+    for lo, info, results in verify_functions(args.pcode, [int(x, 16) for x in args.functions.split(',')],
+                                              trials=args.trials, seed=args.seed, abi_flags=args.abi_flags,
+                                              cc=cc, opts=opts):
+        print(f'{lo:x} {info}')
+        for opt, rc, out in results:
+            print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')
+            bad |= rc != 0
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    raise SystemExit(main())
