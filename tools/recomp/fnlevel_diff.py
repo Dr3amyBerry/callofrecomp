@@ -207,7 +207,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             parts, _, unsupported = pcode2c.generate(
                 insns, userops, PE, 'T.exe', ident, parts=1, x87_virtual_stack=True,
                 x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
-                fast_direct_calls=True)
+                fast_direct_calls=True, x87_double_slots=fnlevel.DSLOTS)
             if unsupported:
                 raise ValueError(f'unsupported ops {unsupported}')
             out.append(parts[0].split('\n'))
@@ -312,7 +312,8 @@ def bitwise_opts(cc):
     """
     version = subprocess.run([cc, '--version'], capture_output=True, text=True).stdout.lower()
     if 'clang' in version:
-        return (('-O0', ['-DSTRICT']), ('-O2', ['-DSTRICT', '-ffp-model=strict']))
+        base = ['-DSTRICT'] + (['-DCODRECOMP_X87_DOUBLE_SLOTS'] if fnlevel.DSLOTS else [])
+        return (('-O0', base), ('-O2', base + ['-ffp-model=strict']))
     return (('-O0', ['-DSTRICT']), ('-O2', []))
 
 
@@ -349,11 +350,13 @@ def main():
     ap.add_argument('--trials', type=int, default=300)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--abi-flags', action='store_true')
+    ap.add_argument('--x87-double-slots', action='store_true')
     ap.add_argument('--cc')
     ap.add_argument('--also-default-fp', action='store_true',
                     help='also run -O2 with the default FP model (NaN payloads tolerated where both '
                          'sides hold a NaN; payload differences that flow into addresses can still diverge)')
     args = ap.parse_args()
+    fnlevel.DSLOTS = args.x87_double_slots
     import shutil
     cc = args.cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     opts = bitwise_opts(cc) + ((('-O2', []),) if args.also_default_fp else ())

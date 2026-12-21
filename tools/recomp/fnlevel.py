@@ -109,6 +109,9 @@ def _flag_bytes(v):
 # CALLOTHERs that only read their inputs and write their output (x87 math,
 # lock-prefix markers): pcode2c emits them as pure helper calls, so they are
 # ordinary dataflow ops here. Any other CALLOTHER may observe R and is refused.
+# Set by --x87-double-slots: units use pcode2c's binary64 ST slots, matching
+# parts translated with pcode2c --x87-double-slots.
+DSLOTS = False
 PURE_CALLOTHER = frozenset({'fsin', 'fcos', 'fptan', 'fpatan', 'fscale', 'fsqrt', 'f2xm1',
                             'fyl2x', 'frndint', 'log2', 'LOCK', 'UNLOCK'})
 
@@ -585,6 +588,7 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     pure = frozenset(k for k, v in userops.items() if v in PURE_CALLOTHER)
     an = Analysis(body, chunk_of, abi_flags, pure)
     g = FnGen(userops, an, ident)
+    g.dslots = DSLOTS
     g.chunk_of = chunk_of
     g.direct_calls = 0
     addrs = set(an.index)
@@ -725,6 +729,8 @@ def main():
         p.add_argument('--functions', required=True, help='comma-separated hex addresses')
         p.add_argument('--abi-flags', action='store_true',
                        help='OPT-IN: CF/PF/ZF/SF/OF dead at CALL/CALLIND/RET (MSVC ABI assumption)')
+        p.add_argument('--x87-double-slots', action='store_true',
+                       help='match parts translated with pcode2c --x87-double-slots')
         p.add_argument('--no-value-cache', action='store_true',
                        help='x87 virtual stack without the binary64 value cache')
     sub.choices['emit'].add_argument('-o', '--out', type=Path, required=True,
@@ -734,6 +740,8 @@ def main():
                     help='directory with pcode2c output <ident>_recomp_p*.c (fast entry chunks on)')
     pp.add_argument('--out-dir', type=Path, help='write patched parts here (default: in place)')
     args = ap.parse_args()
+    global DSLOTS
+    DSLOTS = args.x87_double_slots
     los = [int(x, 16) for x in args.functions.split(',') if x]
     insns, userops, funcs, entries, chunk_of = load_module(args.pcode, args.pe)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
