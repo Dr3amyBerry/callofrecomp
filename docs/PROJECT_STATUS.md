@@ -31,6 +31,9 @@ Actualizado: 2026-12-20.
 
 ## Pendiente
 
+- **Bug sin reproducir: imagen en una esquina.** Captura de un usuario desconocido (Reddit, 2026-12-21), pantalla 2800×1260 (20:9), barra de estado visible: el juego ocupa solo ~46 % arriba a la izquierda y el resto queda gris. Hipótesis: ese teléfono ignora el tamaño fijo del buffer EGL que pide `GameActivity` (el motor dibuja con `r_customwidth/height` del buffer, pero la superficie real es la pantalla completa). Comprobar `SurfaceHolder.setFixedSize` y la escala del `SurfaceView` en dispositivos 20:9.
+- **Soporte para mandos** (issue #3).
+
 - A/B/A/B completo de la combinación de la 0.2.5 y partida larga (movimiento, combate, guardar/cargar).
 - `gamex86`/`cgamex86` con vstack + vcache + poda: repetir la criba. La primera falló el control de escena porque se tocó el teléfono.
 - Llamadas indirectas (CALLIND) por un helper del runtime.
