@@ -240,6 +240,12 @@ endif()
 # Experimental selectively higher optimization for *only* the two generated
 # CoDSP translation units containing the hottest sampled renderer chunks.
 # Default remains -O1 for the game and other generated modules.
+# x87 ST slots hold binary64 (pcode2c --x87-double-slots). All four modules and
+# the runtime must agree: generated files #error without the define.
+option(CODRECOMP_X87_DOUBLE_SLOTS "x87 registers stored as doubles (needs --x87-double-slots C)" OFF)
+if(CODRECOMP_X87_DOUBLE_SLOTS)
+  target_compile_definitions(main PRIVATE CODRECOMP_X87_DOUBLE_SLOTS)
+endif()
 option(CODRECOMP_RENDER_O2 "Use -O2 for CoDSP renderer partitions p10/p11 only" OFF)
 if(CODRECOMP_RENDER_O2)
   foreach(part p10 p11)

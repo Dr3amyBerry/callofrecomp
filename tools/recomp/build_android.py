@@ -77,6 +77,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a")
     parser.add_argument("--recomp-opt", choices=("0", "1", "2"), default="2")
+    parser.add_argument("--x87-double-slots", action="store_true",
+                        help="compile with CODRECOMP_X87_DOUBLE_SLOTS (recomp_out from pcode2c --x87-double-slots)")
     parser.add_argument("--cpu-profile", action="store_true",
                         help="compile optional sampled guest CPU diagnostics")
     parser.add_argument("--gl-profile", action="store_true",
@@ -283,6 +285,7 @@ def main():
             f"-DCODRECOMP_CORE_HOT_O2_PARTS={args.core_hot_o2_parts or 'p0,p1,p4'}",
             f"-DCODRECOMP_CFG14_GEOM_REGION={'ON' if args.cfg14_geom_region else 'OFF'}",
             f"-DCODRECOMP_RENDER_O2={'ON' if args.render_o2 else 'OFF'}",
+            f"-DCODRECOMP_X87_DOUBLE_SLOTS={'ON' if args.x87_double_slots else 'OFF'}",
             f"-DCODRECOMP_HOT_X87_FASTPATH={'ON' if args.hot_x87_transform else 'OFF'}",
             f"-DCODRECOMP_NATIVE_X87_REGION={'ON' if args.native_x87_region else 'OFF'}",
             f"-DCODRECOMP_LOCAL_GUEST_STATE={'ON' if args.local_guest_state else 'OFF'}",
