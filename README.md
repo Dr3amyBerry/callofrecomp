@@ -10,7 +10,7 @@
 
 **Estado del proyecto:** [Estado actual](docs/PROJECT_STATUS.md) · [Hacia 60 FPS](docs/ROADMAP.md) · [Índice documental](docs/INDEX.md).
 
-**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues)
+**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues) · [Apoyar / Donate (Ko-fi)](https://ko-fi.com/yosoydreamy)
 
 **Call of Duty clásico para Android, mediante recompilación estática de la versión PC 1.5.**
 
@@ -23,6 +23,7 @@ optimizaciones medidas por separado. Necesitas tu propia copia del juego.
 [**Descargar APK**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5)
 · [**Preparar archivos del juego**](https://dr3amyberry.github.io/callofrecomp/)
 · [**Desarrollo y evidencia técnica**](docs/INDEX.md)
+· [**Apoyar en Ko-fi**](https://ko-fi.com/yosoydreamy)
 
 ## Empezar en Android
 
@@ -162,6 +163,14 @@ puede servirse con `python -m http.server 8080 --directory web/dist`.
 
 Las carpetas privadas (`.local/`) y qué se puede regenerar están descritas en
 [AGENTS.md](AGENTS.md).
+
+## Apoyar el proyecto / Support
+
+**ES:** CallofRecomp es un proyecto independiente y gratuito de código abierto. Si quieres apoyar el tiempo de desarrollo y las pruebas hacia los 60 FPS en teléfonos modestos, puedes hacer una donación voluntaria en [Ko-fi](https://ko-fi.com/yosoydreamy). Las donaciones son opcionales y no desbloquean builds privadas ni incluyen archivos del juego.
+
+**EN:** CallofRecomp is an independent, free, open-source project. If you want to support development time and testing toward 60 FPS on modest Android phones, you can make a voluntary donation on [Ko-fi](https://ko-fi.com/yosoydreamy). Donations are optional and do not unlock private builds or include any game files.
+
+[![Apoyar en Ko-fi / Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyar%20%2F%20Donate-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/yosoydreamy)
 
 ## Licencia / License
 
