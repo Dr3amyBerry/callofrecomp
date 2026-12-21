@@ -1,5 +1,9 @@
 # CallofRecomp
 
+[![Apoyar en Ko-fi / Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyar%20el%20proyecto%20%2F%20Support-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/yosoydreamy)
+
+**Apoyar / Support:** CallofRecomp es gratuito y de código abierto. Si quieres apoyar el tiempo de desarrollo hacia los 60 FPS en teléfonos modestos, puedes hacer una donación voluntaria en [Ko-fi](https://ko-fi.com/yosoydreamy) *(voluntary donations to support open-source development; no private builds or game files)*.
+
 **ES:** Proyecto experimental para llevar *Call of Duty* clásico de PC (versión 1.5) a Android mediante recompilación estática. Es necesario aportar una copia compatible del juego; **el repositorio y las APK no incluyen sus archivos comerciales**.
 
 **EN:** Experimental static recompilation project bringing classic *Call of Duty* PC 1.5 to Android. Requires your own compatible PC installation. **The repository and APKs do not include copyrighted game assets.**
@@ -10,7 +14,7 @@
 
 **Estado del proyecto:** [Estado actual](docs/PROJECT_STATUS.md) · [Hacia 60 FPS](docs/ROADMAP.md) · [Índice documental](docs/INDEX.md).
 
-**Enlaces / Links:** [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues) · [Apoyar / Donate (Ko-fi)](https://ko-fi.com/yosoydreamy)
+**Enlaces / Links:** [Apoyar / Donate (Ko-fi)](https://ko-fi.com/yosoydreamy) · [Descargar APK / Download](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5) · [Empaquetador web / Packager](https://dr3amyberry.github.io/callofrecomp/) · [Registro de mejoras / Optimization ledger](docs/OPTIMIZATION_LEDGER.md) · [Estado / Status](docs/PROJECT_STATUS.md) · [Reportar errores / Issues](https://github.com/Dr3amyBerry/callofrecomp/issues)
 
 **Call of Duty clásico para Android, mediante recompilación estática de la versión PC 1.5.**
 
@@ -20,10 +24,10 @@ Usa los menús y recursos de tu instalación de PC, con controles táctiles
 límite de 60 FPS en teléfonos. La APK experimental WSA usa límite 120 y las
 optimizaciones medidas por separado. Necesitas tu propia copia del juego.
 
-[**Descargar APK**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5)
+[**Apoyar en Ko-fi**](https://ko-fi.com/yosoydreamy)
+· [**Descargar APK**](https://github.com/Dr3amyBerry/callofrecomp/releases/tag/v0.2.5)
 · [**Preparar archivos del juego**](https://dr3amyberry.github.io/callofrecomp/)
 · [**Desarrollo y evidencia técnica**](docs/INDEX.md)
-· [**Apoyar en Ko-fi**](https://ko-fi.com/yosoydreamy)
 
 ## Empezar en Android
 
@@ -163,14 +167,6 @@ puede servirse con `python -m http.server 8080 --directory web/dist`.
 
 Las carpetas privadas (`.local/`) y qué se puede regenerar están descritas en
 [AGENTS.md](AGENTS.md).
-
-## Apoyar el proyecto / Support
-
-**ES:** CallofRecomp es un proyecto independiente y gratuito de código abierto. Si quieres apoyar el tiempo de desarrollo y las pruebas hacia los 60 FPS en teléfonos modestos, puedes hacer una donación voluntaria en [Ko-fi](https://ko-fi.com/yosoydreamy). Las donaciones son opcionales y no desbloquean builds privadas ni incluyen archivos del juego.
-
-**EN:** CallofRecomp is an independent, free, open-source project. If you want to support development time and testing toward 60 FPS on modest Android phones, you can make a voluntary donation on [Ko-fi](https://ko-fi.com/yosoydreamy). Donations are optional and do not unlock private builds or include any game files.
-
-[![Apoyar en Ko-fi / Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyar%20%2F%20Donate-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/yosoydreamy)
 
 ## Licencia / License
 
