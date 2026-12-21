@@ -2,7 +2,12 @@
 
 [![Support on Ko-fi / Apoyar en Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20the%20project%20%2F%20Apoyar-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/yosoydreamy)
 
-> **Support / Apoyar:** CallofRecomp is free and open source. If you want to support development time and testing toward 60 FPS on modest phones, you can make a voluntary donation on **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(no private builds or copyrighted game files are included or unlocked)*.
+[![Latest Release](https://img.shields.io/github/v/release/Dr3amyBerry/callofrecomp?label=Release&color=6D28D9)](https://github.com/Dr3amyBerry/callofrecomp/releases/latest)
+[![Total Downloads](https://img.shields.io/github/downloads/Dr3amyBerry/callofrecomp/total?label=Downloads&color=2EA043)](https://github.com/Dr3amyBerry/callofrecomp/releases)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20ARM64-3DDC84?logo=android&logoColor=white)](#requirements--performance)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+> **Support / Apoyar:** CallofRecomp is free and open source. If you want to support development time and testing toward 60 FPS on modest phones, you can make a voluntary donation on **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(voluntary donations only — no private builds or copyrighted game files are included or unlocked)*.
 
 **Language / Idioma:** [English](#english) · [Español](#español)
 
@@ -10,14 +15,12 @@
 
 ## English
 
-**Classic *Call of Duty* (PC 1.5) on Android via static binary recompilation.**
+**Classic *Call of Duty* (PC 1.5) running natively on Android via static binary recompilation.**
 
-CallofRecomp is an independent, experimental open-source project focused on bringing the single-player campaign of classic *Call of Duty* (PC 1.5) to Android. It uses the original menus and assets from your own PC installation, adding [RetroTouch](https://github.com/Andiweli/RetroTouch) on-screen controls, true widescreen rendering, and a 60 FPS cap on phones (the experimental WSA x86_64 APK uses a 120 FPS cap with separately measured optimizations).
+CallofRecomp is an independent, open-source project focused on bringing the single-player campaign of classic *Call of Duty* (PC 1.5) to Android. It uses the original menus and assets from your own PC installation, adding [RetroTouch](https://github.com/Andiweli/RetroTouch) on-screen controls, true widescreen rendering, and a 60 FPS cap on phones (the experimental WSA x86_64 APK uses a 120 FPS cap with separately measured optimizations).
 
-> **Important:** You must supply your own compatible PC copy of the game. **This repository, the web packager, and all release APKs do not include copyrighted game files.**
-
-- **Status:** Pre-release / test build. Menus and core components are under testing; **full campaign completion on real Android devices has not been verified yet**.
-- **Goal:** **60 FPS on modest phones** (reference device: TECNO CK6n, Helio G85). Currently ≈ 22 FPS; the main bottleneck is CPU execution of translated x86 code ([60 FPS roadmap](docs/ROADMAP.md)).
+> [!IMPORTANT]
+> You must supply your own compatible PC copy of the game. **This repository, the web packager, and all release APKs do not include copyrighted game files.**
 
 **Quick links:**
 [**Support on Ko-fi**](https://ko-fi.com/yosoydreamy)
@@ -28,6 +31,36 @@ CallofRecomp is an independent, experimental open-source project focused on brin
 · [**Optimization Ledger**](docs/OPTIMIZATION_LEDGER.md)
 · [**Docs Index**](docs/INDEX.md)
 · [**Report Issues**](https://github.com/Dr3amyBerry/callofrecomp/issues)
+
+### Project Progress
+
+> **Reference device:** TECNO CK6n (Helio G85, Mali-G52) · **Performance goal:** sustained **60 FPS** (≤ 16.7 ms CPU/frame) on modest phones without lowering visual quality.
+
+| Milestone / Area | Progress | Current Status |
+| --- | :---: | --- |
+| **Static recompilation pipeline** | `██████████` 100% | ✅ All 4 PC 1.5 modules (`CoDSP`, `gamex86`, `cgamex86`, `uix86`) translated & running natively |
+| **Menus, loading & saves** | `█████████░` 90% | ✅ Original menus, map loading, manual save/load & thumbnails verified on real hardware |
+| **60 FPS on modest phones** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.6:** Heavy training **11.5 → 51 FPS** (`18.0 ms/frame`); Stalingrad **35.9 FPS** (`27.1 ms/frame`) on Helio G85 |
+| **Controls & launcher UX** | `████████░░` 80% | ✅ RetroTouch layout editor, EN/ES launcher, web packager · 🔄 FPS counter, app icon, log export & gamepad support in development |
+| **Full campaign verification** | `████░░░░░░` 40% | 🔄 Pre-release build — full end-to-end campaign playthroughs & 20:9 screen-scaling edge cases still being tested |
+
+<details>
+<summary><strong>Measured FPS progression on TECNO CK6n (Helio G85)</strong></summary>
+
+| Build | Heavy Training Scene | Stalingrad Scene | Notes |
+| --- | :---: | :---: | --- |
+| **v0.2.4** (baseline) | `11.5 FPS` (85 ms) | — | Initial Android public release (~22 FPS in light training) |
+| **v0.2.5** | `40.3–44.6 FPS` | `17.7–24.8 FPS` | Virtual x87 stack + value cache + entry pruning |
+| **v0.2.6** (current) | **`51.0 FPS`** (`18.0 ms`) | **`35.9 FPS`** (`27.1 ms`) | `double` x87 slots + 37 function-level hot CoDSP functions |
+| **Target** | **`60 FPS`** (`≤ 16.7 ms`) | **`60 FPS`** (`≤ 16.7 ms`) | Extending hot-function optimization across all 4 modules |
+
+</details>
+
+### What's Next: Expanding to Other *Call of Duty* Titles
+
+Right now, **100% of development focus is on finishing *Call of Duty 1.5*** — reaching our 60 FPS target on budget Android hardware, verifying the full single-player campaign, and polishing controls, gamepad support, and launcher UX.
+
+Once *Call of Duty 1.5* is **100% complete and rock-solid**, the plan is to **expand this static recompilation effort to other classic *Call of Duty* games** on Android using the tooling and architecture proven here. No dates or specific titles are promised yet — finishing this first port properly comes first.
 
 ### Getting Started on Android
 
@@ -83,13 +116,13 @@ During startup and map loading, an activity indicator updates with engine stages
 
 ### What Works & What Needs Testing
 
-- Original menus, map loading, and integrated touch controls.
+- Original menus, map loading, manual saves, and integrated touch controls.
 - Smooth movement and aiming confirmed on PC after input fixes.
 - Original menu confirmed on WSA with the native x86_64 build.
 - Automated checks cover the engine, asset import, controls, and graphics presets.
-- Full training and campaign progression, mid-mission save/load, and performance across real ARM64 phones still require playtesting.
+- Full training and campaign progression, long play sessions across all missions, and performance across different ARM64 SoCs still require playtesting.
 
-This is a **test build**: 60 FPS on every device and a fully verified campaign are not guaranteed. When reporting a bug, include your device model, Android version, graphics preset, map name, and the text from **View log**.
+This is a **test build**: 60 FPS on every device and a fully verified campaign are not guaranteed yet. When reporting a bug, include your device model, Android version, graphics preset, map name, and the text from **View log**.
 
 ### Files & Privacy
 
@@ -123,7 +156,7 @@ Android build (once private generated sources are present):
 python tools/recomp/build_android.py --sdk /path/to/Android/Sdk --ndk /path/to/ndk --java /path/to/jdk --abi arm64-v8a
 ```
 
-The builder pins SDL2, gl4es, and RetroTouch, and checks APK signing and native library alignment. The signing keystore lives **outside the repository** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, or `CALLOFRECOMP_KEYSTORE` / `--keystore`); the builder stops if it is missing and never regenerates it automatically. Starting with v0.2.5, APKs use a new signing key because the v0.2.0–v0.2.4 key was lost, so v0.2.5+ cannot upgrade an existing 0.2.4 installation in place. The web packager lives in `web/dist/`, has no runtime dependencies or backend, and can be served locally with `python -m http.server 8080 --directory web/dist`.
+The builder pins SDL2, gl4es, and RetroTouch, and checks APK signing and native library alignment. The signing keystore lives **outside the repository** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, or `CALLOFRECOMP_KEYSTORE` / `--keystore`); the builder stops if it is missing and never regenerates it automatically. Starting with v0.2.5, APKs use a new signing key because the v0.2.0–v0.2.4 key was lost, so v0.2.5+ cannot upgrade an existing 0.2.4 installation in place (v0.2.6+ upgrades cleanly over v0.2.5). The web packager lives in `web/dist/`, has no runtime dependencies or backend, and can be served locally with `python -m http.server 8080 --directory web/dist`.
 
 Private folders (`.local/`) and what can be regenerated are documented in [AGENTS.md](AGENTS.md).
 
@@ -141,14 +174,12 @@ The license **does not cover** *Call of Duty*, its executables, DLLs, PK3s, or a
 
 > **Apoyar el proyecto:** CallofRecomp es independiente, gratuito y de código abierto. Si quieres apoyar el tiempo de desarrollo y las pruebas hacia los 60 FPS en teléfonos modestos, puedes hacer una donación voluntaria en **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(las donaciones son opcionales y no desbloquean builds privadas ni incluyen archivos del juego)*.
 
-***Call of Duty* clásico de PC (versión 1.5) para Android mediante recompilación estática.**
+***Call of Duty* clásico de PC (versión 1.5) corriendo de forma nativa en Android mediante recompilación estática.**
 
-Proyecto independiente y experimental centrado en la campaña de un jugador. Usa los menús y recursos de tu propia instalación de PC, con controles táctiles [RetroTouch](https://github.com/Andiweli/RetroTouch), pantalla panorámica real y un límite de 60 FPS en teléfonos (la APK experimental para WSA usa límite 120 y optimizaciones medidas por separado).
+Proyecto independiente y de código abierto centrado en llevar la campaña de un jugador del *Call of Duty* clásico (PC 1.5) a Android. Usa los menús y recursos de tu propia instalación de PC, con controles táctiles [RetroTouch](https://github.com/Andiweli/RetroTouch), pantalla panorámica real y un límite de 60 FPS en teléfonos (la APK experimental para WSA usa límite 120 y optimizaciones medidas por separado).
 
-> **Importante:** Es necesario aportar una copia compatible del juego de PC. **El repositorio, el empaquetador web y las APK de los releases no incluyen archivos comerciales con derechos de autor.**
-
-- **Estado:** Versión de prueba (pre-release). Menús y componentes están en pruebas; **todavía no se ha verificado que toda la campaña pueda completarse en dispositivos Android reales**.
-- **Objetivo:** **60 FPS en teléfonos modestos** (referencia: TECNO CK6n, Helio G85). Hoy ≈ 22 FPS; el cuello de botella es la CPU ejecutando código x86 traducido ([hacia 60 FPS](docs/ROADMAP.md)).
+> [!IMPORTANT]
+> Es necesario aportar tu propia copia compatible del juego de PC. **El repositorio, el empaquetador web y las APK de los releases no incluyen archivos comerciales con derechos de autor.**
 
 **Enlaces rápidos:**
 [**Apoyar en Ko-fi**](https://ko-fi.com/yosoydreamy)
@@ -159,6 +190,36 @@ Proyecto independiente y experimental centrado en la campaña de un jugador. Usa
 · [**Registro de mejoras**](docs/OPTIMIZATION_LEDGER.md)
 · [**Índice documental**](docs/INDEX.md)
 · [**Reportar errores**](https://github.com/Dr3amyBerry/callofrecomp/issues)
+
+### Progreso del proyecto
+
+> **Teléfono de referencia:** TECNO CK6n (Helio G85, Mali-G52) · **Meta de rendimiento:** **60 FPS** sostenidos (≤ 16,7 ms de CPU por frame) en teléfonos modestos sin bajar calidad visual.
+
+| Hito / Área | Progreso | Estado actual |
+| --- | :---: | --- |
+| **Pipeline de recompilación estática** | `██████████` 100% | ✅ Los 4 módulos de PC 1.5 (`CoDSP`, `gamex86`, `cgamex86`, `uix86`) traducidos y corriendo de forma nativa |
+| **Menús, carga y guardados** | `█████████░` 90% | ✅ Menús originales, carga de mapas, guardado manual y miniaturas verificados en teléfono real |
+| **60 FPS en teléfonos modestos** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.6:** Entrenamiento pesado **11,5 → 51 FPS** (`18,0 ms/frame`); Stalingrado **35,9 FPS** (`27,1 ms/frame`) en Helio G85 |
+| **Controles y UX del lanzador** | `████████░░` 80% | ✅ Editor táctil RetroTouch, lanzador ES/EN, empaquetador web · 🔄 Contador de FPS, icono propio, exportar logs y soporte de mando en desarrollo |
+| **Verificación completa de campaña** | `████░░░░░░` 40% | 🔄 Versión de prueba — faltan pruebas completas de principio a fin de la campaña y casos de escalado en pantallas 20:9 |
+
+<details>
+<summary><strong>Evolución medida de FPS en TECNO CK6n (Helio G85)</strong></summary>
+
+| Versión | Entrenamiento pesado | Stalingrado | Notas |
+| --- | :---: | :---: | --- |
+| **v0.2.4** (base) | `11,5 FPS` (85 ms) | — | Primer release público estable (~22 FPS en entrenamiento ligero) |
+| **v0.2.5** | `40,3–44,6 FPS` | `17,7–24,8 FPS` | Pila x87 virtual + caché de valores + poda de entradas |
+| **v0.2.6** (actual) | **`51,0 FPS`** (`18,0 ms`) | **`35,9 FPS`** (`27,1 ms`) | Slots x87 en `double` + 37 funciones calientes de CoDSP a nivel de función |
+| **Meta** | **`60 FPS`** (`≤ 16,7 ms`) | **`60 FPS`** (`≤ 16,7 ms`) | Extender optimizaciones por función al resto de módulos |
+
+</details>
+
+### Próximamente: expansión a otros *Call of Duty*
+
+Ahora mismo el **100 % del esfuerzo está puesto en terminar *Call of Duty 1.5***: alcanzar los 60 FPS en teléfonos modestos, verificar la campaña completa y pulir los controles, soporte para mandos y la experiencia del lanzador.
+
+Cuando *Call of Duty 1.5* esté **al 100 % y completamente sólido**, la idea es **expandir este trabajo de recompilación estática a otros títulos clásicos de *Call of Duty*** en Android aprovechando las herramientas y la arquitectura construidas aquí. Aún no hay fechas ni entregas confirmadas: primero toca dejar este port al 100 %.
 
 ### Empezar en Android
 
@@ -214,13 +275,13 @@ Durante el arranque y la carga de misiones aparece un indicador de actividad que
 
 ### Qué funciona y qué falta comprobar
 
-- Menús originales, carga de mapas y controles táctiles integrados.
+- Menús originales, carga de mapas, guardado manual y controles táctiles integrados.
 - En PC, movimiento y apuntado fluido confirmados tras las correcciones.
 - En WSA con la build nativa x86_64, menú original confirmado.
 - Hay comprobaciones automáticas del motor, importación, controles y perfiles gráficos.
-- La progresión completa del entrenamiento y de la campaña, guardado/carga durante las misiones y el rendimiento en teléfonos ARM64 reales todavía necesitan pruebas de juego.
+- La progresión completa del entrenamiento y de la campaña, sesiones largas por todas las misiones y el rendimiento en distintos SoC ARM64 todavía necesitan pruebas de juego.
 
-Esta es una **versión de prueba**: no se prometen 60 FPS en todos los teléfonos ni una campaña completamente verificada. Para informar de un problema, indica el modelo, versión de Android, perfil gráfico, mapa y adjunta el texto de **Ver registro**.
+Esta es una **versión de prueba**: todavía no se prometen 60 FPS en todos los teléfonos ni una campaña completamente verificada. Para informar de un problema, indica el modelo, versión de Android, perfil gráfico, mapa y adjunta el texto de **Ver registro**.
 
 ### Archivos y privacidad
 
@@ -254,7 +315,7 @@ Construcción Android (con las fuentes privadas ya generadas):
 python tools/recomp/build_android.py --sdk /ruta/Android/Sdk --ndk /ruta/ndk --java /ruta/jdk --abi arm64-v8a
 ```
 
-El builder fija las dependencias SDL2, gl4es y RetroTouch, y comprueba la firma y la alineación de las librerías nativas. La clave de firma vive **fuera del repositorio** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, o `CALLOFRECOMP_KEYSTORE` / `--keystore`); el builder se detiene si falta y nunca la regenera solo. Desde la v0.2.5 las APK usan una clave nueva porque la clave de la v0.2.0–v0.2.4 se perdió, así que una APK nueva no puede actualizar una instalación 0.2.4. La web está en `web/dist/`, no necesita dependencias ni backend y puede servirse localmente con `python -m http.server 8080 --directory web/dist`.
+El builder fija las dependencias SDL2, gl4es y RetroTouch, y comprueba la firma y la alineación de las librerías nativas. La clave de firma vive **fuera del repositorio** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, o `CALLOFRECOMP_KEYSTORE` / `--keystore`); el builder se detiene si falta y nunca la regenera solo. Desde la v0.2.5 las APK usan una clave nueva porque la clave de la v0.2.0–v0.2.4 se perdió, así que una APK nueva no puede actualizar una instalación 0.2.4 (v0.2.6+ actualiza sin problemas sobre v0.2.5). La web está en `web/dist/`, no necesita dependencias ni backend y puede servirse localmente con `python -m http.server 8080 --directory web/dist`.
 
 Las carpetas privadas (`.local/`) y qué se puede regenerar están descritas en [AGENTS.md](AGENTS.md).
 
