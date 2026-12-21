@@ -196,7 +196,8 @@ int main(void) {
 """
 
 
-def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True):
+def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
+            direct_calls=True):
     """(reference C, candidate C, unit info) for function chunk 0 of a module."""
     userops = userops or {}
     saved = pcode2c.CHUNK
@@ -207,7 +208,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             parts, _, unsupported = pcode2c.generate(
                 insns, userops, PE, 'T.exe', ident, parts=1, x87_virtual_stack=True,
                 x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
-                fast_direct_calls=True, x87_double_slots=fnlevel.DSLOTS)
+                fast_direct_calls=direct_calls, x87_double_slots=fnlevel.DSLOTS)
             if unsupported:
                 raise ValueError(f'unsupported ops {unsupported}')
             out.append(parts[0].split('\n'))
@@ -215,8 +216,9 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
         entries = pcode2c.entry_points(insns, function_entries, [PE.image_base + PE.entry_rva])
         fn = [x for x in insns if chunk_of[x[0]] == chunk_of[lo]]
         unit, unit_entries, info = fnlevel.build_unit(fn, entries, chunk_of, 'can', userops,
-                                                      values=values, abi_flags=abi_flags)
-        out[1], hit = fnlevel.patch_fast_chunk(out[1], 'can', chunk_of[lo], unit, unit_entries, lo)
+                                                      values=values, abi_flags=abi_flags, direct_calls=direct_calls)
+        out[1], hit = fnlevel.patch_fast_chunk(out[1], 'can', chunk_of[lo], unit, unit_entries, lo,
+                                                  chunk_range=(fn[0][0], fn[-1][0] + fn[-1][1]))
         info['patched_entries'] = len(hit)
         n = (len(insns) + chunk_size - 1) // chunk_size
         texts = ['\n'.join(o).replace(GR_DEF, GR_MASKED) for o in out]
@@ -269,22 +271,16 @@ def compile_and_run(cc, directory, name, text, opts=None, timeout=900):
 STUB_BASE = 0x7f000000
 
 
-def real_module(insns, funcs, lo, hi, *, abi_flags):
-    """The guest function [lo, hi) plus one stub per direct call target.
+def real_module(insns, funcs, lo, fn, *, abi_flags):
+    """The guest function `fn` (fnlevel.function_insns) plus one stub per direct call target.
 
     Calls are retargeted to stubs placed after the function (chunk 1) that pop
     the return address, set EAX and CF/PF/ZF/SF/OF, and return, so direct
     calls, flushes and reloads run for real. Returns (insns, chunk_size, entries).
     """
-    import bisect
-    k = bisect.bisect_left(insns, (lo,))
-    fn = []
-    for a, n, ops in insns[k:]:
-        if a >= hi:
-            break
-        fn.append((a, n, ops))
+    inside = {x[0] for x in fn}
     targets = sorted({ins[0][1] for _, _, ops in fn for mn, _, ins in ops
-                      if mn == 'CALL' and ins[0][0] != 'c' and not lo <= ins[0][1] < hi})
+                      if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] not in inside})
     stub = {t: STUB_BASE + 16 * i for i, t in enumerate(targets)}
     out = [(a, n, [(mn, o, [('m', stub[ins[0][1]], ins[0][2])] + list(ins[1:])
                     if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] in stub else ins)
@@ -297,7 +293,7 @@ def real_module(insns, funcs, lo, hi, *, abi_flags):
                 for b, f in enumerate((0x200, 0x202, 0x206, 0x207, 0x20b))]
         ops.append(('RETURN', None, [('u', 0x10, 4)]))
         out.append((stub[t], 1, ops))
-    starts = sorted({lo} | {f for f in funcs if lo <= f < hi})
+    starts = sorted({lo} | {f for f in funcs if f in inside})
     return out, len(fn), starts + sorted(stub.values())
 
 
@@ -318,7 +314,7 @@ def bitwise_opts(cc):
 
 
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
-                     opts=None):
+                     opts=None, direct_calls=True):
     """Differential check of real guest functions; yields (function, info, results).
 
     Trials start at the function entry or at any other unit entry that is not
@@ -329,9 +325,12 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
     cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     opts = opts or bitwise_opts(cc)
     insns, userops, funcs = pcode2c.parse(Path(pcode))
-    for lo, hi in fnlevel.function_ranges(insns, funcs, los):
-        mod, size, starts = real_module(insns, funcs, lo, hi, abi_flags=abi_flags)
-        srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags)
+    bodies = fnlevel.parse_bodies(pcode)
+    for lo in los:
+        fn = fnlevel.function_insns(insns, funcs, lo, bodies)
+        mod, size, starts = real_module(insns, funcs, lo, fn, abi_flags=abi_flags)
+        srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags,
+                                              direct_calls=direct_calls)
         fn = mod[:size]
         rets = return_sites(fn)
         starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets]
@@ -351,6 +350,8 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--abi-flags', action='store_true')
     ap.add_argument('--x87-double-slots', action='store_true')
+    ap.add_argument('--no-direct-calls', action='store_true',
+                    help='module translated without --fast-direct-calls (cgamex86, uix86)')
     ap.add_argument('--cc')
     ap.add_argument('--also-default-fp', action='store_true',
                     help='also run -O2 with the default FP model (NaN payloads tolerated where both '
@@ -363,7 +364,7 @@ def main():
     bad = 0
     for lo, info, results in verify_functions(args.pcode, [int(x, 16) for x in args.functions.split(',')],
                                               trials=args.trials, seed=args.seed, abi_flags=args.abi_flags,
-                                              cc=cc, opts=opts):
+                                              cc=cc, opts=opts, direct_calls=not args.no_direct_calls):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')

@@ -109,7 +109,7 @@ def instruction_count(pcode: Path) -> int:
 # four modules (build with CODRECOMP_X87_DOUBLE_SLOTS, the builder default) and
 # the verified hot CoDSP functions as typed function units (fnlevel.py).
 FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all', '--x87-double-slots']
-FNLEVEL_FUNCTIONS = {'codsp': ROOT / 'analysis/fnlevel_hot_codsp.txt'}
+FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
 DEFAULT_PCODE2C_ARGS = {
     'codsp': FAST + ['--fast-direct-calls'],
     'gamex86': FAST + ['--fast-direct-calls'],
@@ -165,7 +165,8 @@ def main(argv: list[str] | None = None) -> int:
             units = FNLEVEL_FUNCTIONS[module].read_text(encoding='utf-8').strip()
             subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
                             '--pe', str(binary), '--functions', units, '--c-dir', str(args.out),
-                            *(['--x87-double-slots'] if '--x87-double-slots' in module_args else [])],
+                            *(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
+                            *([] if '--fast-direct-calls' in module_args else ['--no-direct-calls'])],
                            check=True, stdout=subprocess.DEVNULL)
             units = units.split(',')
             print(f'[{module}] fnlevel units: {len(units)}', flush=True)

@@ -254,10 +254,63 @@ class StaticTests(unittest.TestCase):
         insns, count = build_module(random.Random(5))
         srcs, info, n, unit_entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000])
         can = srcs[1]
-        self.assertIn("static void can_fnl_1000(", can)
+        self.assertIn("void can_fnl_1000(", can)
         for e in unit_entries:
             self.assertIn(f"case 0x{e:x}u: can_fnl_1000(guest_regs, guest_mem); goto dyn;", can)
         self.assertEqual(info["patched_entries"], len(unit_entries))
+
+
+    def test_wrapper_enters_units_before_the_chunk_prologue(self):
+        insns, count = build_module(random.Random(5))
+        srcs, info, n, unit_entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000])
+        can = srcs[1]
+        self.assertIn("void can_chunk_0_fast_body(", can)
+        wrapper = can[can.index("static void can_chunk_0_fast_spaces("):]
+        wrapper = wrapper[:wrapper.index(chr(10) + "}" + chr(10))]
+        self.assertIn("for (;;) switch (PC) {", wrapper)
+        self.assertIn("default: can_chunk_0_fast_body(guest_regs, guest_mem); return;", wrapper)
+        for e in unit_entries:
+            self.assertIn(f"case 0x{e:x}u: can_fnl_1000(guest_regs, guest_mem); if (PC - 0x", wrapper)
+        self.assertIn("recomp_miss = 1; return;", wrapper)
+
+    def test_second_unit_of_a_chunk_joins_the_wrapper(self):
+        lines = ["static void t_chunk_0_fast_spaces(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {",
+                 " goto dyn;", "dyn:", " switch (PC) {", "  case 0x10u: goto L_10;", "  case 0x20u: goto L_20;",
+                 "  default: return;", " }", "}", "#undef GR", "void t_chunk_0(void) { t_chunk_0_fast_spaces(R, MEM); }"]
+        a, _ = fnlevel.patch_fast_chunk(lines, 't', 0, ["void t_fnl_10(void);"], [0x10], 0x10,
+                                        chunk_range=(0x10, 0x40))
+        b, hit = fnlevel.patch_fast_chunk(a, 't', 0, ["void t_fnl_20(void);"], [0x20], 0x20,
+                                          chunk_range=(0x10, 0x40))
+        text = chr(10).join(b)
+        self.assertEqual(hit, [0x20])
+        self.assertEqual(text.count("static void t_chunk_0_fast_spaces("), 1)
+        self.assertEqual(text.count("t_chunk_0_fast_body("), 2)  # definition + wrapper default
+        self.assertIn("case 0x10u: t_fnl_10(", text)
+        self.assertIn("case 0x20u: t_fnl_20(", text)
+        self.assertLess(text.index("case 0x20u: t_fnl_20(guest_regs, guest_mem); if"), text.index(fnlevel.WRAP_MARK))
+
+    def test_no_direct_calls_leaves_through_the_dispatcher(self):
+        insns = [(0x1000, 5, [('INT_SUB', SP, [SP, c(4)]), ('STORE', None, [LOADSP, SP, c(0x1005)]),
+                              ('CALL', None, [('i', 0x2000, 4)])]), (0x1005, 1, ret_ops())]
+        chunk_of = {0x1000: 0, 0x1005: 0, 0x2000: 1}
+        direct = chr(10).join(fnlevel.build_unit(insns, {0x1000}, chunk_of, 't', {})[0])
+        plain = chr(10).join(fnlevel.build_unit(insns, {0x1000}, chunk_of, 't', {}, direct_calls=False)[0])
+        self.assertIn("fnl_call(t_chunk_1)", direct)
+        self.assertNotIn("fnl_call", plain)
+        self.assertIn("PC=0x2000u;", plain)
+
+    def test_function_insns_adds_body_ranges_beyond_the_next_entry(self):
+        def ins(a):
+            return (a, 1, [('COPY', r(0), [c(a)])])
+        insns = [ins(a) for a in (0x10, 0x11, 0x20, 0x21, 0x30, 0x31)]
+        funcs = [0x10, 0x20, 0x30]
+        self.assertEqual([x[0] for x in fnlevel.function_insns(insns, funcs, 0x10)], [0x10, 0x11])
+        got = fnlevel.function_insns(insns, funcs, 0x10, {0x10: [(0x10, 0x11), (0x30, 0x31)]})
+        self.assertEqual([x[0] for x in got], [0x10, 0x11, 0x30, 0x31])
+        got = fnlevel.function_insns(insns, funcs, 0x20, {0x20: [(0x10, 0x21)]})  # below the entry: ignored
+        self.assertEqual([x[0] for x in got], [0x20, 0x21])
+        with self.assertRaises(ValueError):  # runtime-hooked PC
+            fnlevel.function_insns([ins(0x30012260)], [0x30012260], 0x30012260)
 
 
 CONV_ORACLE = r"""

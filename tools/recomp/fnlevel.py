@@ -574,7 +574,7 @@ CONV = re.compile(r'\b(f2d|d2f)\(')
 
 
 def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
-               name=None, static=True):
+               name=None, static=True, direct_calls=True):
     """C lines of one function unit plus statistics.
 
     fn_insns: the function's instructions (address order); entries: the
@@ -586,7 +586,9 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
         raise ValueError('empty function')
     lo = body[0][0]
     pure = frozenset(k for k, v in userops.items() if v in PURE_CALLOTHER)
-    an = Analysis(body, chunk_of, abi_flags, pure)
+    # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
+    # translated without --fast-direct-calls: cgamex86 keeps its Android hooks live)
+    an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure)
     g = FnGen(userops, an, ident)
     g.dslots = DSLOTS
     g.chunk_of = chunk_of
@@ -626,7 +628,7 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     fn = name or f'{ident}_fnl_{lo:x}'
     decls = [f' {CT[c.bits]} {c.name} = 0;' for c in _sorted(an.cells)]
     decls += [f' {CT[c.bits]} {c.name} = 0;' for c in sorted(an.tmp_decl.values(), key=lambda c: c.name)]
-    text = ([f'{"static " if static else ""}void {fn}(uint8_t *restrict guest_regs, '
+    text = ([f'{FAST_BODY_ATTR if static else "void"} {fn}(uint8_t *restrict guest_regs, '
              'uint8_t *restrict guest_mem) {', '#define GR(a) (guest_mem + (uint32_t)(a))']
             + decls + lines + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
                                '  default: return;', ' } }', '}',
@@ -654,11 +656,86 @@ def function_ranges(insns, funcs, los):
     return out
 
 
-def patch_fast_chunk(lines, ident, ci, unit, unit_entries, lo, name=None):
-    """Insert the unit before chunk ci's fast translation and enter it at its entries."""
+def parse_bodies(pcode):
+    """{function entry: [(lo, hi)]} from the `B <entry> <min> <max>` lines of the p-code export."""
+    bodies = {}
+    with open(pcode, encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            if line.startswith('B '):
+                _, e, a, b = line.split()
+                bodies.setdefault(int(e), []).append((int(a), int(b)))
+    return bodies
+
+
+# Guest PCs the runtime hooks in guest_run (cgamex86 Android compass/objective
+# helpers, tools/recomp/runtime/guest.c): never part of a unit.
+HOOKED_PCS = frozenset((0x30012260, 0x30012200))
+MAX_SPAN = 0x10000  # a unit never reaches further than this above its entry (dispatch table size)
+
+
+def function_insns(insns, funcs, lo, bodies=None):
+    """The instructions of the guest function entered at `lo`, in address order.
+
+    The base is [lo, next p-code function entry): the export lists extra
+    entries (callbacks, verified code entries) and orphan blocks that Ghidra
+    leaves outside every function body (switch cases), so the range stays as
+    it always was. On top of it come the instructions of the function's own
+    Ghidra body ranges that lie beyond the next entry (a body that wraps around
+    another entry, e.g. CoDSP 0x4cc050) and not further than MAX_SPAN from lo;
+    body ranges below lo are left to the chunk translation. Any branch out of
+    the selected instructions is an exit of the unit.
+    """
+    (lo, hi), = function_ranges(insns, funcs, [lo])
+    k = bisect.bisect_left(insns, (lo,))
+    fn = []
+    for x in insns[k:]:
+        if x[0] >= hi:
+            break
+        fn.append(x)
+    if not fn or fn[0][0] != lo:
+        raise ValueError(f'no instruction at {lo:x}')
+    for a, b in sorted((bodies or {}).get(lo, ())):
+        a = max(a, hi)
+        b = min(b, lo + MAX_SPAN - 1)
+        if a > b:
+            continue
+        i, j = bisect.bisect_left(insns, (a,)), bisect.bisect_right(insns, (b, 1 << 30))
+        fn.extend(insns[i:j])
+    hooked = sorted(a for a, _, _ in fn if a in HOOKED_PCS)
+    if hooked:
+        raise ValueError(f'function {lo:x} contains runtime-hooked PC {hooked[0]:x}')
+    return fn
+
+
+FAST_BODY_ATTR = 'static __attribute__((noinline)) void'
+WRAP_MARK = '/*fnl-cases*/'
+
+
+def patch_fast_chunk(lines, ident, ci, unit, unit_entries, lo, name=None, chunk_range=None):
+    """Insert the unit before chunk ci's fast translation and enter it at its entries.
+
+    The chunk's fast function is huge (hundreds of x87 locals) and every entry
+    pays its prologue and the `switch (PC)` behind it, units inlined or not.
+    The first unit of a chunk therefore renames that function `<name>_body` and
+    puts a small wrapper under the old name that enters the units directly:
+
+        for (;;) switch (PC) { case <unit entry>: unit(); <PC left the chunk: miss>; continue;
+                               default: body(); return; }
+
+    A PC outside `chunk_range` = (first address, end) cannot match any case of
+    the chunk, so the body would only reach its slow translation's `default:
+    recomp_miss = 1; return;`; the wrapper does that without entering it.
+    The unit functions are noinline so the body's frame stays what it was.
+    """
     fn = name or f'{ident}_fnl_{lo:x}'
-    head = f'static void {ident}_chunk_{ci}_fast_spaces('
-    s = next((i for i, l in enumerate(lines) if l.startswith(head)), None)
+    fast = f'{ident}_chunk_{ci}_fast_spaces'
+    body = f'{ident}_chunk_{ci}_fast_body'
+    head = f'static void {fast}('
+    bhead = f'{FAST_BODY_ATTR} {body}('
+    s = next((i for i, l in enumerate(lines) if l.startswith(bhead)), None)
+    wrapped = s is not None
+    if s is None:
+        s = next((i for i, l in enumerate(lines) if l.startswith(head)), None)
     if s is None:
         raise ValueError(f'chunk {ci} has no fast translation (add it to --fast-entry-chunks)')
     end = next(i for i in range(s, len(lines)) if lines[i] == '#undef GR')
@@ -674,7 +751,28 @@ def patch_fast_chunk(lines, ident, ci, unit, unit_entries, lo, name=None):
         patched.append(l)
     if lo not in hit:
         raise ValueError(f'function {lo:x} is not a dispatch entry of chunk {ci}')
+    exit_check = ''
+    if chunk_range:
+        a0, a1 = chunk_range
+        exit_check = f' if (PC - 0x{a0:x}u >= 0x{a1 - a0:x}u) {{ recomp_miss = 1; return; }}'
+    cases = [f'  case 0x{e:x}u: {fn}(guest_regs, guest_mem);{exit_check} continue;' for e in sorted(hit)]
+    if wrapped:
+        w = next(i for i, l in enumerate(patched) if l.startswith(head))
+        k = next(i for i in range(w, len(patched)) if patched[i] == f'  {WRAP_MARK}')
+        patched[k:k] = cases
+        return patched[:s] + list(unit) + patched[s:], sorted(hit)
+    patched[s] = bhead + patched[s][len(head):]
+    wrapper = [head + 'uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {',
+               ' for (;;) switch (PC) {', *cases, f'  {WRAP_MARK}',
+               f'  default: {body}(guest_regs, guest_mem); return;', ' }', '}', '']
+    patched[end + 1:end + 1] = wrapper
     return patched[:s] + list(unit) + patched[s:], sorted(hit)
+
+
+def chunk_range(insns, ci):
+    """(first address, end) of the instructions of chunk ci."""
+    c = insns[ci * pcode2c.CHUNK:(ci + 1) * pcode2c.CHUNK]
+    return c[0][0], c[-1][0] + c[-1][1]
 
 
 def load_module(pcode, pe_path):
@@ -687,13 +785,9 @@ def load_module(pcode, pe_path):
     return insns, userops, funcs, entries, chunk_of
 
 
-def units_for(insns, userops, funcs, entries, chunk_of, ident, los, **kw):
-    for lo, hi in function_ranges(insns, funcs, los):
-        k = bisect.bisect_left(insns, (lo,))
-        fn = [x for x in insns[k:] if x[0] < hi]
-        if not fn or fn[0][0] != lo:
-            raise ValueError(f'no instruction at {lo:x}')
-        yield lo, build_unit(fn, entries, chunk_of, ident, userops, **kw)
+def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None, **kw):
+    for lo in los:
+        yield lo, build_unit(function_insns(insns, funcs, lo, bodies), entries, chunk_of, ident, userops, **kw)
 
 
 def count_arm64(obj, symbols, objdump):
@@ -731,6 +825,8 @@ def main():
                        help='OPT-IN: CF/PF/ZF/SF/OF dead at CALL/CALLIND/RET (MSVC ABI assumption)')
         p.add_argument('--x87-double-slots', action='store_true',
                        help='match parts translated with pcode2c --x87-double-slots')
+        p.add_argument('--no-direct-calls', action='store_true',
+                       help='calls leave the unit through the dispatcher (module without --fast-direct-calls)')
         p.add_argument('--no-value-cache', action='store_true',
                        help='x87 virtual stack without the binary64 value cache')
     sub.choices['emit'].add_argument('-o', '--out', type=Path, required=True,
@@ -744,12 +840,13 @@ def main():
     DSLOTS = args.x87_double_slots
     los = [int(x, 16) for x in args.functions.split(',') if x]
     insns, userops, funcs, entries, chunk_of = load_module(args.pcode, args.pe)
+    bodies = parse_bodies(args.pcode)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
-    kw = dict(values=not args.no_value_cache, abi_flags=args.abi_flags)
+    kw = dict(values=not args.no_value_cache, abi_flags=args.abi_flags, direct_calls=not args.no_direct_calls)
     if args.cmd == 'emit':
         out = ['// Generated by tools/recomp/fnlevel.py. Do not commit.', '#include "recomp_rt.h"', '']
         for lo, (unit, _, info) in units_for(insns, userops, funcs, entries, chunk_of, ident, los,
-                                            static=False, **kw):
+                                            bodies, static=False, **kw):
             out += unit
             print(info)
         args.out.write_text('\n'.join(out) + '\n')
@@ -760,16 +857,17 @@ def main():
         parts = [args.c_dir / f'{ident}_recomp.c']
     texts = {p: p.read_text().split('\n') for p in parts}
     for lo, (unit, unit_entries, info) in units_for(insns, userops, funcs, entries, chunk_of, ident,
-                                                   los, **kw):
+                                                   los, bodies, **kw):
         ci = chunk_of[lo]
-        head = f'static void {ident}_chunk_{ci}_fast_spaces('
-        part = next((p for p, t in texts.items() if any(l.startswith(head) for l in t)), None)
+        heads = (f'static void {ident}_chunk_{ci}_fast_spaces(', f'{FAST_BODY_ATTR} {ident}_chunk_{ci}_fast_body(')
+        part = next((p for p, t in texts.items() if any(l.startswith(heads) for l in t)), None)
         if part is None:
             raise SystemExit(f'{lo:x}: chunk {ci} has no fast translation; regenerate with '
                              f'--fast-entry-chunks including {ci}')
-        if any(l.startswith(f'static void {ident}_fnl_{lo:x}(') for l in texts[part]):
+        if any(l.startswith(f'{FAST_BODY_ATTR} {ident}_fnl_{lo:x}(') for l in texts[part]):
             raise SystemExit(f'{part} already contains the unit for {lo:x}')
-        texts[part], hit = patch_fast_chunk(texts[part], ident, ci, unit, unit_entries, lo)
+        texts[part], hit = patch_fast_chunk(texts[part], ident, ci, unit, unit_entries, lo,
+                                            chunk_range=chunk_range(insns, ci))
         info.update(chunk=ci, part=part.name, patched_entries=len(hit))
         print(info)
     out_dir = args.out_dir or args.c_dir
