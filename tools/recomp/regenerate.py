@@ -109,6 +109,7 @@ def instruction_count(pcode: Path) -> int:
 # four modules (build with CODRECOMP_X87_DOUBLE_SLOTS, the builder default) and
 # the verified hot CoDSP functions as typed function units (fnlevel.py).
 FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all', '--x87-double-slots']
+ABI_EXCLUDE = ROOT / 'analysis/fnlevel_abi_exclude.txt'
 FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
 DEFAULT_PCODE2C_ARGS = {
     'codsp': FAST + ['--fast-direct-calls'],
@@ -130,6 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--skip-export', action='store_true', help='reuse existing <module>.pcode')
     parser.add_argument('--pcode2c-arg', action='append', default=[],
                         help='extra pcode2c.py option (repeatable), added after the defaults')
+    parser.add_argument('--fnlevel-abi-flags', action='store_true',
+                        help='EXPERIMENT: fnlevel units with --abi-flags, except analysis/fnlevel_abi_exclude.txt')
     parser.add_argument('--no-default-args', action='store_true',
                         help='translate without DEFAULT_PCODE2C_ARGS (the 0.2.4 plain translation)')
     args = parser.parse_args(argv)
@@ -162,13 +165,19 @@ def main(argv: list[str] | None = None) -> int:
                         *module_args], check=True)
         units = []
         if not args.no_default_args and module in FNLEVEL_FUNCTIONS:
-            units = FNLEVEL_FUNCTIONS[module].read_text(encoding='utf-8').strip()
-            subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
-                            '--pe', str(binary), '--functions', units, '--c-dir', str(args.out),
-                            *(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
-                            *([] if '--fast-direct-calls' in module_args else ['--no-direct-calls'])],
-                           check=True, stdout=subprocess.DEVNULL)
-            units = units.split(',')
+            units = [u for u in FNLEVEL_FUNCTIONS[module].read_text(encoding='utf-8').strip().split(',') if u]
+            # --fnlevel-abi-flags: CF/PF/ZF/SF/OF dead across CALL/RET (proven by
+            # abi_flags_check.py) except for the listed CRT functions.
+            excluded = set(ABI_EXCLUDE.read_text(encoding='utf-8').strip().split(',')) if args.fnlevel_abi_flags else set(units)
+            for batch, abi in (([u for u in units if u in excluded], False), ([u for u in units if u not in excluded], True)):
+                if not batch:
+                    continue
+                subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
+                                '--pe', str(binary), '--functions', ','.join(batch), '--c-dir', str(args.out),
+                                *(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
+                                *(['--abi-flags'] if abi else []),
+                                *([] if '--fast-direct-calls' in module_args else ['--no-direct-calls'])],
+                               check=True, stdout=subprocess.DEVNULL)
             print(f'[{module}] fnlevel units: {len(units)}', flush=True)
         report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
                           'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units}
