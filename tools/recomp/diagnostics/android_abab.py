@@ -32,6 +32,25 @@ from tools.recomp.diagnostics.stable_frame_gate import LABELS, analyze_abab, cap
 RUNS = ROOT / '.local/profiles/runs'
 PACKAGE = 'org.callofrecomp'
 LOG = 'files/profile/codrecomp.log'
+
+
+PLAY_LABELS = ('jugar', 'play')
+
+
+def play_center(ui_xml: str):
+    """Centre of the launcher's Play button in a uiautomator dump, or None.
+
+    Found by its label so launcher redesigns do not break the runners.
+    """
+    import re
+    for node in re.finditer(r'<node [^>]*>', ui_xml):
+        tag = node.group(0)
+        text = re.search(r' text="([^"]*)"', tag)
+        bounds = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+        if text and bounds and text.group(1).strip().lower() in PLAY_LABELS:
+            x1, y1, x2, y2 = map(int, bounds.groups())
+            return (x1 + x2) // 2, (y1 + y2) // 2
+    return None
 MIN_SETTLE_WINDOWS = 100  # ~100 s of frame-stat windows after CL_InitCGame
 # Quick screening: one A/B pair, shorter settle and capture (~6-7 min instead of ~35).
 # The training scene's post-load slow phase lasted ~45 s, so settle stays above it.
@@ -399,6 +418,11 @@ class Runner:
     def tap(self, x: int, y: int) -> None:
         self.adb('shell', 'input', 'tap', str(x), str(y))
 
+    def tap_play(self) -> None:
+        self.adb('shell', 'uiautomator', 'dump', '/sdcard/callofrecomp-ui.xml')
+        where = play_center(self.adb('shell', 'cat', '/sdcard/callofrecomp-ui.xml').decode('utf-8', 'replace'))
+        self.tap(*(where or (540, 1140)))
+
     def record_failed_warmup(self, label: str, reason: str) -> None:
         """Collect a single private, read-only diagnostic before rejecting a stage.
 
@@ -477,7 +501,7 @@ class Runner:
         self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', LOG)
         self.adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.LauncherActivity')
         time.sleep(3)
-        self.tap(540, 1140)
+        self.tap_play()
         self.wait_log(lambda text: '--- Common Initialization Complete ---' in text)
         self.wait_log(lambda text: len(rows := parse_frames(text)) >= 5 and
                       all(r['fps'] > 40 and r['cpu_ms'] < 15 for r in rows[-5:]), timeout=120)

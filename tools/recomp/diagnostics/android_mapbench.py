@@ -22,6 +22,9 @@ from pathlib import Path
 
 PACKAGE = 'org.callofrecomp'
 LOG = 'files/profile/codrecomp.log'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from android_abab import play_center  # noqa: E402
+
 FRAME = re.compile(r'frame stats: fps=([\d.]+) .*? cpu=([\d.]+)')
 
 
@@ -74,7 +77,9 @@ class Bench:
         self.adb('shell', 'run-as', PACKAGE, 'touch', 'files/profile/frame_stats')
         self.adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.LauncherActivity')
         time.sleep(3)
-        self.adb('shell', 'input', 'tap', '540', '1140')
+        self.adb('shell', 'uiautomator', 'dump', '/sdcard/callofrecomp-ui.xml', check=False)
+        where = play_center(self.adb('shell', 'cat', '/sdcard/callofrecomp-ui.xml', check=False)) or (540, 1140)
+        self.adb('shell', 'input', 'tap', str(where[0]), str(where[1]))
         self.wait(lambda t: '--- Common Initialization Complete ---' in t, 120, 'init')
         time.sleep(6)
         self.console('devmap ' + game_map)

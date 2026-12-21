@@ -289,6 +289,10 @@ class ABABTests(unittest.TestCase):
                 return b'IsStatusOverride: false\nThermal Status: 0\n'
             if args[:2] == ('shell', 'pidof'):
                 return b'1234\n'
+            if args[:3] == ('shell', 'uiautomator', 'dump'):
+                return b''
+            if args[:3] == ('shell', 'cat', '/sdcard/callofrecomp-ui.xml'):
+                return b'<node text="Jugar" bounds="[41,1104][1039,1182]" />'
             if args[:2] == ('exec-out', 'screencap'):
                 return self.scene.read_bytes()
             if args[:4] == ('exec-out', 'run-as', abab.PACKAGE, 'cat'):
