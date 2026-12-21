@@ -7,15 +7,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.view.Gravity;
+import android.widget.ImageView;
+import android.widget.ScrollView;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Spinner;
-import android.widget.ArrayAdapter;
-import android.widget.AdapterView;
 import android.view.View;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -38,72 +41,177 @@ public final class LauncherActivity extends Activity {
     private static boolean valid(File dir) {
         return Installation.valid(dir);
     }
+
+    private static final int SAND = Color.rgb(232, 217, 168), MUTED = Color.rgb(160, 164, 140),
+        ACCENT = Color.rgb(217, 100, 58), PANEL = Color.rgb(58, 67, 46), KOFI = Color.rgb(255, 94, 91);
+    private View statusDot;
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private static GradientDrawable rounded(int fill, int radius, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill); d.setCornerRadius(radius);
+        if (stroke != 0) d.setStroke(2, stroke);
+        return d;
+    }
+    private Button button(String text, int fill, int textColor, int sizeSp, boolean bold) {
+        Button b = new Button(this);
+        b.setText(text); b.setTextColor(textColor); b.setTextSize(sizeSp); b.setAllCaps(false);
+        if (bold) b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(rounded(fill, dp(14), 0));
+        b.setStateListAnimator(null);
+        return b;
+    }
+    private void styleOption(Button b, boolean selected) {
+        b.setBackground(rounded(selected ? SAND : PANEL, dp(12), 0));
+        b.setTextColor(selected ? Color.rgb(34, 40, 26) : Color.WHITE);
+        b.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    }
+    private TextView section(String text) {
+        TextView t = new TextView(this);
+        t.setText(text.toUpperCase(Locale.ROOT)); t.setTextColor(SAND); t.setTextSize(12);
+        t.setTypeface(Typeface.DEFAULT_BOLD); t.setLetterSpacing(.12f);
+        return t;
+    }
+    private LinearLayout row(Button... buttons) {
+        LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < buttons.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            r.addView(buttons[i], lp);
+        }
+        return r;
+    }
+    private LinearLayout.LayoutParams spaced(int w, int h, int topDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+        lp.topMargin = dp(topDp);
+        return lp;
+    }
+    private String appVersion() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Exception e) { return "?"; }
+    }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL); layout.setPadding(32, 32, 32, 32);
-        TextView title = new TextView(this); title.setText("CALLOFRECOMP"); title.setTextSize(30); layout.addView(title);
-        TextView description = new TextView(this);
-        description.setText("Call of Duty 1.5\n\n" + UiText.t(
-            "Importa tu instalación de PC. La carpeta debe contener CoDSP.exe, las tres DLL y main con los archivos PK3. Las partidas se guardan por separado.\n",
-            "Import your PC installation. The folder must contain CoDSP.exe, the three DLLs and main with the PK3 files. Saves are kept separately.\n"));
-        layout.addView(description);
-        status = new TextView(this); layout.addView(status);
-        choose = new Button(this); choose.setText(UiText.t("Elegir carpeta del juego", "Choose game folder")); layout.addView(choose);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(20), dp(28), dp(20), dp(28));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.rgb(36, 43, 28), Color.rgb(22, 26, 18)});
+        scroll.setBackground(background);
+        scroll.addView(layout);
+
+        // Header: original reticle mark, title and version.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL); header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        int markId = getResources().getIdentifier("ic_launcher_foreground", "drawable", getPackageName());
+        if (markId != 0) mark.setImageResource(markId);
+        GradientDrawable markBg = rounded(Color.rgb(46, 53, 36), dp(18), Color.rgb(74, 86, 56));
+        mark.setBackground(markBg);
+        header.addView(mark, new LinearLayout.LayoutParams(dp(68), dp(68)));
+        LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(dp(14), 0, 0, 0);
+        TextView title = new TextView(this); title.setText("CallofRecomp");
+        title.setTextSize(28); title.setTypeface(Typeface.DEFAULT_BOLD); title.setTextColor(SAND);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Call of Duty 1.5 · " + UiText.t("versión ", "version ") + appVersion());
+        subtitle.setTextColor(MUTED); subtitle.setTextSize(14);
+        titles.addView(title); titles.addView(subtitle);
+        header.addView(titles);
+        layout.addView(header);
+
+        // Status card.
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL); card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(rounded(Color.rgb(42, 49, 32), dp(14), Color.rgb(62, 72, 48)));
+        statusDot = new View(this);
+        card.addView(statusDot, new LinearLayout.LayoutParams(dp(12), dp(12)));
+        status = new TextView(this); status.setTextColor(Color.rgb(230, 226, 210)); status.setTextSize(15);
+        status.setPadding(dp(12), 0, 0, 0);
+        card.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        layout.addView(card, spaced(-1, -2, 22));
+
+        play = button(UiText.t("Jugar", "Play"), ACCENT, Color.WHITE, 22, true);
+        play.setOnClickListener(v -> { if (!importing && valid(originals(this))) startActivity(new Intent(this, GameActivity.class)); });
+        layout.addView(play, spaced(-1, dp(68), 18));
+
+        // Graphics quality as a segmented control. Stored index: 0 balanced, 1 light, 2 high.
+        layout.addView(section(UiText.t("Calidad gráfica", "Graphics quality")), spaced(-1, -2, 22));
+        LinearLayout quality = new LinearLayout(this); quality.setOrientation(LinearLayout.HORIZONTAL);
+        String[] names = {UiText.t("Ligero", "Light"), UiText.t("Equilibrado", "Balanced"), UiText.t("Alta", "High")};
+        int[] modes = {1, 0, 2};
+        Button[] options = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            int mode = modes[i];
+            options[i] = button(names[i], PANEL, Color.WHITE, 14, false);
+            options[i].setOnClickListener(v -> {
+                getSharedPreferences("graphics", MODE_PRIVATE).edit().putInt("mode", mode).apply();
+                for (int k = 0; k < 3; k++) styleOption(options[k], modes[k] == mode);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            quality.addView(options[i], lp);
+        }
+        for (int k = 0; k < 3; k++) styleOption(options[k], modes[k] == performanceMode(this));
+        layout.addView(quality, spaced(-1, -2, 8));
+        TextView qualityHint = new TextView(this);
+        qualityHint.setText(UiText.t("Ligero prioriza fluidez; Alta usa resolución nativa. Se aplica al iniciar.",
+                                     "Light favors smoothness; High uses native resolution. Applied at start."));
+        qualityHint.setTextColor(MUTED); qualityHint.setTextSize(12);
+        layout.addView(qualityHint, spaced(-1, -2, 6));
+
+        layout.addView(section(UiText.t("Instalación", "Installation")), spaced(-1, -2, 22));
+        choose = button(UiText.t("Elegir carpeta", "Choose folder"), PANEL, Color.WHITE, 14, false);
         choose.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 1));
-        choosePackage = new Button(this); choosePackage.setText(UiText.t("Importar paquete .codpack", "Import .codpack package")); layout.addView(choosePackage);
+        choosePackage = button(UiText.t("Importar .codpack", "Import .codpack"), PANEL, Color.WHITE, 14, false);
         choosePackage.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), 2));
-        TextView graphicsLabel = new TextView(this);
-        graphicsLabel.setText(UiText.t(
-            "Calidad gráfica · Ligero prioriza fluidez; Alta usa resolución nativa.\nSe aplica al iniciar el juego.",
-            "Graphics quality · Light favors smoothness; High uses native resolution.\nApplied when the game starts."));
-        layout.addView(graphicsLabel);
-        Spinner graphics = new Spinner(this);
-        // Order is the stored mode index: 0 balanced, 1 light, 2 high.
-        graphics.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item,
-            new String[]{UiText.t("Equilibrado", "Balanced"), UiText.t("Ligero", "Light"), UiText.t("Alta", "High")}));
-        graphics.setSelection(performanceMode(this));
-        graphics.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                getSharedPreferences("graphics", MODE_PRIVATE).edit().putInt("mode", position).apply();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) { }
-        });
-        layout.addView(graphics);
-        play = new Button(this); play.setText(UiText.t("Jugar", "Play")); layout.addView(play);
-        play.setOnClickListener(v -> { if (!importing && valid(originals(this))) startActivity(new Intent(this, GameActivity.class)); });
-        Button log = new Button(this); log.setText(UiText.t("Ver registro", "View log")); layout.addView(log);
+        layout.addView(row(choose, choosePackage), spaced(-1, -2, 8));
+
+        layout.addView(section(UiText.t("Registro y ajustes", "Log and settings")), spaced(-1, -2, 22));
+        Button log = button(UiText.t("Ver", "View"), PANEL, Color.WHITE, 14, false);
         log.setOnClickListener(v -> showLog());
-        Button saveLog = new Button(this); saveLog.setText(UiText.t("Guardar registro", "Save log")); layout.addView(saveLog);
+        Button saveLog = button(UiText.t("Guardar", "Save"), PANEL, Color.WHITE, 14, false);
         saveLog.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
             .putExtra(Intent.EXTRA_TITLE, "callofrecomp-log.txt"), 3));
-        Button shareLog = new Button(this); shareLog.setText(UiText.t("Compartir registro", "Share log")); layout.addView(shareLog);
+        Button shareLog = button(UiText.t("Compartir", "Share"), PANEL, Color.WHITE, 14, false);
         shareLog.setOnClickListener(v -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
             .setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "CallofRecomp log")
             .putExtra(Intent.EXTRA_TEXT, logReport(60000)), UiText.t("Compartir registro", "Share log"))));
-        Button donate = new Button(this); donate.setText(UiText.t("Apoyar en Ko-fi", "Support on Ko-fi")); layout.addView(donate);
+        layout.addView(row(log, saveLog, shareLog), spaced(-1, -2, 8));
+        Button settings = button("⚙  " + UiText.t("Ajustes: mando y FPS", "Settings: controller and FPS"),
+            PANEL, Color.WHITE, 14, false);
+        settings.setOnClickListener(v -> ControlSettings.show(this, null));
+        layout.addView(settings, spaced(-1, dp(48), 8));
+
+        Button donate = button("♥  " + UiText.t("Apoyar en Ko-fi", "Support on Ko-fi"), KOFI, Color.WHITE, 15, true);
         donate.setOnClickListener(v -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL))); }
             catch (android.content.ActivityNotFoundException e) { status.setText(DONATE_URL); }
         });
-        // Below Play on purpose: the A/B runner taps Play at a fixed position.
-        Button settings = new Button(this);
-        settings.setText(UiText.t("Ajustes (mando, FPS)", "Settings (controller, FPS)"));
-        settings.setOnClickListener(v -> ControlSettings.show(this, null));
-        layout.addView(settings);
-        setContentView(layout); refresh();
+        layout.addView(donate, spaced(-1, dp(52), 26));
+
+        TextView footer = new TextView(this);
+        footer.setText(UiText.t("Necesitas tu propia copia de Call of Duty 1.5. La app no incluye archivos del juego.",
+                                "You need your own copy of Call of Duty 1.5. The app includes no game files."));
+        footer.setTextColor(MUTED); footer.setTextSize(12); footer.setGravity(Gravity.CENTER);
+        layout.addView(footer, spaced(-1, -2, 18));
+        setContentView(scroll); refresh();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
     private void refresh() {
         boolean ready = valid(originals(this)); play.setEnabled(ready && !importing);
         choose.setEnabled(!importing); choosePackage.setEnabled(!importing);
-        status.setText(ready ? UiText.t("Instalación lista.\n", "Installation ready.\n")
-            : UiText.t("Faltan archivos o la instalación no coincide con la versión 1.5 compatible.\n",
-                "Files are missing or the installation does not match the compatible 1.5 version.\n"));
+        status.setText(ready ? UiText.t("Instalación lista. ¡A jugar!", "Installation ready. Let's play!")
+            : UiText.t("Importa tu instalación de PC (CoDSP.exe, las tres DLL y main con los PK3) o un paquete .codpack.",
+                "Import your PC installation (CoDSP.exe, the three DLLs and main with the PK3 files) or a .codpack package."));
+        if (statusDot != null) statusDot.setBackground(rounded(ready ? Color.rgb(120, 200, 90) : Color.rgb(230, 170, 60), dp(6), 0));
+        play.setAlpha(play.isEnabled() ? 1f : .45f);
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
