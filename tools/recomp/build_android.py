@@ -76,7 +76,7 @@ def main():
     parser.add_argument("--java", type=Path, default=os.environ.get("JAVA_HOME"))
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a")
-    parser.add_argument("--recomp-opt", choices=("0", "1", "2"), default="1")
+    parser.add_argument("--recomp-opt", choices=("0", "1", "2"), default="2")
     parser.add_argument("--cpu-profile", action="store_true",
                         help="compile optional sampled guest CPU diagnostics")
     parser.add_argument("--gl-profile", action="store_true",

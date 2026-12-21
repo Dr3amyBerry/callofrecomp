@@ -29,6 +29,10 @@ Actualizado: 2026-12-20.
   La lista de chunks está en el [registro](OPTIMIZATION_LEDGER.md).
 - Escena pesada del TECNO: 11,5 → 40,65 FPS (criba rápida). Escena ligera con vstack + vcache + poda: 21,4 → 47,0 FPS (A/B/A/B).
 
+## Traducción por defecto (desde 2026-12-21)
+
+`regenerate.py` aplica `DEFAULT_PCODE2C_ARGS` (vstack + vcache + poda de entradas en todo; llamadas directas en CoDSP y `gamex86`) y el builder compila el C generado con `-O2 -ffp-contract=off`. `--no-default-args` / `--recomp-opt 1` dan la traducción anterior. TECNO: entrenamiento pesado 40,3 → 44,6 FPS; Stalingrado 17,7 → 24,75 FPS.
+
 ## Pendiente
 
 - **Bug sin reproducir: imagen en una esquina.** Captura de un usuario desconocido (Reddit, 2026-12-21), pantalla 2800×1260 (20:9), barra de estado visible: el juego ocupa solo ~46 % arriba a la izquierda y el resto queda gris. Hipótesis: ese teléfono ignora el tamaño fijo del buffer EGL que pide `GameActivity` (el motor dibuja con `r_customwidth/height` del buffer, pero la superficie real es la pantalla completa). Comprobar `SurfaceHolder.setFixedSize` y la escala del `SurfaceView` en dispositivos 20:9.

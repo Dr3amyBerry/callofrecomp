@@ -102,6 +102,18 @@ def instruction_count(pcode: Path) -> int:
         return sum(1 for line in stream if line.startswith('I '))
 
 
+# Default translation (A/B/A/B 2026-12-21, TECNO heavy training scene: +10.5 % FPS
+# over 0.2.5; Stalingrad crossing 54.6 -> 38.75 ms). cgamex86 and uix86 go without
+# direct calls (Android compass hooks live in cgamex86).
+FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all']
+DEFAULT_PCODE2C_ARGS = {
+    'codsp': FAST + ['--fast-direct-calls'],
+    'gamex86': FAST + ['--fast-direct-calls'],
+    'cgamex86': FAST,
+    'uix86': FAST,
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--game-dir', type=Path, required=True, help='original CoD 1.5 install (private)')
@@ -113,13 +125,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--modules', nargs='+', choices=sorted(MODULES), default=list(MODULES))
     parser.add_argument('--skip-export', action='store_true', help='reuse existing <module>.pcode')
     parser.add_argument('--pcode2c-arg', action='append', default=[],
-                        help='extra pcode2c.py option (repeatable), e.g. --pcode2c-arg=--x87-virtual-stack')
+                        help='extra pcode2c.py option (repeatable), added after the defaults')
+    parser.add_argument('--no-default-args', action='store_true',
+                        help='translate without DEFAULT_PCODE2C_ARGS (the 0.2.4 plain translation)')
     args = parser.parse_args(argv)
     baselines = json.loads((ROOT / 'analysis/baselines/cod1_sp_pc_1_5.json').read_text(encoding='utf-8'))['binaries']
     args.out.mkdir(parents=True, exist_ok=True)
     report = {}
     for module in args.modules:
         pe_name, parts, entries, expected_insns = MODULES[module]
+        module_args = ([] if args.no_default_args else DEFAULT_PCODE2C_ARGS[module]) + args.pcode2c_arg
         binary = find_binary(args.game_dir, pe_name)
         if sha256(binary) != baselines[pe_name]['sha256']:
             raise SystemExit(f'{pe_name}: SHA-256 does not match the supported 1.5 baseline')
@@ -140,9 +155,9 @@ def main(argv: list[str] | None = None) -> int:
         # pcode2c derives the C identifier from the PE file name, so pass the original binary.
         subprocess.run([sys.executable, str(ROOT / 'tools/recomp/pcode2c.py'), str(pcode), str(binary),
                         '-o', str(args.out / f'{module}_recomp.c'), '--parts', str(parts),
-                        *args.pcode2c_arg], check=True)
+                        *module_args], check=True)
         report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
-                          'pcode_sha256': pcode_sha, 'pcode2c_args': args.pcode2c_arg}
+                          'pcode_sha256': pcode_sha, 'pcode2c_args': module_args}
     generated = sorted(args.out.glob('*_recomp*.c'))
     (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
     (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
