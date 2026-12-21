@@ -134,7 +134,7 @@ class EntryPointTests(unittest.TestCase):
         src = parts[0]
         fast = src[src.index("t_chunk_0_fast_spaces("):]
         self.assertEqual(stats["direct_calls"], 1)
-        self.assertIn("extern void t_chunk_1(void); recomp_depth++; recomp_miss = 0; /*@flush*/ t_chunk_1(); "
+        self.assertIn("extern void t_chunk_1(void); recomp_depth++; recomp_miss = 0; /*@flush*/ " + pcode2c.BARRIER + " t_chunk_1(); " + pcode2c.BARRIER + " "
                       "/*@reload*/ recomp_depth--; if (PC == 0x301u) { recomp_miss = 0; goto L_301; } "
                       "recomp_miss = 0; } return;", fast)
         slow = src[src.index("t_chunk_0_spaces("):src.index("t_chunk_0_fast_spaces(")]

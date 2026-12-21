@@ -512,6 +512,10 @@ def call_marker(g, mnem, ins, nxt, text):
 
 CALL_EXIT = re.compile(r'PC=0x([0-9a-f]+)u; return; /\*@call 0x([0-9a-f]+) 0x([0-9a-f]+)\*/')
 DIRECT_CALL_DEPTH = 200
+# A direct call reaches guest state through the globals R/MEM, not through the
+# caller's restrict pointers; escaping both with a memory clobber makes the
+# caller store pending writes before the call and reload after it.
+BARRIER = '__asm__ __volatile__("" : : "r"(guest_regs), "r"(guest_mem) : "memory");'
 
 
 def direct_calls(lines, ident, ci, chunk_of):
@@ -534,7 +538,7 @@ def direct_calls(lines, ident, ci, chunk_of):
         made += 1
         callee = f'{ident}_chunk_{chunk_of[target]}'
         return (f'PC=0x{target:x}u; if (recomp_depth < {DIRECT_CALL_DEPTH}) '
-                f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; /*@flush*/ {callee}(); /*@reload*/ '
+                f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; /*@flush*/ {BARRIER} {callee}(); {BARRIER} /*@reload*/ '
                 f'recomp_depth--; if (PC == 0x{ret:x}u) {{ recomp_miss = 0; goto L_{ret:x}; }} '
                 f'recomp_miss = 0; }} return;')
     return [CALL_EXIT.sub(sub, l) for l in lines], made
@@ -573,7 +577,7 @@ def promote_fast_locals(lines, ident, ci, max_offset=None):
     body = lines[start + 1:end]
     default = f'  default: {slow}(guest_regs, guest_mem); return;'
     accesses = [(m[1], int(m[2], 16), int(m[3])) for l in body for m in GUEST_ACCESS.finditer(l)]
-    uses = sum(l.count('guest_regs') for l in body)
+    uses = sum(l.replace(BARRIER, '').count('guest_regs') for l in body)
     if not accesses or uses != len(accesses) + 1 or body.count(default) != 1:
         return lines, False
     local = (lambda off: True) if max_offset is None else (lambda off: off < max_offset)
@@ -660,14 +664,14 @@ def function_unit(lines, ident, ci, lo, hi, chunk, entries, chunk_of):
                 callee = f'{ident}_chunk_{chunk_of[t]}'
                 return (f'PC=0x{t:x}u; if (recomp_depth < {DIRECT_CALL_DEPTH}) '
                         f'{{ extern void {callee}(void); recomp_depth++; recomp_miss = 0; /*@flush*/ '
-                        f'{callee}(); /*@reload*/ recomp_depth--; if (PC == 0x{call[1]:x}u) '
+                        f'{BARRIER} {callee}(); {BARRIER} /*@reload*/ recomp_depth--; if (PC == 0x{call[1]:x}u) '
                         f'{{ recomp_miss = 0; goto L_{call[1]:x}; }} recomp_miss = 0; }} return;')
             return f'{{ PC=0x{t:x}u; return; }}'
         out.append(GOTO.sub(sub, l))
     cases = [f'  case 0x{a:x}u: goto L_{a:x};' for a in sorted(inside) if a in entries or a == lo]
     text = out + ['dyn:', ' switch (PC) {', *cases, '  default: return;', ' }']
     accesses = [(m[1], int(m[2], 16), int(m[3])) for l in text for m in GUEST_ACCESS.finditer(l)]
-    uses = sum(l.count('guest_regs') for l in text)
+    uses = sum(l.replace(BARRIER, '').count('guest_regs') for l in text)
     locals_ok = bool(accesses) and uses == len(accesses)
     if locals_ok:
         touched = {o + k for _, o, n in accesses for k in range(n)}
