@@ -44,7 +44,14 @@ public final class LauncherActivity extends Activity {
 
     private static final int SAND = Color.rgb(232, 217, 168), MUTED = Color.rgb(160, 164, 140),
         ACCENT = Color.rgb(217, 100, 58), PANEL = Color.rgb(58, 67, 46), KOFI = Color.rgb(255, 94, 91);
-    private View statusDot;
+    private View statusDot, installHeader, installRow;
+    private TextView changeFiles;
+    private boolean showInstall;
+    /** Never wrap: shrink the text to fit one line instead. */
+    private static void oneLine(TextView t, int maxSp) {
+        t.setMaxLines(1);
+        t.setAutoSizeTextTypeUniformWithConfiguration(8, maxSp, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+    }
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private static GradientDrawable rounded(int fill, int radius, int stroke) {
         GradientDrawable d = new GradientDrawable();
@@ -58,6 +65,7 @@ public final class LauncherActivity extends Activity {
         if (bold) b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(rounded(fill, dp(14), 0));
         b.setStateListAnimator(null);
+        oneLine(b, sizeSp);
         return b;
     }
     private void styleOption(Button b, boolean selected) {
@@ -113,10 +121,10 @@ public final class LauncherActivity extends Activity {
         LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(14), 0, 0, 0);
         TextView title = new TextView(this); title.setText("CallofRecomp");
-        title.setTextSize(28); title.setTypeface(Typeface.DEFAULT_BOLD); title.setTextColor(SAND);
+        title.setTextSize(28); title.setTypeface(Typeface.DEFAULT_BOLD); title.setTextColor(SAND); oneLine(title, 28);
         TextView subtitle = new TextView(this);
         subtitle.setText("Call of Duty 1.5 · " + UiText.t("versión ", "version ") + appVersion());
-        subtitle.setTextColor(MUTED); subtitle.setTextSize(14);
+        subtitle.setTextColor(MUTED); subtitle.setTextSize(14); oneLine(subtitle, 14);
         titles.addView(title); titles.addView(subtitle);
         header.addView(titles);
         layout.addView(header);
@@ -157,12 +165,13 @@ public final class LauncherActivity extends Activity {
         for (int k = 0; k < 3; k++) styleOption(options[k], modes[k] == performanceMode(this));
         layout.addView(quality, spaced(-1, -2, 8));
         TextView qualityHint = new TextView(this);
-        qualityHint.setText(UiText.t("Ligero prioriza fluidez; Alta usa resolución nativa. Se aplica al iniciar.",
-                                     "Light favors smoothness; High uses native resolution. Applied at start."));
-        qualityHint.setTextColor(MUTED); qualityHint.setTextSize(12);
+        qualityHint.setText(UiText.t("Ligero: más fluido · Alta: resolución nativa",
+                                     "Light: smoother · High: native resolution"));
+        qualityHint.setTextColor(MUTED); qualityHint.setTextSize(12); oneLine(qualityHint, 12);
         layout.addView(qualityHint, spaced(-1, -2, 6));
 
-        layout.addView(section(UiText.t("Instalación", "Installation")), spaced(-1, -2, 22));
+        installHeader = section(UiText.t("Instalación", "Installation"));
+        layout.addView(installHeader, spaced(-1, -2, 22));
         choose = button(UiText.t("Elegir carpeta", "Choose folder"), PANEL, Color.WHITE, 14, false);
         choose.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 1));
@@ -170,7 +179,8 @@ public final class LauncherActivity extends Activity {
         choosePackage.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), 2));
-        layout.addView(row(choose, choosePackage), spaced(-1, -2, 8));
+        installRow = row(choose, choosePackage);
+        layout.addView(installRow, spaced(-1, -2, 8));
 
         layout.addView(section(UiText.t("Registro y ajustes", "Log and settings")), spaced(-1, -2, 22));
         Button log = button(UiText.t("Ver", "View"), PANEL, Color.WHITE, 14, false);
@@ -196,11 +206,25 @@ public final class LauncherActivity extends Activity {
         });
         layout.addView(donate, spaced(-1, dp(52), 26));
 
+        // Installed: the import buttons hide behind this link so they do not confuse.
+        changeFiles = new TextView(this);
+        changeFiles.setText(UiText.t("Cambiar archivos del juego", "Change game files"));
+        changeFiles.setTextColor(SAND); changeFiles.setTextSize(13); changeFiles.setGravity(Gravity.CENTER);
+        changeFiles.setPaintFlags(changeFiles.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        changeFiles.setPadding(0, dp(8), 0, dp(8));
+        changeFiles.setOnClickListener(v -> { showInstall = true; refresh(); });
+        layout.addView(changeFiles, spaced(-1, -2, 14));
+
         TextView footer = new TextView(this);
-        footer.setText(UiText.t("Necesitas tu propia copia de Call of Duty 1.5. La app no incluye archivos del juego.",
-                                "You need your own copy of Call of Duty 1.5. The app includes no game files."));
-        footer.setTextColor(MUTED); footer.setTextSize(12); footer.setGravity(Gravity.CENTER);
-        layout.addView(footer, spaced(-1, -2, 18));
+        footer.setText(UiText.t("Necesitas tu copia de CoD 1.5 · sin archivos del juego incluidos",
+                                "Requires your own CoD 1.5 · no game files included"));
+        footer.setTextColor(MUTED); footer.setTextSize(12); footer.setGravity(Gravity.CENTER); oneLine(footer, 12);
+        layout.addView(footer, spaced(-1, -2, 14));
+        TextView credits = new TextView(this);
+        credits.setText(UiText.t("Hecho con ♥ por Dreamy · Rigor Core", "Made with ♥ by Dreamy · Rigor Core"));
+        credits.setTextColor(SAND); credits.setTextSize(13); credits.setGravity(Gravity.CENTER);
+        credits.setTypeface(Typeface.DEFAULT_BOLD); oneLine(credits, 13);
+        layout.addView(credits, spaced(-1, -2, 6));
         setContentView(scroll); refresh();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
@@ -212,6 +236,12 @@ public final class LauncherActivity extends Activity {
                 "Import your PC installation (CoDSP.exe, the three DLLs and main with the PK3 files) or a .codpack package."));
         if (statusDot != null) statusDot.setBackground(rounded(ready ? Color.rgb(120, 200, 90) : Color.rgb(230, 170, 60), dp(6), 0));
         play.setAlpha(play.isEnabled() ? 1f : .45f);
+        boolean install = !ready || showInstall || importing;
+        if (installHeader != null) {
+            installHeader.setVisibility(install ? View.VISIBLE : View.GONE);
+            installRow.setVisibility(install ? View.VISIBLE : View.GONE);
+            changeFiles.setVisibility(install ? View.GONE : View.VISIBLE);
+        }
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);

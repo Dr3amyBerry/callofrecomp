@@ -1,17 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Original CallofRecomp mark: a sand-coloured sight reticle on olive.
-     108dp adaptive canvas; artwork stays inside the 66dp safe zone. -->
+<!-- Original CallofRecomp mark: a WWII-style steel helmet with a star,
+     sand on olive. 108dp adaptive canvas; artwork inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- outer ring -->
-    <path android:fillColor="#00000000" android:strokeColor="#E8D9A8" android:strokeWidth="4.5"
-        android:pathData="M54,32 A22,22 0 1,1 53.99,32 Z" />
-    <!-- crosshair ticks, leaving the centre open -->
-    <path android:fillColor="#00000000" android:strokeColor="#E8D9A8" android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:pathData="M54,24 L54,42 M54,66 L54,84 M24,54 L42,54 M66,54 L84,54" />
-    <!-- centre dot -->
+    <!-- shadow under the brim -->
+    <path android:fillColor="#33000000"
+        android:pathData="M24,66 Q54,76 84,66 L84,69 Q54,80 24,69 Z" />
+    <!-- dome -->
+    <path android:fillColor="#E8D9A8"
+        android:pathData="M30,63 C30,40 41,29 54,29 C67,29 78,40 78,63 Z" />
+    <!-- shading on the dome -->
+    <path android:fillColor="#D2C08A"
+        android:pathData="M54,29 C67,29 78,40 78,63 L66,63 C66,44 61,33 54,29 Z" />
+    <!-- brim -->
+    <path android:fillColor="#E8D9A8"
+        android:pathData="M22,62 Q54,70 86,62 L86,66 Q54,75 22,66 Z" />
+    <!-- strap -->
+    <path android:fillColor="#00000000" android:strokeColor="#B9A776" android:strokeWidth="2"
+        android:pathData="M33,66 Q36,78 46,80 M75,66 Q72,78 62,80" />
+    <!-- star -->
     <path android:fillColor="#D9643A"
-        android:pathData="M54,50.5 A3.5,3.5 0 1,1 53.99,50.5 Z" />
+        android:pathData="M54,38 L56.6,45.4 L64.5,45.6 L58.2,50.3 L60.5,57.8 L54,53.3 L47.5,57.8 L49.8,50.3 L43.5,45.6 L51.4,45.4 Z" />
 </vector>
