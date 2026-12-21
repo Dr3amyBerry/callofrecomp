@@ -16,6 +16,10 @@ canonical layout: those instructions are emitted a second time in canonical
 form ("slow lane", labelled L_<addr>), chaining until the next instruction
 whose fast-lane entry map is the identity.
 
+With --x87-double-slots (width 8) every slot holds a binary64 double in its
+first 8 bytes instead of an Intel binary80: moves are 8-byte copies and a
+cached value is materialized with a plain double store.
+
 Known limit: a host fault (guest memory access) in the middle of a run sees
 renamed physical slots. Translated code already elides most per-instruction
 PC stores, so fault resumption with exact x87 state was not modelled before.
@@ -73,11 +77,14 @@ class VirtualStack:
     come back quiet (exhaustively checked per exponent/sign + 20M random).
     Values not produced by arithmetic are therefore read through x87_q().
     Raw (bit) reads and every exit materialize d2f(E,10) exactly as before.
+    width 8 (double slots): slots and cached values are binary64 already,
+    so materializing is a double store and cached values are always quiet.
     """
 
-    def __init__(self, base='R', values=False):
+    def __init__(self, base='R', values=False, width=WIDTH):
         self.base = base
         self.values = values
+        self.width = width
         self.loc = list(range(8))  # logical -> physical
         self.seq = 0
         self.cache = {}   # physical -> [var, dirty, safe]
@@ -101,8 +108,8 @@ class VirtualStack:
     def materialize_code(self):
         """Store dirty cached values some logical slot still references.
         No state change: also used on conditional exit paths."""
-        live = set(self.loc)
-        return ' '.join(f'wr({self.base}+0x{SLOTS[p]:x},10,d2f({rec[0]},10));'
+        live, w = set(self.loc), self.width
+        return ' '.join(f'wr({self.base}+0x{SLOTS[p]:x},{w},d2f({rec[0]},{w}));'
                         for p, rec in sorted(self.cache.items()) if rec[1] and p in live)
 
     def phys(self, logical):
@@ -134,7 +141,7 @@ class VirtualStack:
         pending = {d: s for d, s in enumerate(self.loc) if d != s}
         if not pending:
             return ''
-        b = self.base
+        b, w = self.base, self.width
         lines = []
         while pending:
             read = set(pending.values())
@@ -144,10 +151,10 @@ class VirtualStack:
                 d = next(iter(pending))
                 self.seq += 1
                 name = f'x87v{self.seq}'
-                lines.append(f'u128 {name}=rd({b}+0x{SLOTS[d]:x},10);')
+                lines.append(f'u128 {name}=rd({b}+0x{SLOTS[d]:x},{w});')
                 pending = {e: (name if s == d else s) for e, s in pending.items()}
                 continue
             s = pending.pop(ready)
-            src = s if isinstance(s, str) else f'rd({b}+0x{SLOTS[s]:x},10)'
-            lines.append(f'wr({b}+0x{SLOTS[ready]:x},10,{src});')
+            src = s if isinstance(s, str) else f'rd({b}+0x{SLOTS[s]:x},{w})'
+            lines.append(f'wr({b}+0x{SLOTS[ready]:x},{w},{src});')
         return ' '.join(lines)

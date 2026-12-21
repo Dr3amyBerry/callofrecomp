@@ -24,7 +24,8 @@ from flag_liveness import dead_flag_writes, dead_flag_writes_module
 from temp_liveness import dead_unique_writes
 from register_liveness import dead_arch_register_writes
 from x87_virtual_stack import (VirtualStack, eligible as x87_eligible,
-                               slot_index as x87_slot, uses_stack as x87_uses)
+                               slot_index as x87_slot, touches_stack as x87_touches,
+                               uses_stack as x87_uses)
 from function_map import build_function_map, write_function_map, scan_pcode_provenance
 
 CHUNK = 1500
@@ -193,6 +194,23 @@ class Gen:
         self.x87 = None  # VirtualStack while emitting a renamed-stack instruction
         self.pre = []    # statements that must precede the current op (materialization)
         self.f_safe = False
+        self.dslots = False  # --x87-double-slots: x87 values are binary64 (see _xv)
+
+    def _xv(self, v):
+        """Double-slots x87 value: an ST slot or a 10-byte unique temporary.
+
+        Stored as a binary64 in its first 8 bytes and never a signalling NaN,
+        so it always equals f2d(<binary80 the default translation holds>,10).
+        Other 10-byte varnodes (guest memory: FLD/FSTP m80, FSAVE/FRSTOR)
+        keep raw binary80 bits and are converted at the copy.
+        """
+        return (self.dslots and v is not None and v[2] == 10
+                and (v[0] == 'u' or x87_slot(v) is not None))
+
+    def _dbase(self, v):
+        if self.x87 is not None and (k := x87_slot(v)) is not None:
+            return f'R+0x{self.x87.phys(k):x}'
+        return self._raw(v)
 
     def _xcache(self, v):
         """Cache record for a renamed slot or 10-byte temporary, else None."""
@@ -215,11 +233,17 @@ class Gen:
         rec = self._xcache(v)
         if rec is not None:
             return rec[0] if rec[2] else f'x87_q({rec[0]})'
+        if self._xv(v):
+            return f'f2d(rd({self._dbase(v)},8),8)'
         return f'f2d({self.rd(v)},{v[2]})'
 
     def rd(self, v):
         if v[0] == 'r' and v in self.reg_cache:
             return self.reg_cache[v]
+        if self._xv(v):
+            # Bit-level view of a double-slots value: the binary80 the
+            # default translation stores for it (cached values are quiet).
+            return f'd2f({self.fval(v)},10)'
         rec = self._xcache(v)
         if rec is not None and rec[1]:
             # Bit-level read: store the exact binary80 the original would hold.
@@ -239,6 +263,8 @@ class Gen:
     def wr(self, v, expr):
         if v[0] == 'r' and v in self.reg_cache:
             return f'{self.reg_cache[v]}=mask({expr},{v[2]});'
+        if self._xv(v):
+            return self._wr_xv(v, expr)
         x = self.x87
         if x is not None and x.values and (x87_slot(v) is not None or (v[0] == 'u' and v[2] == 10)) \
                 and expr.startswith('d2f(') and expr.endswith(',10)'):
@@ -258,6 +284,25 @@ class Gen:
         unique = f'T+{self.temp_offsets[off]}' if sp == 'u' and self.temp_offsets is not None else f'U+0x{off:x}'
         base = {'r': f'R+0x{off:x}', 'u': unique, 'm': f'G(0x{off:x}u)'}[sp]
         return f'wr({base},{sz},{expr});'
+
+    def _wr_xv(self, v, expr):
+        """Store to a double-slots x87 value: a double, quieted when needed."""
+        if expr.startswith('d2f(') and expr.endswith(',10)'):
+            e = expr[4:-4] if self.f_safe else f'x87_q({expr[4:-4]})'
+        else:
+            e = f'f2d({expr},10)'  # raw binary80 bits (FLD m80, FRSTOR, integer ops)
+        x = self.x87
+        if x is not None and x.values:
+            var = x.new_var()
+            rec = [var, True, True]
+            if (k := x87_slot(v)) is not None:
+                x.cache[(x.dest(k) - 0x1100) // 16] = rec
+            else:
+                x.tcache[v] = rec
+            return f'{var}={e};'
+        if x is not None and (k := x87_slot(v)) is not None:
+            return f'wr(R+0x{x.dest(k):x},8,d2f({e},8));'
+        return f'wr({self._raw(v)},8,d2f({e},8));'
 
     FLOAT_ONLY = frozenset({'FLOAT_ADD', 'FLOAT_SUB', 'FLOAT_MULT', 'FLOAT_DIV', 'FLOAT_EQUAL',
                             'FLOAT_NOTEQUAL', 'FLOAT_LESS', 'FLOAT_LESSEQUAL', 'FLOAT_NAN',
@@ -293,6 +338,12 @@ class Gen:
                     return ';'
         self.f_safe = mnem in self.QUIET_RESULT or (
             mnem == 'FLOAT2FLOAT' and ins and ins[0][2] == 4)
+        if self.dslots and not self.f_safe:
+            # Double-slots values are never signalling NaNs; only a binary64
+            # operand from elsewhere (FLD m64) can bring one in.
+            args = ins[1:] if mnem == 'CALLOTHER' else ins
+            self.f_safe = not any(v is not None and v[0] != 'c' and v[2] == 8
+                                  and not self._xv(v) for v in args)
         lazy = x is not None and mnem in self.FLOAT_ONLY
         a = self.rd(ins[0]) if ins and ins[0] and not lazy else None
         b = self.rd(ins[1]) if len(ins) > 1 and not lazy else None
@@ -306,7 +357,7 @@ class Gen:
         scmp = {'INT_SLESS': '<', 'INT_SLESSEQUAL': '<='}
         fbin = {'FLOAT_ADD': '+', 'FLOAT_SUB': '-', 'FLOAT_MULT': '*', 'FLOAT_DIV': '/'}
         fcmp = {'FLOAT_EQUAL': '==', 'FLOAT_NOTEQUAL': '!=', 'FLOAT_LESS': '<', 'FLOAT_LESSEQUAL': '<='}
-        fa = lambda i: (self.fval(ins[i]) if x is not None  # noqa: E731
+        fa = lambda i: (self.fval(ins[i]) if x is not None or self.dslots  # noqa: E731
                         else f'f2d({self.rd(ins[i])},{ins[i][2]})')
 
         if mnem == 'COPY':
@@ -387,7 +438,8 @@ class Gen:
             return self.wr(out, m(f'(u128)(__int128)ftrunc({fa(0)})'))
         if mnem == 'CALLOTHER':
             name = self.userops.get(ins[0][1], f'op{ins[0][1]}')
-            args = ', '.join(f'f2d({self.rd(v)},{v[2]})' for v in ins[1:])
+            args = ', '.join(self.fval(v) if self.dslots else f'f2d({self.rd(v)},{v[2]})'
+                             for v in ins[1:])
             if name in ('LOCK', 'UNLOCK'):
                 return ';'  # lock-prefix markers: single guest thread, nothing to do
             if name == 'rdtsc':
@@ -713,7 +765,7 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
     L_<addr> label there; its canonical copy (slow lane, after the fast lane)
     carries the label for dispatcher/branch entries and chains forward.
     """
-    vs = VirtualStack(values=values)
+    vs = VirtualStack(values=values, width=8 if getattr(g, 'dslots', False) else 10)
     slow = []
     decl_at = len(out) - 1  # before ' goto dyn;'
 
@@ -794,6 +846,32 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
         out.insert(decl_at, ' double ' + ','.join(vs.vars) + ';')
 
 
+X87_DOUBLE_SLOTS_GUARD = (
+    '#ifndef CODRECOMP_X87_DOUBLE_SLOTS',
+    '#error "translated with --x87-double-slots: build every module and the runtime '
+    'with -DCODRECOMP_X87_DOUBLE_SLOTS"',
+    '#endif')
+
+
+def check_double_slots(insns):
+    """--x87-double-slots changes how ST0..ST7 and 10-byte temporaries are
+    stored. Refuse p-code that views their bytes other than whole (MMX
+    registers alias the slots; a partial read of a 10-byte temporary would see
+    double bits). The four CoD 1.5 modules have none."""
+    for addr, _, ops in insns:
+        tens = {(v[1], v[2]) for _, o, ins in ops for v in (o, *ins)
+                if v is not None and v[0] == 'u' and v[2] == 10}
+        for _, o, ins in ops:
+            for v in (o, *ins):
+                if v is None:
+                    continue
+                if x87_touches(v) and x87_slot(v) is None:
+                    raise ValueError(f'--x87-double-slots: partial x87 register access at {addr:08x}')
+                if v[0] == 'u' and v[2] != 10 and any(
+                        v[1] < off + n and off < v[1] + v[2] for off, n in tens):
+                    raise ValueError(f'--x87-double-slots: partial 10-byte temporary at {addr:08x}')
+
+
 def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              local_temporaries: bool = True, separate_spaces: bool = True,
              eliminate_dead_flags: bool = True, eliminate_dead_temporaries: bool = False,
@@ -809,7 +887,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              fast_entry_locals: bool = False,
              fast_entry_locals_max=None,
              fast_direct_calls: bool = False,
-             function_units=()):
+             function_units=(),
+             x87_double_slots: bool = False):
     """Return ([part sources], main source, unsupported ops).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
@@ -819,7 +898,12 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
         raise ValueError('--x87-value-cache requires --x87-virtual-stack')
     if x87_virtual_stack and cache_hot_registers:
         raise ValueError('--x87-virtual-stack excludes register cache and shift outlining')
+    if x87_double_slots and cache_hot_registers:
+        raise ValueError('--x87-double-slots excludes --cache-hot-registers')
     g = Gen(userops)
+    if x87_double_slots:
+        check_double_slots(insns)
+        g.dslots = True
     # Silent per-module fallback could mix local writers with another module's
     # global readers. Refuse instead; diagnostic global storage must be selected
     # consistently for all linked modules when such dependencies exist.
@@ -847,7 +931,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                if fast_entry_chunks is not None else set())
     fast_total = fast_kept = fast_done = 0
     header = [f'// Generated by tools/recomp/pcode2c.py from {name}. Do not commit.',
-              '#include "recomp_rt.h"', '']
+              '#include "recomp_rt.h"', *(X87_DOUBLE_SLOTS_GUARD if x87_double_slots else ()), '']
     bodies = [list(header) for _ in range(parts)]
     module_dead = (dead_flag_writes_module(chunks)
                    if module_flag_liveness and eliminate_dead_flags else None)
@@ -995,7 +1079,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     out.append('};')
     out.append(f'const recomp_module recomp_module_{ident} = {{"{name}", 0x{pe.image_base:x}u, '
                f'0x{pe.size_of_image:x}u, 0x{pe.image_base + pe.entry_rva:x}u, chunks, {len(chunks)}, '
-               f'imports, exports}};')
+               f'imports, exports' + (', &recomp_x87_double_slots_abi' if x87_double_slots else '') + '};')
     if stats is not None:
         stats.update(fast_chunks=fast_done, fast_entries=fast_kept, fast_instructions=fast_total)
         if fast_entry_locals:
@@ -1039,6 +1123,10 @@ def main() -> int:
     ap.add_argument('--x87-value-cache', action='store_true',
                     help='EXPERIMENT (needs --x87-virtual-stack): keep x87 values as binary64 '
                          'inside renamed runs; signalling NaNs re-quieted exactly; OFF')
+    ap.add_argument('--x87-double-slots', action='store_true',
+                    help='EXPERIMENT: store ST0..ST7 and 10-byte x87 temporaries as binary64 '
+                         '(binary80 only at FLD/FSTP m80 and FSAVE/FRSTOR); ALL modules and the '
+                         'runtime (-DCODRECOMP_X87_DOUBLE_SLOTS) must agree; OFF')
     ap.add_argument('--fast-entry-chunks', metavar='all|N,N,...',
                     help='EXPERIMENT: add a second translation of these chunks whose dispatch '
                          'switch lists only real entries (other PCs use the complete chunk); '
@@ -1087,6 +1175,8 @@ def main() -> int:
                  'and local temporary layout')
     if args.x87_virtual_stack and args.cache_hot_registers:
         ap.error('--x87-virtual-stack excludes --cache-hot-registers')
+    if args.x87_double_slots and args.cache_hot_registers:
+        ap.error('--x87-double-slots excludes --cache-hot-registers')
     if args.module_flag_liveness and args.keep_dead_flags:
         ap.error('--module-flag-liveness conflicts with --keep-dead-flags')
     insns, userops, funcs = parse(args.pcode)
@@ -1127,7 +1217,8 @@ def main() -> int:
                                              fast_entry_locals=args.fast_entry_locals,
                                              fast_entry_locals_max=args.fast_entry_locals_max,
                                              fast_direct_calls=args.fast_direct_calls,
-                                             function_units=units)
+                                             function_units=units,
+                                             x87_double_slots=args.x87_double_slots)
     if args.parts == 1:
         args.out.write_text(bodies[0] + main_src.split('\n', 3)[3])  # drop the repeated header
         files = [args.out]
