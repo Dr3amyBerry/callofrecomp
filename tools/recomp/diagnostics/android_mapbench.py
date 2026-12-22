@@ -130,8 +130,12 @@ class Bench:
         self.wait(lambda t: '--- Common Initialization Complete ---' in t, 120, 'init')
         time.sleep(6)
         if self.load:
-            # Main menu -> Load game -> newest save (the fixture just pushed), as the
-            # A/B runner does for the training save.
+            # Wait until the menu runs steadily (as the A/B runner does): taps sent
+            # earlier are lost.
+            self.wait(lambda t: len(rows := FRAME.findall(t)) >= 5
+                      and all(float(f) > 40 for f, _ in rows[-5:]), 120, 'steady menu')
+            # Main menu -> Continue -> the last save (g_lastSaveGame in the fixture
+            # config), as the A/B runner does for the training save.
             self.adb('shell', 'input', 'tap', '1690', '420')
             time.sleep(3)
             self.adb('shell', 'input', 'tap', '1040', '536')
