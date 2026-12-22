@@ -122,6 +122,13 @@ FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
 
 
+def hle_registry(module: str) -> dict:
+    """{unit start: hle.HleUnit} that `fnlevel.py patch` applies to MODULE (tools/recomp/hle)."""
+    sys.path.insert(0, str(ROOT / 'tools/recomp'))
+    import hle
+    return hle.registry(module)
+
+
 def read_hex_list(path: Path) -> list[str]:
     if not path.is_file():
         return []
@@ -137,8 +144,14 @@ def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool) -> 
     if full:  # swept functions that passed only the conservative differential check
         excluded |= set(read_hex_list(listing.with_name(f'fnlevel_all_{module}_noabi.txt')))
     return units, excluded
+UI_ASPECT_HOOKS = ['--entry-hook=0x4cd300=codsp_ui_aspect_stretch_pic',
+                   '--entry-hook=0x4cd540=codsp_ui_aspect_gradient_pic',
+                   '--entry-hook=0x4cd740=codsp_ui_aspect_rotated_pic',
+                   '--entry-hook=0x4cda10=codsp_ui_aspect_quad']
 DEFAULT_PCODE2C_ARGS = {
-    'codsp': FAST + ['--fast-direct-calls'],
+    # UI_ASPECT_HOOKS: all 2D (stretch, gradient, rotated pics and quads) drawn in a
+    # centred 4:3 area (runtime guest.c codsp_ui_aspect_*; switch: profile/ui_aspect).
+    'codsp': FAST + ['--fast-direct-calls'] + UI_ASPECT_HOOKS,
     'gamex86': FAST + ['--fast-direct-calls'],
     'cgamex86': FAST,
     'uix86': FAST,
@@ -170,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='bisecting: comma list of modules that use the swept lists (others keep the hot lists)')
     parser.add_argument('--fnlevel-list', action='append', default=[], metavar='MODULE=FILE',
                         help='bisecting: use this comma-separated function list for MODULE (no-ABI exclusions still apply)')
+    parser.add_argument('--no-hle', dest='hle', action='store_false',
+                        help='fnlevel units without the hand-written C of tools/recomp/hle/<module>.py '
+                             '(the default applies it to the units it covers)')
     parser.add_argument('--no-default-args', action='store_true',
                         help='translate without DEFAULT_PCODE2C_ARGS (the 0.2.4 plain translation)')
     args = parser.parse_args(argv)
@@ -200,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run([sys.executable, str(ROOT / 'tools/recomp/pcode2c.py'), str(pcode), str(binary),
                         '-o', str(args.out / f'{module}_recomp.c'), '--parts', str(parts),
                         *module_args], check=True)
-        units = []
+        units, hle_units = [], []
         use_all = args.fnlevel_all or module in args.fnlevel_all_modules.split(',')
         lists = dict(FNLEVEL_ALL if use_all else FNLEVEL_FUNCTIONS)
         for item in args.fnlevel_list:
@@ -220,12 +236,15 @@ def main(argv: list[str] | None = None) -> int:
                                     '--pe', str(binary), '--functions', f'@{listing}', '--c-dir', str(args.out),
                                     *(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
                                     *(['--abi-flags'] if abi else []),
+                                    *([] if args.hle else ['--no-hle']),
                                     *([] if '--fast-direct-calls' in module_args else ['--no-direct-calls'])],
                                    check=True, stdout=subprocess.DEVNULL)
-            print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags)',
-                  flush=True)
+            hle_units = sorted(f'{lo:x}' for lo in hle_registry(module) if f'{lo:x}' in units) if args.hle else []
+            print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags, '
+                  f'{len(hle_units)} with HLE)', flush=True)
         report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
-                          'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units}
+                          'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units,
+                          'hle_units': hle_units}
     generated = sorted(args.out.glob('*_recomp*.c'))
     (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
     (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
