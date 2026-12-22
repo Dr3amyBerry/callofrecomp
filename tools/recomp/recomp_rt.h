@@ -311,6 +311,10 @@ void module_register_available(const recomp_module *m, const char *path);  // fo
 const char *module_available_path(const char *name, const recomp_module **out);
 const recomp_module *module_loaded_at(uint32_t base);
 extern uint32_t guest_main_base;
+// 2D aspect correction (runtime/ui_aspect.h): on unless disabled here or by
+// CODRECOMP_UI_ASPECT=0; touch X 0..65535 -> virtual 640-unit menu X.
+void guest_configure_ui_aspect(int enabled);
+int guest_ui_aspect_virtual_x(int x);
 extern const thunk_def kernel32_thunks[];
 extern const char *guest_command_line;
 void shim_set_last_error(uint32_t error);

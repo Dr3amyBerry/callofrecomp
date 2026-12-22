@@ -17,7 +17,9 @@ static int menu_pointer(int x, int y, int *dx, int *dy) {
     // 0x401C0470/74 are clamped to 640x480 by the original 0x4000C660.
     // Read the current UI position so warping, resize and physical mouse input
     // cannot leave a stale touch origin or apply gameplay mouse sensitivity.
-    *dx = x * 640 / 65535 - (int)mem32(0x401C0470u);
+    // X follows the 2D aspect correction (ui_aspect.h): menus are drawn in
+    // a centred 4:3 area on wide buffers, so a touch maps into that area.
+    *dx = guest_ui_aspect_virtual_x(x) - (int)mem32(0x401C0470u);
     *dy = y * 480 / 65535 - (int)mem32(0x401C0474u);
     // Deliver through IN_MouseMove / VM_Call, which owns the syscall VM context.
     // Calling vmMain directly here would bypass that context during hover.

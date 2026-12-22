@@ -570,6 +570,49 @@ DIRECT_CALL_DEPTH = 200
 BARRIER = '__asm__ __volatile__("" : : "r"(guest_regs), "r"(guest_mem) : "memory");'
 
 
+def insert_entry_hooks(lines, hooks, spaces):
+    """Call a runtime C function every time execution enters label L_<addr>.
+
+    hooks: {guest address: C function name}. The call sits right after the
+    label, so it runs on every path into that instruction: dispatcher, direct
+    chunk calls, intra-chunk gotos and fnlevel calls into the chunk. It is
+    written like a direct call: registers kept in locals are flushed before
+    (/*@flush*/) and reloaded after (/*@reload*/), and the barrier makes the
+    compiler store pending guest writes and reload guest RAM. The hook gets
+    the global spaces (R, MEM), so the restrict-pointer accounting of
+    promote_fast_locals/function_unit (uses of guest_regs) is unchanged.
+    """
+    if not hooks:
+        return lines
+    out = []
+    for line in lines:
+        out.append(line)
+        m = LABEL.match(line)
+        fn = hooks.get(int(m[1], 16)) if m else None
+        if fn is None:
+            continue
+        decl = f'extern void {fn}(uint8_t *, uint8_t *);'
+        if spaces:
+            out.append(f' {{ {decl} /*@flush*/ {BARRIER} {fn}(R, MEM); {BARRIER} /*@reload*/ }}')
+        else:
+            out.append(f' {{ {decl} {fn}(R, MEM); }}')
+    return out
+
+
+def parse_entry_hooks(specs):
+    """['0x4cd300=guest_fn', ...] -> {0x4cd300: 'guest_fn'}."""
+    hooks = {}
+    for spec in specs or ():
+        addr, sep, fn = spec.partition('=')
+        if not sep or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', fn):
+            raise ValueError(f'--entry-hook expects ADDR=c_function, got {spec!r}')
+        a = int(addr, 16)
+        if a in hooks and hooks[a] != fn:
+            raise ValueError(f'--entry-hook: two functions for 0x{a:x}')
+        hooks[a] = fn
+    return hooks
+
+
 def direct_calls(lines, ident, ci, chunk_of):
     """Call the target chunk directly and continue at the return address (step 3).
 
@@ -888,8 +931,11 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              fast_entry_locals_max=None,
              fast_direct_calls: bool = False,
              function_units=(),
-             x87_double_slots: bool = False):
+             x87_double_slots: bool = False,
+             entry_hooks=None):
     """Return ([part sources], main source, unsupported ops).
+
+    entry_hooks: {guest address: C function name}; see insert_entry_hooks.
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
     additional translation dispatching only real entries (see fast_chunk_copy).
@@ -920,6 +966,12 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     if fast_direct_calls and fast_entry_chunks is None:
         raise ValueError('fast direct calls require fast entry chunks')
     g.call_markers = fast_direct_calls
+    if entry_hooks:
+        known = {addr for addr, _, _ in insns}
+        missing = sorted(a for a in entry_hooks if a not in known)
+        if missing:
+            raise ValueError('--entry-hook address is not an instruction: '
+                             + ', '.join(f'0x{a:x}' for a in missing))
     if function_units and fast_entry_chunks is None:
         raise ValueError('function units require fast entry chunks')
     chunk_of = ({addr: i // CHUNK for i, (addr, _, _) in enumerate(insns)}
@@ -1041,7 +1093,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
             body.append('#undef GR')
             body.append(f'void {ident}_chunk_{ci}(void) {{ '
                         f'{ident}_chunk_{ci}_spaces(R, MEM); }}')
-            out[start:] = body
+            out[start:] = insert_entry_hooks(body, entry_hooks, True)
             if fast_entry_chunks == 'all' or (fast_entry_chunks is not None and ci in fast_entry_chunks):
                 fast, kept = fast_chunk_copy(out[start:], ident, ci, entries)
                 if fast_direct_calls:
@@ -1061,6 +1113,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 fast_done += 1
                 fast_kept += kept
                 fast_total += len(chunk)
+        elif entry_hooks:
+            out[start:] = insert_entry_hooks(out[start:], entry_hooks, False)
     out = list(header)
     out.extend(f'void {ident}_chunk_{ci}(void);' for ci in range(len(chunks)))
     out.append('static const recomp_chunk chunks[] = {')
@@ -1142,10 +1196,18 @@ def main() -> int:
     ap.add_argument('--function-units', metavar='ADDR[,ADDR]',
                     help='PROTOTYPE (needs --fast-entry-chunks): translate these guest functions as '
                          'whole C functions with registers in locals; each ends at the next function entry')
+    ap.add_argument('--entry-hook', action='append', default=[], metavar='ADDR=c_function',
+                    help='call c_function(R, MEM) whenever execution enters the instruction at '
+                         'ADDR (hex), in every translation of it (repeatable); the runtime '
+                         'must define the function')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
     args = ap.parse_args()
+    try:
+        entry_hooks = parse_entry_hooks(args.entry_hook)
+    except ValueError as error:
+        ap.error(str(error))
     dead_temp_parts = None
     if args.dead_temp_parts:
         if not args.prune_dead_temporaries:
@@ -1218,7 +1280,8 @@ def main() -> int:
                                              fast_entry_locals_max=args.fast_entry_locals_max,
                                              fast_direct_calls=args.fast_direct_calls,
                                              function_units=units,
-                                             x87_double_slots=args.x87_double_slots)
+                                             x87_double_slots=args.x87_double_slots,
+                                             entry_hooks=entry_hooks)
     if args.parts == 1:
         # drop the repeated header (comment, include, guard if any, blank line)
         skip = 3 + (len(X87_DOUBLE_SLOTS_GUARD) if args.x87_double_slots else 0)

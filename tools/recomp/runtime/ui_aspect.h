@@ -1,0 +1,136 @@
+// 2D aspect correction for CoD 1.5 on screens wider than 4:3.
+//
+// Menus, text and HUD are authored on a virtual 640x480 canvas that the game
+// stretches over the whole render buffer. The renderer back end receives
+// every 2D quad in buffer pixels; this header compresses X towards the screen
+// centre so the canvas occupies a centred 4:3 area:
+//     s = (4/3) / (W/H),  x' = cx + (x - cx) * s,  cx = W/2.
+// Y, texture coordinates, colours and every 3D command are never touched.
+//
+// Quads that span the whole width (fades, full-screen backgrounds, the
+// screen-capture blend) stay as they are. An edge that lies on the left or
+// right border of the screen (within one pixel) also stays there, so
+// overlays built from border-anchored pieces (scope side bars, letterbox)
+// still close the gap between the 4:3 area and the border.
+//
+// Command layouts of the CoDSP 1.5 render command list (RB_ExecuteRenderCommands
+// at 0x004cea70), byte offsets from the command start, floats unless noted:
+//   2 stretch pic     [id, shader, x, y, w, h, s1, t1, s2, t2]   -> 0x004cd300 (x,y,w,h pushed)
+//   3 gradient pic    [.., x@8, y@0xc, w@0x10, h@0x14, s/t@0x18..0x24, rgba@0x28], 0x30 bytes -> 0x004cd540 (EDI)
+//   4 rotated pic     [.., x@8, y@0xc, w@0x10, h@0x14, s/t, angle@0x28], 0x2c bytes  -> 0x004cd740 (EDI)
+//   5 explicit quad   [.., 4 x,y pairs @8..0x24, 4 s,t pairs @0x28..0x44], 0x48 bytes -> 0x004cda10 (EDI)
+//   6 text            [.., x, y, font, scale, rgba, ...] virtual 640x480 units; each glyph
+//                     goes through 0x004cdc10 (to pixels) and then 0x004cd300.
+//  10 capture blend   full-screen quad drawn through 0x004cd300.
+#ifndef CODRECOMP_UI_ASPECT_H
+#define CODRECOMP_UI_ASPECT_H
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct {
+    float width, height, centre, scale;  // scale 0: no correction
+} ui_aspect;
+
+static inline ui_aspect ui_aspect_for(int width, int height) {
+    ui_aspect a = {(float)width, (float)height, 0.5f * (float)width, 0.0f};
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return a;
+    double s = (4.0 / 3.0) * (double)height / (double)width;
+    if (s > 0.2 && s < 0.9999) a.scale = (float)s;
+    return a;
+}
+
+static inline int ui_aspect_active(const ui_aspect *a) { return a->scale > 0.0f; }
+
+static inline float ui_aspect_map(const ui_aspect *a, float x) {
+    return a->centre + (x - a->centre) * a->scale;
+}
+
+static inline int ui_aspect_full_width(const ui_aspect *a, float lo, float hi) {
+    return lo <= 1.0f && hi >= a->width - 1.0f;
+}
+
+// One X coordinate: border-anchored edges stay, the rest is compressed.
+static inline float ui_aspect_edge(const ui_aspect *a, float x) {
+    if (fabsf(x) <= 1.0f || fabsf(x - a->width) <= 1.0f) return x;
+    return ui_aspect_map(a, x);
+}
+
+// Axis-aligned quad from x to x + w (w may be negative for mirrored pics).
+static inline int ui_aspect_span(const ui_aspect *a, float *x, float *w) {
+    if (!ui_aspect_active(a) || !isfinite(*x) || !isfinite(*w)) return 0;
+    const float x0 = *x, x1 = *x + *w;
+    if (ui_aspect_full_width(a, fminf(x0, x1), fmaxf(x0, x1))) return 0;
+    const float n0 = ui_aspect_edge(a, x0), n1 = ui_aspect_edge(a, x1);
+    *x = n0;
+    *w = n1 - n0;
+    return 1;
+}
+
+// Rotated pic: the back end rotates the w x h box about its centre in pixel
+// space, so narrowing w (not the rotated corners) keeps the picture round.
+static inline int ui_aspect_rotated(const ui_aspect *a, float *x, float *w) {
+    if (!ui_aspect_active(a) || !isfinite(*x) || !isfinite(*w)) return 0;
+    const float x0 = *x, x1 = *x + *w;
+    if (ui_aspect_full_width(a, fminf(x0, x1), fmaxf(x0, x1))) return 0;
+    *x = ui_aspect_map(a, x0);
+    *w = *w * a->scale;
+    return 1;
+}
+
+static inline float ui_aspect_ld(const uint8_t *p) { float v; memcpy(&v, p, sizeof v); return v; }
+static inline void ui_aspect_st(uint8_t *p, float v) { memcpy(p, &v, sizeof v); }
+
+// x at p, w at p + width_offset (stack arguments of 0x004cd300, commands 3/4).
+static inline int ui_aspect_rewrite_span(const ui_aspect *a, uint8_t *p,
+                                         unsigned width_offset, int rotated) {
+    float x = ui_aspect_ld(p), w = ui_aspect_ld(p + width_offset);
+    if (!(rotated ? ui_aspect_rotated(a, &x, &w) : ui_aspect_span(a, &x, &w))) return 0;
+    ui_aspect_st(p, x);
+    ui_aspect_st(p + width_offset, w);
+    return 1;
+}
+
+// Command 5: four vertices with explicit coordinates.
+static inline int ui_aspect_rewrite_quad(const ui_aspect *a, uint8_t *cmd) {
+    if (!ui_aspect_active(a)) return 0;
+    float x[4], lo = INFINITY, hi = -INFINITY;
+    for (int k = 0; k < 4; k++) {
+        x[k] = ui_aspect_ld(cmd + 8 + 8 * k);
+        if (!isfinite(x[k])) return 0;
+        lo = fminf(lo, x[k]);
+        hi = fmaxf(hi, x[k]);
+    }
+    if (ui_aspect_full_width(a, lo, hi)) return 0;
+    for (int k = 0; k < 4; k++) ui_aspect_st(cmd + 8 + 8 * k, ui_aspect_edge(a, x[k]));
+    return 1;
+}
+
+enum { UI_CMD_STRETCH_PIC = 2, UI_CMD_GRADIENT_PIC = 3, UI_CMD_ROTATED_PIC = 4, UI_CMD_QUAD = 5 };
+
+// Rewrite one render command in place (ids 3, 4, 5). Returns 1 when changed.
+static inline int ui_aspect_rewrite_command(const ui_aspect *a, uint8_t *cmd) {
+    uint32_t id;
+    memcpy(&id, cmd, sizeof id);
+    switch (id) {
+    case UI_CMD_GRADIENT_PIC: return ui_aspect_rewrite_span(a, cmd + 8, 8, 0);
+    case UI_CMD_ROTATED_PIC: return ui_aspect_rewrite_span(a, cmd + 8, 8, 1);
+    case UI_CMD_QUAD: return ui_aspect_rewrite_quad(a, cmd);
+    default: return 0;
+    }
+}
+
+// Touch position 0..65535 across the buffer -> virtual 640-unit X of the
+// compressed canvas (the inverse of ui_aspect_map), clamped to 0..640.
+static inline int ui_aspect_virtual_x(const ui_aspect *a, int x) {
+    if (!ui_aspect_active(a)) return x * 640 / 65535;
+    double u = 0.5 + ((double)x / 65535.0 - 0.5) / a->scale;
+    double v = floor(u * 640.0);
+    return v < 0.0 ? 0 : v > 640.0 ? 640 : (int)v;
+}
+
+// Stretch pic emitter 0x004cd300(x, y, w, h, ...): args = ESP + 4.
+static inline int ui_aspect_rewrite_stretch_args(const ui_aspect *a, uint8_t *args) {
+    return ui_aspect_rewrite_span(a, args, 8, 0);
+}
+#endif

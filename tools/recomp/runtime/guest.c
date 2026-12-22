@@ -13,9 +13,7 @@
 static int native_x87_enabled;
 static struct sigaction native_previous_segv,native_previous_bus;
 #endif
-#ifdef __ANDROID__
-#include "compass_markers.h"
-#endif
+#include "ui_aspect.h"
 #if defined(CODRECOMP_HOT_X87_FASTPATH)
 #include "hot_x87_transform.h"
 #endif
@@ -671,72 +669,80 @@ int module_load(const recomp_module *m, const char *path) {
 
 // ---------------------------------------------------------------- execution
 
-#ifdef __ANDROID__
-// Enabled only when Android has generated its *matching* private HUD overlay.
-// With a 4:3 or unrecognized HUD, keep the original marker positions.
-static float compass_marker_horizontal;
-static unsigned compass_marker_log_flags;
+// ------------------------------------------------- 2D aspect (ui_aspect.h)
+// pcode2c --entry-hook calls these at the entry of the CoDSP 1.5 back-end
+// 2D emitters, on every path (dispatcher, direct chunk calls, fnlevel). They
+// change only X positions/widths of 2D quads in guest memory, before the
+// emitter reads them. CODRECOMP_UI_ASPECT=0 turns the correction off.
+#define CODSP_VID_WIDTH 0x015347c4u   // glConfig.vidWidth (int)
+#define CODSP_VID_HEIGHT 0x015347c8u  // glConfig.vidHeight (int)
+#define REG_EDI 0x1cu
+static int ui_aspect_enabled = -1;
 
-void guest_configure_compass_markers(int width, int height, int overlay_ready) {
-    compass_marker_horizontal = compass_marker_factor(width, height, overlay_ready);
-    compass_marker_log_flags = 0;
-}
+void guest_configure_ui_aspect(int enabled) { ui_aspect_enabled = enabled != 0; }
 
-static void guest_project_compass_marker(uint32_t esp, unsigned arg_start,
-                                         unsigned log_bit, int physical_pixels) {
-    // One stack frame: return address, optionally syscall opcode, then
-    // float x,y,w,h. Called only from original CoD 1.5 pointer functions.
-    if (esp > UINT32_MAX - arg_start - 12) return;
-    const uint32_t xa = esp + arg_start, wa = xa + 8;
-    if (!guest_committed(xa) || !guest_committed(wa) ||
-        !guest_committed(0x3012a948u)) return;
-    compass_marker_rect mark;
-    uint32_t old_x = mem32(xa), old_y = mem32(xa + 4);
-    uint32_t old_w = mem32(wa), old_h = mem32(wa + 4);
-    uint32_t scale_bits = mem32(0x3012a948u);
-    float zoom;
-    memcpy(&mark.x, &old_x, sizeof old_x);
-    memcpy(&mark.y, &old_y, sizeof old_y);
-    memcpy(&mark.width, &old_w, sizeof old_w);
-    memcpy(&mark.height, &old_h, sizeof old_h);
-    memcpy(&zoom, &scale_bits, sizeof zoom);
-    if (physical_pixels) {
-        // The direct 0x4b objective-star syscall pre-scales to viewport
-        // pixels inside cgame; the other sprite helpers take virtual units.
-        if (!guest_committed(0x300fe9a0u) ||
-            !guest_committed(0x300fe9a4u)) return;
-        uint32_t x_bits = mem32(0x300fe9a0u), y_bits = mem32(0x300fe9a4u);
-        float sx, sy;
-        memcpy(&sx, &x_bits, sizeof sx);
-        memcpy(&sy, &y_bits, sizeof sy);
-        if (!compass_marker_project_pixels(&mark,
-                compass_marker_horizontal, zoom, sx, sy)) return;
-    } else if (!compass_marker_project(&mark, compass_marker_horizontal, zoom))
-        return;
-    uint32_t new_x, new_y, new_w;
-    memcpy(&new_x, &mark.x, sizeof new_x);
-    memcpy(&new_y, &mark.y, sizeof new_y);
-    memcpy(&new_w, &mark.width, sizeof new_w);
-    wr(G(xa), 4, new_x);
-    wr(G(xa + 4), 4, new_y);
-    wr(G(wa), 4, new_w);
-    if (!(compass_marker_log_flags & log_bit)) {
-        compass_marker_log_flags |= log_bit;
-        float raw_w, raw_h;
-        memcpy(&raw_w, &old_w, sizeof raw_w);
-        memcpy(&raw_h, &old_h, sizeof raw_h);
-        float xscale=0.0f, yscale=0.0f;
-        if (guest_committed(0x300fe9a0u) && guest_committed(0x300fe9a4u)) {
-            uint32_t xb=mem32(0x300fe9a0u), yb=mem32(0x300fe9a4u);
-            memcpy(&xscale, &xb, sizeof xscale);
-            memcpy(&yscale, &yb, sizeof yscale);
-        }
-        fprintf(stdout, "codrecomp: compass marker projected call=0x%08x factor=%.5f zoom=%.3f physical=%d sizes=%.3fx%.3f -> %.3fx%.3f scale=%.3f,%.3f\n",
-                mem32(esp), compass_marker_horizontal, zoom, physical_pixels,
-                raw_w, raw_h, mark.width, mark.height, xscale, yscale);
+static int ui_aspect_current(ui_aspect *a) {
+    if (ui_aspect_enabled < 0) {
+        const char *v = getenv("CODRECOMP_UI_ASPECT");
+        ui_aspect_enabled = !(v && v[0] == '0');
     }
+    if (!ui_aspect_enabled || !MEM || !guest_committed(CODSP_VID_WIDTH)) return 0;
+    *a = ui_aspect_for((int)mem32(CODSP_VID_WIDTH), (int)mem32(CODSP_VID_HEIGHT));
+    static float logged_width = -1.0f, logged_height = -1.0f;
+    if (a->width != logged_width || a->height != logged_height) {
+        logged_width = a->width;
+        logged_height = a->height;
+        fprintf(stdout, "codrecomp: 2D aspect %s (%.0fx%.0f, x scale %.5f)\n",
+                ui_aspect_active(a) ? "corrected" : "unchanged",
+                a->width, a->height, a->scale);
+    }
+    return ui_aspect_active(a);
 }
-#endif
+
+// Guest range [addr, addr + size) inside committed memory.
+static int ui_aspect_guest_span(uint32_t addr, uint32_t size) {
+    return addr <= UINT32_MAX - size && guest_committed(addr) &&
+           guest_committed(addr + size - 1);
+}
+
+// 0x004cd300 (x, y, w, h, s1, t1, s2, t2, color*): cdecl, x at ESP+4.
+// Callers: stretch-pic command 2, every text glyph (via 0x004cdc10) and the
+// full-screen capture blend (command 10, left unchanged as full width).
+void codsp_ui_aspect_stretch_pic(uint8_t *regs, uint8_t *mem) {
+    ui_aspect a;
+    if (!ui_aspect_current(&a)) return;
+    uint32_t esp;
+    memcpy(&esp, regs + REG_ESP, sizeof esp);
+    if (esp > UINT32_MAX - 4u || !ui_aspect_guest_span(esp + 4u, 16u)) return;
+    ui_aspect_rewrite_stretch_args(&a, mem + esp + 4u);
+}
+
+// 0x004cd540 / 0x004cd740 / 0x004cda10 read their command through EDI.
+static void ui_aspect_command(uint8_t *regs, uint8_t *mem, uint32_t id, uint32_t size) {
+    ui_aspect a;
+    if (!ui_aspect_current(&a)) return;
+    uint32_t edi;
+    memcpy(&edi, regs + REG_EDI, sizeof edi);
+    if (!ui_aspect_guest_span(edi, size) || mem32(edi) != id) return;
+    ui_aspect_rewrite_command(&a, mem + edi);
+}
+void codsp_ui_aspect_gradient_pic(uint8_t *regs, uint8_t *mem) {
+    ui_aspect_command(regs, mem, UI_CMD_GRADIENT_PIC, 0x30u);
+}
+void codsp_ui_aspect_rotated_pic(uint8_t *regs, uint8_t *mem) {
+    ui_aspect_command(regs, mem, UI_CMD_ROTATED_PIC, 0x2cu);
+}
+void codsp_ui_aspect_quad(uint8_t *regs, uint8_t *mem) {
+    ui_aspect_command(regs, mem, UI_CMD_QUAD, 0x48u);
+}
+
+// Touch/menu pointer: horizontal position 0..65535 across the buffer ->
+// virtual 640 units, inverting the compression while it is active.
+int guest_ui_aspect_virtual_x(int x) {
+    ui_aspect a;
+    if (!ui_aspect_current(&a)) return x * 640 / 65535;
+    return ui_aspect_virtual_x(&a, x);
+}
 
 void guest_run(void) {
 #if defined(CODRECOMP_DISPATCH_ENTRY_CACHE)
@@ -755,16 +761,6 @@ void guest_run(void) {
         if (PC >= THUNK_BASE && PC < THUNK_BASE + 16 * THUNK_MAX) {
             thunk_slot *t = &thunks[(PC - THUNK_BASE) / 16];
             uint32_t esp = reg32(REG_ESP), ret = mem32(esp);
-#ifdef __ANDROID__
-            // Objective-star sprite uses engine syscall #0x4b after
-            // cgame's 0x3001cf3a CALLIND (return 0x3001cf40). Do not confuse
-            // it with the preceding 0x4a color syscall at 0x3001ced4.
-            // Correct only the target sprite's temporary draw arguments.
-            if (compass_marker_horizontal > 0.0f &&
-                ret == 0x3001cf40u && mem32(esp + 4) == 0x4bu &&
-                module_loaded_at(0x30000000u))
-                guest_project_compass_marker(esp, 8, 4u, 1);
-#endif
             uint64_t sample = profile_begin();
             set_reg32(REG_EAX, t->fn(esp));
             profile_end(4096 + (unsigned)(t - thunks), sample);
@@ -772,26 +768,6 @@ void guest_run(void) {
             PC = ret;
             continue;
         }
-#ifdef __ANDROID__
-        // The single-player cgame gets its native engine syscall callback
-        // through dllEntry and stores it at this verified 1.5 address.
-        // Unlike a host thunk, the pointer normally leads to *recompiled*
-        // CoDSP guest code. The earlier thunk-only star fix therefore did
-        // not run: recognize the exact return PC of the objective-star
-        // CALLIND at the engine callback ENTRY, before its 0x4b draw call.
-        // Check the target first to avoid inspecting the stack for other
-        // engine functions or altering normal sprite drawing.
-        if (compass_marker_horizontal > 0.0f && PC < 0x01000000u &&
-            guest_committed(0x300657e8u) &&
-            PC == mem32(0x300657e8u) && PC != 0 &&
-            module_loaded_at(0x30000000u)) {
-            uint32_t esp = reg32(REG_ESP);
-            if (esp <= UINT32_MAX - 44u &&
-                guest_committed(esp) && guest_committed(esp + 40u) &&
-                mem32(esp) == 0x3001cf40u && mem32(esp + 4u) == 0x4bu)
-                guest_project_compass_marker(esp, 8u, 4u, 1);
-        }
-#endif
 #ifdef CODRECOMP_CFG14_GEOM_REGION
         // Phase14C: this sole CFG LEADER has passed the independent original
         // CoDSP 1.5 x86 oracle. Interior PCs, unrecognized modules and any
@@ -816,23 +792,6 @@ void guest_run(void) {
         if (PC == 0x005061b0u && module_loaded_at(0x00400000u) &&
             codsp_hot_transform_5061b0(R, MEM, &PC))
             continue;
-#endif
-#ifdef __ANDROID__
-        // CoD 1.5 cgame draws green allies and tank indicators by calling
-        // the original rotated-sprite helper at 0x30012260, and a secondary
-        // objective pulse via 0x30012200. The saved call-return addresses
-        // below are exact original instructions, not function-wide guesses.
-        if (compass_marker_horizontal > 0.0f &&
-            (PC == 0x30012260u || PC == 0x30012200u) &&
-            module_loaded_at(0x30000000u)) {
-            uint32_t esp = reg32(REG_ESP), caller = mem32(esp);
-            if (PC == 0x30012260u && caller == 0x3000d971u)
-                guest_project_compass_marker(esp, 4, 1u, 0); // allies
-            else if (PC == 0x30012260u && caller == 0x3000df4fu)
-                guest_project_compass_marker(esp, 4, 2u, 0); // tanks
-            else if (PC == 0x30012200u && caller == 0x3001d0b7u)
-                guest_project_compass_marker(esp, 4, 8u, 0); // objective pulse
-        }
 #endif
 #if defined(CODRECOMP_DISPATCH_ENTRY_CACHE)
         int found = dispatch_index_find_entry(&code_index, all_chunks,
