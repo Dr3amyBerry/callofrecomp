@@ -34,14 +34,16 @@ CallofRecomp is an independent, open-source project focused on bringing the sing
 
 ### Project Progress
 
+**Overall: `████████░░` 76%**
+
 > **Reference device:** TECNO CK6n (Helio G85, Mali-G52) · **Performance goal:** sustained **60 FPS** (≤ 16.7 ms CPU/frame) on modest phones without lowering visual quality.
 
 | Milestone / Area | Progress | Current Status |
 | --- | :---: | --- |
 | **Static recompilation pipeline** | `██████████` 100% | ✅ All 4 PC 1.5 modules (`CoDSP`, `gamex86`, `cgamex86`, `uix86`) translated & running natively |
 | **Menus, loading & saves** | `█████████░` 90% | ✅ Original menus, map loading, manual save/load & thumbnails verified on real hardware |
-| **60 FPS on modest phones** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.6:** Heavy training **11.5 → 51 FPS** (`18.0 ms/frame`); Stalingrad **35.9 FPS** (`27.1 ms/frame`) on Helio G85 |
-| **Controls & launcher UX** | `████████░░` 80% | ✅ RetroTouch layout editor, EN/ES launcher, web packager · 🔄 FPS counter, app icon, log export & gamepad support in development |
+| **60 FPS on modest phones** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.7:** Heavy training **11.5 → 51 FPS** (`17.1 ms/frame`); Stalingrad **~40 FPS** (`24.3 ms/frame`) on Helio G85 |
+| **Controls & launcher UX** | `████████░░` 80% | ✅ RetroTouch layout editor, EN/ES launcher, web packager · ✅ v0.2.7: FPS counter, app icon, log export & gamepad support (remapping, menu navigation) |
 | **Full campaign verification** | `████░░░░░░` 40% | 🔄 Pre-release build — full end-to-end campaign playthroughs & 20:9 screen-scaling edge cases still being tested |
 
 <details>
@@ -193,14 +195,16 @@ Proyecto independiente y de código abierto centrado en llevar la campaña de un
 
 ### Progreso del proyecto
 
+**General: `████████░░` 76 %**
+
 > **Teléfono de referencia:** TECNO CK6n (Helio G85, Mali-G52) · **Meta de rendimiento:** **60 FPS** sostenidos (≤ 16,7 ms de CPU por frame) en teléfonos modestos sin bajar calidad visual.
 
 | Hito / Área | Progreso | Estado actual |
 | --- | :---: | --- |
 | **Pipeline de recompilación estática** | `██████████` 100% | ✅ Los 4 módulos de PC 1.5 (`CoDSP`, `gamex86`, `cgamex86`, `uix86`) traducidos y corriendo de forma nativa |
 | **Menús, carga y guardados** | `█████████░` 90% | ✅ Menús originales, carga de mapas, guardado manual y miniaturas verificados en teléfono real |
-| **60 FPS en teléfonos modestos** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.6:** Entrenamiento pesado **11,5 → 51 FPS** (`18,0 ms/frame`); Stalingrado **35,9 FPS** (`27,1 ms/frame`) en Helio G85 |
-| **Controles y UX del lanzador** | `████████░░` 80% | ✅ Editor táctil RetroTouch, lanzador ES/EN, empaquetador web · 🔄 Contador de FPS, icono propio, exportar logs y soporte de mando en desarrollo |
+| **60 FPS en teléfonos modestos** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.7:** Entrenamiento pesado **11,5 → 51 FPS** (`17,1 ms/frame`); Stalingrado **~40 FPS** (`24,3 ms/frame`) en Helio G85 |
+| **Controles y UX del lanzador** | `████████░░` 80% | ✅ Editor táctil RetroTouch, lanzador ES/EN, empaquetador web · ✅ v0.2.7: contador de FPS, icono propio, exportar logs y soporte de mando (reasignación, navegación de menús) |
 | **Verificación completa de campaña** | `████░░░░░░` 40% | 🔄 Versión de prueba — faltan pruebas completas de principio a fin de la campaña y casos de escalado en pantallas 20:9 |
 
 <details>
