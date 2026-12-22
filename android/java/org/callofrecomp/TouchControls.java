@@ -68,7 +68,7 @@ final class TouchControls extends FrameLayout {
                     input.action("menu", true); input.action("menu", false);
                     // Let RetroTouch finish its pointer callback before resetting
                     // its pointer collection and switching to touch pass-through.
-                    post(() -> showControls(false));
+                    post(() -> { showControls(false); hideForMenu(); });
                 } else input.action(action, pressed);
             }
             @Override public void onMove(float x, float y) { input.move(x, y); }
@@ -78,6 +78,9 @@ final class TouchControls extends FrameLayout {
             }
         });
         showControls(false);
+        // Main menu first: if the player used touch controls last time, they
+        // appear as soon as the menu closes.
+        if (context.getSharedPreferences("display", Context.MODE_PRIVATE).getBoolean("touch", false)) hideForMenu();
     }
     private void showControls(boolean show) {
         releaseAll(); visible = show;
@@ -85,8 +88,24 @@ final class TouchControls extends FrameLayout {
         retro.setMode(show ? RetroTouchMode.GAMEPLAY : RetroTouchMode.OFF);
         menu.setVisibility(show ? View.GONE : View.VISIBLE);
     }
+    /** Hidden because a menu opened; shown again when the menu closes. */
+    private boolean hiddenForMenu;
+    private long hiddenAt;
+    private void hideForMenu() { hiddenForMenu = true; hiddenAt = android.os.SystemClock.uptimeMillis(); }
     boolean touchVisible() { return visible; }
-    void setTouchVisible(boolean show) { showControls(show); }
+    /** Called periodically with the engine's menu state (cls.keyCatchers). */
+    void menuState(boolean menuOpen) {
+        if (menuOpen && visible && !retro.isEditing()) { showControls(false); hideForMenu(); }
+        else if (!menuOpen && hiddenForMenu
+                 && android.os.SystemClock.uptimeMillis() - hiddenAt > 600) {  // let the menu open first
+            hiddenForMenu = false; showControls(true);
+        }
+    }
+    /** The player's last choice survives restarts: shown again after the main menu. */
+    private void rememberChoice(boolean show) {
+        getContext().getSharedPreferences("display", Context.MODE_PRIVATE).edit().putBoolean("touch", show).apply();
+    }
+    void setTouchVisible(boolean show) { hiddenForMenu = false; showControls(show); rememberChoice(show); }
     boolean editing() { return retro.isEditing(); }
     void editLayout(boolean edit) {
         if (edit) { showControls(true); retro.setEditing(true); }

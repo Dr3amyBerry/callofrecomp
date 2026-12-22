@@ -58,6 +58,7 @@ public final class GameActivity extends SDLActivity {
     private final Runnable updateLoading = new Runnable() {
         @Override public void run() {
             int phase = nativeLoadState();
+            if (controls != null && phase == 0) controls.menuState(menuActive());
             if (phase != loadingPhase) {
                 loadingPhase = phase;
                 loading.setVisibility(phase == 0 ? View.GONE : View.VISIBLE);
