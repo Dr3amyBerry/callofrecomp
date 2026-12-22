@@ -42,6 +42,9 @@ class Bench:
     def __init__(self, serial: str, out: Path):
         self.serial, self.out = serial, out
         self.simpleperf: Path | None = None
+        self.load = ''
+        self.scene_profile: Path | None = None
+        self.spin = False
 
     def adb(self, *args: str, check: bool = True) -> str:
         env = dict(os.environ, MSYS_NO_PATHCONV='1')
@@ -63,13 +66,40 @@ class Bench:
         raise RuntimeError('timeout waiting for ' + what)
 
     def console(self, text: str) -> None:
+        time.sleep(1.5)
         self.adb('shell', 'input', 'keyevent', '68')
-        time.sleep(1)
-        self.adb('shell', 'input', 'text', text.replace(' ', '%s'))
+        time.sleep(1.5)
+        self.adb('shell', 'input', 'text', text.replace(' ', '%s').replace(';', '\\;'))
         time.sleep(0.5)
         self.adb('shell', 'input', 'keyevent', '66')
         time.sleep(0.5)
         self.adb('shell', 'input', 'keyevent', '68')
+
+    def write(self, rel: str, body: str) -> None:
+        subprocess.run(['adb', '-s', self.serial, 'shell', 'run-as', PACKAGE, 'sh', '-c',
+                        f"'cat > files/profile/{rel}'"], input=body, text=True,
+                       env=dict(os.environ, MSYS_NO_PATHCONV='1'), check=True)
+
+    def push_profile(self, root: Path) -> None:
+        """Copy a fixture's profile/ files (saves, config) over the device profile.
+
+        Binary-safe: adb push to /data/local/tmp, then run-as copies it into the
+        app (piping bytes through `run-as sh -c cat` truncated binary saves).
+        """
+        env = dict(os.environ, MSYS_NO_PATHCONV='1')
+        for path in sorted((root / 'profile').rglob('*')):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root / 'profile').as_posix()
+            folder = rel.rsplit('/', 1)[0] if '/' in rel else '.'
+            subprocess.run(['adb', '-s', self.serial, 'push', str(path), '/data/local/tmp/cr-fixture.bin'],
+                           env=env, check=True, capture_output=True)
+            self.adb('shell', 'run-as', PACKAGE, 'mkdir', '-p', f'files/profile/{folder}')
+            self.adb('shell', 'run-as', PACKAGE, 'cp', '/data/local/tmp/cr-fixture.bin', f'files/profile/{rel}')
+            size = self.adb('shell', 'run-as', PACKAGE, 'stat', '-c', '%s', f'files/profile/{rel}').strip()
+            if size != str(path.stat().st_size):
+                raise RuntimeError(f'fixture copy failed for {rel}: {size} bytes on device')
+        self.adb('shell', 'rm', '-f', '/data/local/tmp/cr-fixture.bin', check=False)
 
     def run(self, apk: Path, label: str, game_map: str, skip: float, seconds: float, gl_env: str = '') -> dict:
         self.adb('shell', 'am', 'force-stop', PACKAGE)
@@ -82,6 +112,16 @@ class Bench:
                             "'cat > files/profile/gl_env'"], input=body, text=True,
                            env=dict(os.environ, MSYS_NO_PATHCONV='1'), check=True)
         self.adb('shell', 'run-as', PACKAGE, 'touch', 'files/profile/frame_stats')
+        if self.scene_profile:
+            self.push_profile(self.scene_profile)
+        # Startup tokens (console-free): optional spin binding, then the map or save.
+        # A binding that does not start with '+' sends nothing on key-up, so
+        # "vstr spin" leaves +right active (CoD 1 has no alias).
+        self.write('main/bench.cfg', 'set spin "+right"'+chr(10)+'bind F5 "vstr spin"'+chr(10) if self.spin else '')
+        # A save is loaded through the menu (the loadgame command misreads the map
+        # name in this build); a map comes from +devmap.
+        self.write('bench_args', ('+exec bench.cfg ' if self.spin else '')
+                   + ('' if self.load else f'+devmap {game_map}'))
         self.adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.LauncherActivity')
         time.sleep(3)
         self.adb('shell', 'uiautomator', 'dump', '/sdcard/callofrecomp-ui.xml', check=False)
@@ -89,11 +129,18 @@ class Bench:
         self.adb('shell', 'input', 'tap', str(where[0]), str(where[1]))
         self.wait(lambda t: '--- Common Initialization Complete ---' in t, 120, 'init')
         time.sleep(6)
-        self.console('devmap ' + game_map)
+        if self.load:
+            # Main menu -> Load game -> newest save (the fixture just pushed), as the
+            # A/B runner does for the training save.
+            self.adb('shell', 'input', 'tap', '1690', '420')
+            time.sleep(3)
+            self.adb('shell', 'input', 'tap', '1040', '536')
         self.wait(lambda t: 'CL_InitCGame:' in t, 240, 'map load')
         time.sleep(15)
         self.adb('shell', 'input', 'tap', '1190', '1010')
         time.sleep(3)
+        if self.spin:
+            self.adb('shell', 'input', 'keyevent', 'KEYCODE_F5')  # turn continuously while measuring
         start = len(FRAME.findall(self.log()))
         if self.simpleperf:
             time.sleep(skip)
@@ -111,6 +158,10 @@ class Bench:
         rows = [(float(a), float(b)) for a, b in FRAME.findall(text)][start:]
         rows = rows[int(skip):int(skip + seconds)]  # one row per second
         self.adb('shell', 'am', 'force-stop', PACKAGE)
+        self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', 'files/profile/bench_args', check=False)
+        self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', 'files/profile/main/bench.cfg', check=False)
+        if self.scene_profile:
+            self.push_profile(self.scene_profile)  # the game rewrote config.cfg (bench bind) on exit
         fatal = [l for l in text.splitlines() if 'FATAL' in l][:3]
         (self.out / f'{label}.log').write_text(text, encoding='utf-8')
         result = {'label': label, 'apk': str(apk), **summarize(rows), 'fatal': fatal}
@@ -126,11 +177,15 @@ def main(argv=None) -> int:
     p.add_argument('--skip', type=float, default=10, help='seconds after start before measuring')
     p.add_argument('--seconds', type=float, default=30)
     p.add_argument('--simpleperf', type=Path, help='NDK simpleperf dir: profile the window')
+    p.add_argument('--load', default='', help='load this save (console loadgame) instead of devmap')
+    p.add_argument('--scene-profile', type=Path, help='fixture dir whose profile/ is pushed before each run')
+    p.add_argument('--spin', action='store_true', help='turn the camera continuously while measuring')
     p.add_argument('apks', nargs='+', help='APK, or APK@LIBGL_KEY=V,LIBGL_KEY=V for a gl4es variant')
     a = p.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
     bench = Bench(a.serial, a.out)
     bench.simpleperf = a.simpleperf
+    bench.load, bench.scene_profile, bench.spin = a.load, a.scene_profile, a.spin
     results = []
     for i, item in enumerate(a.apks):
         apk, _, gl_env = item.partition('@')

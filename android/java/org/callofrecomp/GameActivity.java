@@ -104,6 +104,15 @@ public final class GameActivity extends SDLActivity {
             "+set", "r_customheight", Integer.toString(buffer.height()),
             "+exec", "android_touch.cfg"));
         java.util.Collections.addAll(arguments, RenderProfile.graphicsArguments(LauncherActivity.performanceMode(this)));
+        // Benchmarks only: optional profile/bench_args (whitespace-separated startup
+        // tokens such as +exec bench.cfg +loadgame stalingrad). Absent in normal play.
+        File benchArgs = new File(LauncherActivity.profile(this), "bench_args");
+        if (benchArgs.isFile()) {
+            try {
+                String text = new String(java.nio.file.Files.readAllBytes(benchArgs.toPath()), StandardCharsets.UTF_8);
+                for (String token : text.trim().split("\\s+")) if (!token.isEmpty()) arguments.add(token);
+            } catch (IOException ignored) { }
+        }
         return arguments.toArray(new String[0]);
     }
     @Override protected void onCreate(Bundle saved) {
