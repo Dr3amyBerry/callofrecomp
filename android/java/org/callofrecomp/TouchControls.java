@@ -78,9 +78,12 @@ final class TouchControls extends FrameLayout {
             }
         });
         showControls(false);
-        // Main menu first: if the player used touch controls last time, they
-        // appear as soon as the menu closes.
-        if (context.getSharedPreferences("display", Context.MODE_PRIVATE).getBoolean("touch", false)) hideForMenu();
+        // Main menu first; the controls appear as soon as it closes when the
+        // player wants them: their last explicit choice wins, otherwise they
+        // are on unless a gamepad is connected.
+        android.content.SharedPreferences prefs = context.getSharedPreferences("display", Context.MODE_PRIVATE);
+        boolean wanted = prefs.contains("touch") ? prefs.getBoolean("touch", true) : !gamepadConnected();
+        if (wanted) hideForMenu();
     }
     private void showControls(boolean show) {
         releaseAll(); visible = show;
@@ -93,6 +96,13 @@ final class TouchControls extends FrameLayout {
     private long hiddenAt;
     private void hideForMenu() { hiddenForMenu = true; hiddenAt = android.os.SystemClock.uptimeMillis(); }
     boolean touchVisible() { return visible; }
+    static boolean gamepadConnected() {
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            android.view.InputDevice device = android.view.InputDevice.getDevice(id);
+            if (device != null && !device.isVirtual() && GamepadInput.fromGamepad(device.getSources())) return true;
+        }
+        return false;
+    }
     /** Called periodically with the engine's menu state (cls.keyCatchers). */
     void menuState(boolean menuOpen) {
         if (menuOpen && visible && !retro.isEditing()) { showControls(false); hideForMenu(); }
