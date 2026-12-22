@@ -32,6 +32,10 @@ Actualizado: 2026-12-20.
 
 ## Pendiente
 
+- **Objetivo nuevo de rendimiento: 60 FPS en la zona pesada de Stalingrado** (partida del 2026-12-21, 11–15 FPS en la 0.2.6 según el usuario). Escena fijada en `.local/fixtures/tecno-stalingrad/` (`save/stalingrad.svg`, SHA-256 `0b03658591b4…`, y `config.cfg`). Falta la captura de referencia y medirla con el banco. Hay caídas de FPS con ciertos efectos (humo, explosiones): incluir giros de cámara en la prueba para que entren en pantalla.
+- **2D estirado:** CoD 1 dibuja menús, textos, imágenes e iconos sobre un lienzo virtual 640×480 (4:3) que hoy se estira al ancho de la pantalla (20:9 ≈ +67 % de ancho). Arreglo propuesto: comprimir la X de todo lo 2D hacia el centro en el punto donde el motor dibuja imágenes 2D (lienzo 4:3 centrado; el 3D sigue con FOV Hor+), y retirar el parche de brújula para no aplicarlo dos veces. Después, opcional: anclar HUD a los bordes reales.
+- **Controles táctiles:** si están activados y se entra al menú, al salir deben seguir activados (hoy el botón MENÚ los oculta y hay que reactivarlos con la tuerca).
+
 - Perfil nuevo de la 0.2.6 (Stalingrado y entrenamiento) para la siguiente lista de funciones calientes: resto de CoDSP, `gamex86`, `cgamex86`, `uix86`.
 
 - **Bug sin reproducir: imagen en una esquina.** Captura de un usuario desconocido (Reddit, 2026-12-21), pantalla 2800×1260 (20:9), barra de estado visible: el juego ocupa solo ~46 % arriba a la izquierda y el resto queda gris. Hipótesis: ese teléfono ignora el tamaño fijo del buffer EGL que pide `GameActivity` (el motor dibuja con `r_customwidth/height` del buffer, pero la superficie real es la pantalla completa). Comprobar `SurfaceHolder.setFixedSize` y la escala del `SurfaceView` en dispositivos 20:9.

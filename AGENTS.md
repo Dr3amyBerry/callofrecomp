@@ -44,7 +44,7 @@ Los microajustes no marcan la agenda.
 - **Medición física:**
   - criba con `android_abab.py prepare --quick`: una pareja A/B, unos 6–7 min. Basta para cambios que prometan más de ~5 %;
   - A/B/A/B completo (~35 min) solo antes de activar algo por defecto o para efectos pequeños;
-  - escenas fijadas con `--scene-profile`: ligera `.local/fixtures/tecno-training/` y pesada `.local/fixtures/tecno-heavy/`; misma calidad;
+  - escenas fijadas con `--scene-profile`: ligera `.local/fixtures/tecno-training/`, pesada `.local/fixtures/tecno-heavy/` y muy pesada `.local/fixtures/tecno-stalingrad/` (objetivo actual: 60 FPS ahí); misma calidad;
   - el teléfono no se toca durante la medición; el PC sigue trabajando en paralelo;
   - comprobar el SHA de las partidas antes y después;
   - nunca desinstalar ni borrar datos del teléfono sin permiso.
