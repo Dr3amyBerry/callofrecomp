@@ -118,8 +118,10 @@ PURE_CALLOTHER = frozenset({'fsin', 'fcos', 'fptan', 'fpatan', 'fscale', 'fsqrt'
 def unit_callother(name):
     """CALLOTHERs a unit may contain: pcode2c emits them as helper calls that
     never touch guest_regs (x87 math, lock markers; rdtsc_val() and
-    cpuid_ptr() read host state only), so the typed locals stay coherent."""
-    return name in PURE_CALLOTHER or name == 'rdtsc' or name.startswith('cpuid')
+    cpuid_ptr() read host state only), so the typed locals stay coherent.
+    swi (INT n) is pcode2c's unsupported("swi"): guest_fatal, the game ends
+    there in either translation (its register dump may show stale values)."""
+    return name in PURE_CALLOTHER or name in ('rdtsc', 'swi') or name.startswith('cpuid')
 
 
 class Analysis:

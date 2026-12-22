@@ -64,11 +64,13 @@ static long __stdcall fnl_veh(fnl_exc_ptrs *e) {
 }
 #define FNL_TRAP_INIT() do { static int once; if (!once) { once = 1; AddVectoredExceptionHandler(1, fnl_veh); } } while (0)
 #define FNL_TRAP_SET() __builtin_setjmp((void **)fnl_trap_jmp)
+#define FNL_TRAP_JUMP() __builtin_longjmp((void **)fnl_trap_jmp, 1)
 #else
 static jmp_buf fnl_trap_jmp;
 static void fnl_fpe(int sig) { signal(sig, fnl_fpe); longjmp(fnl_trap_jmp, 1); }
 #define FNL_TRAP_INIT() signal(SIGFPE, fnl_fpe)
 #define FNL_TRAP_SET() setjmp(fnl_trap_jmp)
+#define FNL_TRAP_JUMP() longjmp(fnl_trap_jmp, 1)
 #endif
 '''
 SENTINEL = 0xfffe0000
@@ -81,6 +83,8 @@ uint8_t *MEM, R[0x2000], U[0x400000]; uint32_t PC; int recomp_miss, recomp_depth
 static uint64_t fnl_tsc;  /* rdtsc: same sequence on both sides of every run */
 u128 rdtsc_val(void) { return fnl_tsc += 1000; }
 u128 cpuid_ptr(void) { return 0x100; }
+/* guest_fatal in the runtime (swi = INT n): the run ends like a #DE trap */
+void unsupported(const char *what) { (void)what; FNL_TRAP_JUMP(); }
 %(decls)s
 typedef void (*fn_t)(void);
 #define NCHUNKS %(n)d
@@ -244,6 +248,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
                 insns, userops, PE, 'T.exe', ident, parts=1, x87_virtual_stack=True,
                 x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
                 fast_direct_calls=direct_calls, x87_double_slots=fnlevel.DSLOTS)
+            unsupported = {k: v for k, v in unsupported.items() if not fnlevel.unit_callother(k)}
             if unsupported:
                 raise ValueError(f'unsupported ops {unsupported}')
             out.append(parts[0].split('\n'))

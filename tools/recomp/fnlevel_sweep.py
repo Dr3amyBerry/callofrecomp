@@ -137,7 +137,7 @@ def main():
     ap.add_argument('--trials', type=int, default=100)
     ap.add_argument('--hot-trials', type=int, default=400)
     ap.add_argument('--hot', action='append', default=[], type=Path, help='extra hot function lists')
-    ap.add_argument('--max-insns', type=int, default=4000, help='larger functions are rejected (too_large)')
+    ap.add_argument('--max-insns', type=int, default=20000, help='larger functions are rejected (too_large)')
     ap.add_argument('--abi-flags-too', action='store_true')
     ap.add_argument('--retry', action='store_true', help='re-verify cached rejections (after a fix)')
     ap.add_argument('--functions', help='only these (comma-separated hex or @file); report not written')
@@ -165,12 +165,12 @@ def main():
     # The cache ignores the tool sources (recorded as 'fnlevel'): --retry re-verifies
     # rejected functions after a fix; a change of the translation itself needs a new --work.
     config = dict(dslots=True, direct_calls=direct_calls, trials=args.trials, hot_trials=args.hot_trials,
-                  abi=args.abi_flags_too, max_insns=args.max_insns, cc=args.cc)
+                  abi=args.abi_flags_too, cc=args.cc)
     cache = {}
     if cache_path.is_file():
         for line in cache_path.read_text().splitlines():
             r = json.loads(line)
-            c = {k: v for k, v in r.get('config', {}).items() if k != 'fnlevel'}
+            c = {k: v for k, v in r.get('config', {}).items() if k not in ('fnlevel', 'max_insns')}
             if c == config and not (args.retry and r.get('cons') != 'ok'):
                 cache[r['function']] = r
     config['fnlevel'] = fnlevel_sha()
