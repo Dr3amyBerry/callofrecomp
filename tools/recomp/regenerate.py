@@ -162,6 +162,10 @@ def main(argv: list[str] | None = None) -> int:
                         help='EXPERIMENT: patch the swept lists analysis/fnlevel_all_<module>.txt '
                              '(tools/recomp/fnlevel_sweep.py, uix86 included) instead of the hot lists; '
                              'functions of fnlevel_all_<module>_noabi.txt get no --abi-flags')
+    parser.add_argument('--fnlevel-all-modules', default='',
+                        help='bisecting: comma list of modules that use the swept lists (others keep the hot lists)')
+    parser.add_argument('--fnlevel-list', action='append', default=[], metavar='MODULE=FILE',
+                        help='bisecting: use this comma-separated function list for MODULE (no-ABI exclusions still apply)')
     parser.add_argument('--no-default-args', action='store_true',
                         help='translate without DEFAULT_PCODE2C_ARGS (the 0.2.4 plain translation)')
     args = parser.parse_args(argv)
@@ -193,9 +197,14 @@ def main(argv: list[str] | None = None) -> int:
                         '-o', str(args.out / f'{module}_recomp.c'), '--parts', str(parts),
                         *module_args], check=True)
         units = []
-        lists = FNLEVEL_ALL if args.fnlevel_all else FNLEVEL_FUNCTIONS
+        use_all = args.fnlevel_all or module in args.fnlevel_all_modules.split(',')
+        lists = dict(FNLEVEL_ALL if use_all else FNLEVEL_FUNCTIONS)
+        for item in args.fnlevel_list:
+            name, _, path = item.partition('=')
+            if name == module:
+                lists[module], use_all = Path(path), True
         if not args.no_default_args and module in lists:
-            units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, args.fnlevel_all)
+            units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, use_all)
             for batch, abi in (([u for u in units if u in excluded], False), ([u for u in units if u not in excluded], True)):
                 if not batch:
                     continue
