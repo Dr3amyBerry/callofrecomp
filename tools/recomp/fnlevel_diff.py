@@ -25,6 +25,15 @@ bitwise_opts). Plain -O2 can only be compared up to NaN payloads.
 
     python tools/recomp/fnlevel_diff.py --pcode .local/builds/fnlevel/codsp.pcode \\
         --functions 5070e0,5061b0 --trials 300 [--abi-flags]
+
+--hle MODULE checks the hand-written units of tools/recomp/hle/MODULE.py
+instead (hle.apply on the candidate side): the HLE entries are also trial
+starts, 30 % of the random words are binary32 special values (--special-fp),
+`hle_runs=` counts HLE executions, and only the x87 slots the function
+leaves empty are not compared (hle.excluded_reg_bytes). --ref-optnone
+compiles the reference unoptimized at every level (the -O2 translation does
+not pin which NaN survives a lane operation with two NaN operands);
+--no-nan drops NaN/Inf input words.
 """
 from __future__ import annotations
 
@@ -35,6 +44,7 @@ from types import SimpleNamespace
 
 import pcode2c
 import fnlevel
+import hle
 
 ROOT = Path(__file__).resolve().parents[2]
 PE = SimpleNamespace(imports=lambda: [], exports=lambda: [], image_base=0x400000,
@@ -47,7 +57,8 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
-static jmp_buf fnl_jmp; static unsigned long fnl_ticks;
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits;
+#define HLE_HIT() (hle_hits++)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
 /* A guest integer division by zero (#DE on x86) traps on the host too: the
    run ends with status 4, which both sides must reach at the same point. */
@@ -94,6 +105,11 @@ static const uint32_t rets[] = {%(rets)s 0}, entries[] = {%(entries)s};
 #define NRETS %(nrets)d
 #define NENTRIES %(nentries)d
 #define ABI %(abi)d
+#define SPECIAL_FP %(special)d
+/* register bytes ignored after an HLE entry (hle.excluded_reg_bytes): dead x87 slots */
+static const unsigned excl_lo[] = {%(excl_lo)s 0}, excl_hi[] = {%(excl_hi)s 0};
+#define NEXCL %(nexcl)d
+static int excluded(unsigned z) { for (int i = 0; i < NEXCL; i++) if (z >= excl_lo[i] && z < excl_hi[i]) return 1; return 0; }
 #define MEMSZ 0x10000u
 #define SENTINEL %(sentinel)du
 static uint32_t seed = %(seed)du;
@@ -133,6 +149,7 @@ static int same(const uint8_t *x, const uint8_t *y, unsigned n, int regspace, un
   for (unsigned z = 0; z < n; z++) {
     if (x[z] == y[z]) continue;
     if (regspace && ABI && is_flag(z)) continue;
+    if (regspace && excluded(z)) continue;
 #ifndef STRICT
     { unsigned w = z & ~3u; if (w + 4 <= n && nan32(x + w) && nan32(y + w)) continue; }
     { int ok = 0; for (int w = (int)(z & ~3u) - 4; w <= (int)(z & ~3u); w += 4)
@@ -160,8 +177,13 @@ static uint32_t word(void) {
 #endif
   return v;
 }
+/* binary32 special values: zeros, denormals, min normal, max, infinities, quiet and signalling NaNs */
+static const uint32_t specials[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807fffffu, 0x00400000u,
+  0x00800000u, 0x80800000u, 0x7f7fffffu, 0xff7fffffu, 0x7f800000u, 0xff800000u, 0x7fc00000u,
+  0xffc00000u, 0x7fc12345u, 0x7f800001u, 0xffbfffffu, 0x3f800000u, 0xbf800000u, 0x0000ffffu};
 static uint32_t word_raw(void) {
   unsigned r = rng() %% 100;
+  if (SPECIAL_FP && rng() %% 100 < SPECIAL_FP) return specials[rng() %% (sizeof specials / sizeof specials[0])];
   if (small_mode) {  /* aligned pointers and small counts: loops terminate soon */
     if (r < 45) return 1 + rng() %% 6;
     if (r < 75) return rng() & 0xfff0u;
@@ -228,16 +250,23 @@ int main(void) {
       }
     }
   }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, mismatches);
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, mismatches);
   return mismatches ? 1 : 0;
 }
 """
 
 
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
-            direct_calls=True):
-    """(reference C, candidate C, unit info) for function chunk 0 of a module."""
+            direct_calls=True, hle_unit=None, ref_optnone=False):
+    """(reference C, candidate C, unit info) for function chunk 0 of a module.
+
+    hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
+    `fnlevel.py patch` with the HLE registry on. ref_optnone: the reference is
+    compiled without optimization whatever the options (clang), so an
+    optimized candidate is compared with the translation's unoptimized
+    semantics.
+    """
     userops = userops or {}
     saved = pcode2c.CHUNK
     pcode2c.CHUNK = chunk_size
@@ -257,17 +286,23 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
         fn = [x for x in insns if chunk_of[x[0]] == chunk_of[lo]]
         unit, unit_entries, info = fnlevel.build_unit(fn, entries, chunk_of, 'can', userops,
                                                       values=values, abi_flags=abi_flags, direct_calls=direct_calls)
+        if hle_unit is not None:
+            unit, wired = hle.apply(unit, unit_entries, 'can', hle_unit)
+            info['hle_entries'] = [f'{e:x}' for e in wired]
         out[1], hit = fnlevel.patch_fast_chunk(out[1], 'can', chunk_of[lo], unit, unit_entries, lo,
                                                   chunk_range=(fn[0][0], fn[-1][0] + fn[-1][1]))
         info['patched_entries'] = len(hit)
         n = (len(insns) + chunk_size - 1) // chunk_size
         texts = ['\n'.join(o).replace(GR_DEF, GR_MASKED) for o in out]
+        if ref_optnone:
+            texts[0] = '#pragma clang optimize off\n' + texts[0] + '\n#pragma clang optimize on\n'
         return [PRELUDE + texts[0], texts[1]], info, n, unit_entries
     finally:
         pcode2c.CHUNK = saved
 
 
-def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags, starts_at=None):
+def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags, starts_at=None,
+            exclude=(), special_fp=0):
     chunks = [insns[k * chunk_size:(k + 1) * chunk_size] for k in range(n)]
     starts = [c[0][0] for c in chunks]
     ends = [c[-1][0] + c[-1][1] for c in chunks]
@@ -279,7 +314,9 @@ def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags
         starts=','.join(f'{s}u' for s in starts), ends=','.join(f'{e}u' for e in ends),
         rets=''.join(f'{r}u,' for r in rets), nrets=len(rets),
         entries=','.join(f'{e}u' for e in entries), nentries=len(entries),
-        abi=int(abi_flags), sentinel=SENTINEL, seed=seed, trials=trials)
+        abi=int(abi_flags), sentinel=SENTINEL, seed=seed, trials=trials, special=int(special_fp),
+        excl_lo=''.join(f'{a}u,' for a, _ in exclude), excl_hi=''.join(f'{b}u,' for _, b in exclude),
+        nexcl=len(exclude))
 
 
 def return_sites(fn_insns):
@@ -358,39 +395,67 @@ def bitwise_opts(cc):
 
 
 def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
-               opts=None, direct_calls=True, timeout=900):
+               opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
     function entry or at any other unit entry that is not a call return site
     (one Ghidra range often holds several functions).
+
+    hle_unit: check hle.apply's unit instead. Its HLE entries become
+    function entries of the test module (so entries the real build never
+    dispatches are exercised too), the x87 slots it leaves empty are not
+    compared (hle.excluded_reg_bytes) and SPECIAL_FP percent of the random
+    words are binary32 special values (default 30 with an HLE unit, else 0;
+    at that rate two NaN operands meet often enough to catch a swapped
+    FADD/FMUL operand order).
     """
     import tempfile
+    exclude = ()
+    if hle_unit is not None:
+        inside = {x[0] for x in fn}
+        missing = [e for e in hle_unit.entries() if e not in inside]
+        if missing:
+            raise ValueError(f'HLE entries {[hex(e) for e in missing]} are outside function {lo:x}')
+        funcs = sorted(set(funcs) | set(hle_unit.entries()))
+        exclude = hle.excluded_reg_bytes(hle_unit, 8 if fnlevel.DSLOTS else 10)
+    if special_fp is None:
+        special_fp = 30 if hle_unit is not None else 0
     mod, size, starts = real_module(None, funcs, lo, fn, abi_flags=abi_flags)
     srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags,
-                                          direct_calls=direct_calls)
+                                          direct_calls=direct_calls, hle_unit=hle_unit, ref_optnone=ref_optnone)
     fn = mod[:size]
     rets = return_sites(fn)
     starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets]
+    if hle_unit is not None:  # HLE entries at call return sites are dispatcher entries too
+        starts_at += [e for e in hle_unit.entries() if e in unit_entries and e not in starts_at]
     info['trial_starts'] = len(starts_at)
     text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
-                                      seed=seed, abi_flags=abi_flags, starts_at=starts_at)
+                                      seed=seed, abi_flags=abi_flags, starts_at=starts_at,
+                                      exclude=exclude, special_fp=special_fp)
+    info['excluded_reg_bytes'] = [f'{a:x}-{b:x}' for a, b in exclude]
     with tempfile.TemporaryDirectory(dir=directory) as d:
         return info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts or bitwise_opts(cc), timeout)
 
 
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
-                     opts=None, direct_calls=True):
+                     opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False):
     """Differential check of real guest functions; yields (function, info, results)."""
     import shutil
     cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     opts = opts or bitwise_opts(cc)
     insns, userops, funcs = pcode2c.parse(Path(pcode))
     bodies = fnlevel.parse_bodies(pcode)
+    units = hle.registry(hle_module) if hle_module else {}
+    if hle_module and not units:
+        raise ValueError(f'no HLE registry for {hle_module}')
     for lo in los:
+        if hle_module and lo not in units:
+            raise ValueError(f'{lo:x} has no HLE unit in {hle_module}')
         fn = fnlevel.function_insns(insns, funcs, lo, bodies)
         info, results = verify_one(fn, funcs, lo, userops, trials=trials, seed=seed, abi_flags=abi_flags,
-                                   cc=cc, directory=directory, opts=opts, direct_calls=direct_calls)
+                                   cc=cc, directory=directory, opts=opts, direct_calls=direct_calls,
+                                   hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone)
         yield lo, info, results
 
 
@@ -406,6 +471,14 @@ def main():
     ap.add_argument('--no-direct-calls', action='store_true',
                     help='module translated without --fast-direct-calls (cgamex86, uix86)')
     ap.add_argument('--cc')
+    ap.add_argument('--hle', metavar='MODULE',
+                    help='check the HLE units of tools/recomp/hle/MODULE.py (e.g. codsp) against the translation')
+    ap.add_argument('--ref-optnone', action='store_true',
+                    help='compile the reference translation without optimization at every level (clang): '
+                         'the -O2 translation does not pin which NaN survives a lane operation with two NaN operands')
+    ap.add_argument('--no-nan', action='store_true', help='no NaN/Inf input words (-DNO_NAN)')
+    ap.add_argument('--special-fp', type=int, metavar='PERCENT',
+                    help='percent of random words that are binary32 special values (default 30 with --hle, else 0)')
     ap.add_argument('--also-default-fp', action='store_true',
                     help='also run -O2 with the default FP model (NaN payloads tolerated where both '
                          'sides hold a NaN; payload differences that flow into addresses can still diverge)')
@@ -413,11 +486,16 @@ def main():
     fnlevel.DSLOTS = args.x87_double_slots
     import shutil
     cc = args.cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
-    opts = bitwise_opts(cc) + ((('-O2', []),) if args.also_default_fp else ())
+    dslots = ['-DCODRECOMP_X87_DOUBLE_SLOTS'] if fnlevel.DSLOTS else []
+    opts = bitwise_opts(cc) + ((('-O2', dslots),) if args.also_default_fp else ())
+    if args.no_nan:
+        opts = tuple((o, [*extra, '-DNO_NAN']) for o, extra in opts)
     bad = 0
-    for lo, info, results in verify_functions(args.pcode, [int(x, 16) for x in args.functions.split(',')],
+    for lo, info, results in verify_functions(args.pcode, [int(x, 16) for x in fnlevel.read_functions(args.functions)],
                                               trials=args.trials, seed=args.seed, abi_flags=args.abi_flags,
-                                              cc=cc, opts=opts, direct_calls=not args.no_direct_calls):
+                                              cc=cc, opts=opts, direct_calls=not args.no_direct_calls,
+                                              hle_module=args.hle, special_fp=args.special_fp,
+                                              ref_optnone=args.ref_optnone):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')

@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import pcode2c  # noqa: E402
 import fnlevel  # noqa: E402
 import fnlevel_diff  # noqa: E402
+import hle  # noqa: E402
 from test_module_flag_liveness import find_cc  # noqa: E402
 from test_x87_virtual_stack import PUSH, POP, fxch, st  # noqa: E402
 
@@ -418,6 +419,138 @@ class CompiledDifferentialTests(unittest.TestCase):
         self.assertGreater(removed, 0)
 
 
+def hle_module():
+    """fld [ecx]; fmul [edx]; fld [ecx+4]; faddp; fstp [eax]; ret at 0x1000, and an integer
+    function at 0x1006 (EAX += ECX; ret) that the HLE does not cover."""
+    def ip(a):
+        return ('COPY', r(0x10ac), [c(a)])
+    ld = [('LOAD', u(0xa900), [LOADSP, u(0x6600)])]
+    ret = [('LOAD', r(0x284), [LOADSP, SP]), ('INT_ADD', SP, [SP, c(4)]), ('RETURN', None, [r(0x284)])]
+    insns = [
+        (0x1000, 1, [ip(0x1000)] + list(PUSH) + [('COPY', u(0x6600), [r(0x4)])] + ld
+         + [('FLOAT2FLOAT', st(0), [u(0xa900)])]),
+        (0x1001, 1, [ip(0x1001), ('COPY', u(0x6600), [r(0x8)])] + ld
+         + [('FLOAT2FLOAT', u(0xb100, 10), [u(0xa900)]), ('FLOAT_MULT', st(0), [st(0), u(0xb100, 10)])]),
+        (0x1002, 1, [ip(0x1002)] + list(PUSH) + [('INT_ADD', u(0x6600), [r(0x4), c(4)])] + ld
+         + [('FLOAT2FLOAT', st(0), [u(0xa900)])]),
+        (0x1003, 1, [ip(0x1003), ('FLOAT_ADD', st(1), [st(0), st(1)])] + list(POP)),
+        (0x1004, 1, [ip(0x1004), ('FLOAT2FLOAT', u(0xa900), [st(0)]),
+                     ('STORE', None, [LOADSP, r(0x0), u(0xa900)])] + list(POP)),
+        (0x1005, 1, ret),
+        (0x1006, 1, [('INT_ADD', r(0x0), [r(0x0), r(0x4)])]),
+        (0x1007, 1, ret),
+    ]
+    return insns
+
+
+HLE_BODY = """
+const uint32_t pc_ = HLE_REG(0x4), pd = HLE_REG(0x8), po = HLE_REG(0x0);
+double a, b;
+a = HLE_F(pc_) * HLE_F(pd);
+b = HLE_F(pc_ + 4u);
+a = b + a;
+HLE_STF(po, a);
+HLE_FPU_IP(0x1004u);
+HLE_RET(0u);
+"""
+
+
+class HleTests(unittest.TestCase):
+    def unit(self, body=HLE_BODY, depth=2):
+        return hle.HleUnit(0x1000, (hle.HleFunction(0x1000, body, depth, 'test'),))
+
+    def test_apply_keeps_the_name_and_falls_back_for_other_entries(self):
+        lines = ['#include "fnlevel_rt.h"',
+                 'static __attribute__((noinline)) void can_fnl_1000(uint8_t *restrict guest_regs, '
+                 'uint8_t *restrict guest_mem) {', ' body;', '}']
+        out, wired = hle.apply(lines, [0x1000, 0x1006], 'can', self.unit())
+        self.assertEqual(wired, [0x1000])
+        text = '\n'.join(out)
+        self.assertIn('void can_fnl_1000_translated(uint8_t', text)
+        self.assertIn('static __attribute__((noinline)) void can_fnl_1000(uint8_t', text)
+        self.assertIn('case 0x1000u:', text)
+        self.assertIn('default: can_fnl_1000_translated(guest_regs, guest_mem); return;', text)
+        self.assertIn(hle.GR_DEF, text)   # fnlevel_diff masks guest addresses through this line
+        _, none = hle.apply(lines, [0x1006], 'can', self.unit())
+        self.assertEqual(none, [])        # an entry the unit is never entered at is not wired
+
+    def test_excluded_bytes_are_only_the_slots_left_empty(self):
+        self.assertEqual(hle.excluded_reg_bytes(self.unit()), [(0x1160, 0x1168), (0x1170, 0x1178)])
+        self.assertEqual(hle.excluded_reg_bytes(self.unit(depth=1), 10), [(0x1170, 0x117a)])
+
+    def test_registry_units_are_well_formed(self):
+        units = hle.registry('codsp')
+        self.assertIn(0x5061b0, units)
+        for lo, unit in units.items():
+            self.assertEqual(lo, unit.lo)
+            for f in unit.functions:
+                self.assertIn('HLE_RET(', f.body)
+                self.assertTrue(0 <= f.x87_depth <= 8)
+        self.assertEqual(hle.registry('nosuchmodule'), {})
+
+    def check(self, unit, dslots, special=30, trials=400):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        saved = fnlevel.DSLOTS
+        fnlevel.DSLOTS = dslots
+        try:
+            insns = hle_module()
+            return fnlevel_diff.verify_one(insns, [0x1000, 0x1006], 0x1000, {}, trials=trials, seed=3, cc=cc,
+                                           hle_unit=unit, special_fp=special)
+        finally:
+            fnlevel.DSLOTS = saved
+
+    def test_hle_matches_the_translation(self):
+        for dslots in (False, True):
+            info, results = self.check(self.unit(), dslots)
+            self.assertEqual(info['hle_entries'], ['1000'])
+            for opt, rc, out in results:
+                self.assertEqual(rc, 0, f"dslots={dslots} {opt}: {out[:3000]}")
+                self.assertGreater(stat(out, "returned"), 300, out)
+
+    def call_module(self):
+        """0x1000: call 0x3000 (a stub); 0x1001: EAX += ECX; 0x1002: ret. HLE at the return site."""
+        ret = [('LOAD', r(0x284), [LOADSP, SP]), ('INT_ADD', SP, [SP, c(4)]), ('RETURN', None, [r(0x284)])]
+        insns = [(0x1000, 1, push_ret(0x1001) + [('CALL', None, [('m', 0x3000, 4)])]),
+                 (0x1001, 1, [('INT_ADD', r(0x0), [r(0x0), r(0x4)])]),
+                 (0x1002, 1, ret)]
+        return insns
+
+    def test_hle_at_a_call_return_site_replaces_the_resume(self):
+        body = "HLE_SET(0x0, HLE_REG(0x0) + HLE_REG(0x4));\nHLE_RET(0u);"
+        unit = hle.HleUnit(0x1000, (hle.HleFunction(0x1001, body, 0, 'after call'),))
+        insns = self.call_module()
+        mod, size, starts = fnlevel_diff.real_module(None, [0x1000], 0x1000, insns, abi_flags=False)
+        chunk_of = {a: i // size for i, (a, _, _) in enumerate(mod)}
+        entries = pcode2c.entry_points(mod, starts, [0x400000])
+        lines, entries, _ = fnlevel.build_unit(mod[:size], entries, chunk_of, 'can', {})
+        out, wired = hle.apply(lines, entries, 'can', unit)
+        self.assertEqual(wired, [0x1001])
+        resume = [l for l in out if 'fnl_call(' in l]
+        self.assertTrue(resume and all('can_fnl_1000_hle_1001(guest_regs, guest_mem); return; }' in l
+                                       for l in resume), resume)
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        for body_, ok in ((body, True), (body.replace('+ HLE_REG(0x4)', '- HLE_REG(0x4)'), False)):
+            bad = hle.HleUnit(0x1000, (hle.HleFunction(0x1001, body_, 0, 'after call'),))
+            info, results = fnlevel_diff.verify_one(insns, [0x1000], 0x1000, {}, trials=300, seed=5, cc=cc,
+                                                    hle_unit=bad)
+            self.assertEqual(info['hle_entries'], ['1001'])
+            for opt, rc, out_ in results:
+                self.assertEqual(rc == 0, ok, f"{opt}: {out_[:2000]}")
+
+    def test_wrong_hle_is_caught(self):
+        for name, unit in (('fpu ip', self.unit(HLE_BODY.replace('0x1004u', '0x1003u'))),
+                           ('operand order', self.unit(HLE_BODY.replace('a = b + a;', 'a = a + b;'))),
+                           ('float product', self.unit(HLE_BODY.replace('a = HLE_F(pc_) * HLE_F(pd);',
+                                                                          'a = (float)(HLE_F(pc_) * HLE_F(pd));'))),
+                           ('live x87 slot', self.unit(depth=0))):
+            _, results = self.check(unit, True, special=60)
+            self.assertTrue(all(rc != 0 for _, rc, _ in results), f"{name}: {results}")
+
+
 PCODE = next((p for p in (ROOT / ".local/builds/fnlevel/codsp.pcode", ROOT / "recomp_out/codsp.pcode")
               if p.exists()), None)
 HOT = [0x5070e0, 0x5061b0, 0x5065e0, 0x4fcae0]
@@ -443,6 +576,23 @@ class RealFunctionTests(unittest.TestCase):
 
     def test_hot_functions_abi_flags(self):
         self.check(True)
+
+    def test_hle_units(self):
+        """Hand-written units against the unoptimized translation (see fnlevel_diff --ref-optnone)."""
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        saved = fnlevel.DSLOTS
+        fnlevel.DSLOTS = True
+        try:
+            for lo, info, results in fnlevel_diff.verify_functions(
+                    PCODE, sorted(hle.registry("codsp")), trials=150, seed=9, abi_flags=True, cc=cc,
+                    hle_module="codsp", ref_optnone=True):
+                for opt, rc, out in results:
+                    self.assertEqual(rc, 0, f"{lo:x} {opt}: {out[:3000]}")
+                    self.assertGreater(stat(out, "hle_runs"), 20, f"{lo:x} {opt}: {out}")
+        finally:
+            fnlevel.DSLOTS = saved
 
 
 if __name__ == "__main__":

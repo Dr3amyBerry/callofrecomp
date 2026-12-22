@@ -1,0 +1,179 @@
+"""HLE: hand-written native C for hot guest functions, inside fnlevel units.
+
+An HLE unit replaces the body of one fnlevel unit (`<ident>_fnl_<lo>`, same
+name and signature, so `fnlevel.patch_chunk_units` and the chunk wrapper keep
+working) by a small dispatcher:
+
+    switch (PC) { case <HLE entry>: <hand-written C>; return;
+                  default: <ident>_fnl_<lo>_translated(...); }
+
+The translated unit is kept under `<name>_translated` and still runs for every
+other entry PC. An HLE entry may also be the return site of a direct call
+inside the unit (the code from that call to RET): the translated unit then
+enters the HLE where that call resumes (see `apply`).
+
+Contract of each hand-written body (checked by fnlevel_diff --hle against the
+pcode2c translation of the same function, on random states):
+
+* the same floating-point operations in the same order and with the same
+  operand order as the p-code (x87 in pcode2c's binary64 model: float loads
+  widen to double, every FADD/FMUL rounds to double, FSTP m32 rounds to float
+  with the host's round-to-nearest; FADDP ST(1),ST0 is p-code
+  `ST1 = ST0 + ST1`, FMUL m32 is `ST0 = ST0 * m32`);
+  SSE ps lanes as binary32 operations, dst op src);
+* guest memory reads and writes in program order, so aliasing between
+  inputs and outputs behaves as on x86;
+* the same final values of every register the translation writes (GPRs,
+  EFLAGS bytes, the FPU last-instruction pointer, Ghidra's return-address
+  register 0x284) except the x87 stack slots that the function leaves empty
+  (see `excluded_reg_bytes`);
+* RET: PC = mem32(ESP), ESP += 4 (+ imm16 for `ret n`).
+
+C emitted here is generic (it names guest registers and offsets, not game
+code) and is committed; the translated units it wraps are not.
+"""
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass
+
+# Ghidra x86 register space offsets.
+REG = {'eax': 0x0, 'ecx': 0x4, 'edx': 0x8, 'ebx': 0xc, 'esp': 0x10, 'ebp': 0x14, 'esi': 0x18, 'edi': 0x1c}
+RET_REG = 0x284     # p-code RET loads the return address into this register first
+FPU_IP = 0x10ac     # x87 last-instruction pointer (every x87 instruction writes it)
+X87_SLOT = 0x1100   # ST0..ST7 at 0x1100 + 16*k (Ghidra keeps no TOP: pushes rotate the slots)
+
+GR_DEF = '#define GR(a) (guest_mem + (uint32_t)(a))'
+
+# Shared helpers, emitted once per translation unit (guarded).
+PRELUDE = r"""#ifndef CODRECOMP_HLE_RT
+#define CODRECOMP_HLE_RT
+/* HLE helpers (tools/recomp/hle). x87: a float load widens to double exactly
+   as pcode2c's f2d(v,4), a float store narrows as d2f(d,4) (round to nearest).
+   SSE: hle_v4f lanes are IEEE binary32 operations, which equal pcode2c's
+   FLOAT_ADD/FLOAT_MULT on 4-byte operands (binary64 operation, then rounded:
+   binary64 holds float products exactly and double rounding of a float sum
+   is innocuous). */
+/* Four binary32 lanes as plain scalars: GCC vector types let LLVM commute
+   the operands of a lane multiply even under -ffp-model=strict, which
+   changes the NaN that survives when both operands are NaN (seen with
+   mulps at -O2). Scalar lanes keep x86's dst-op-src order; the
+   vectorizer may still pack them in a default -O2 build. */
+typedef struct { float l[4]; } hle_v4f;
+static inline uint32_t hle_ld8(const uint8_t *p) { return *p; }
+static inline uint32_t hle_ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static inline uint32_t hle_ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static inline void hle_st32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static inline double hle_ldf(const uint8_t *p) { float f; memcpy(&f, p, 4); return (double)f; }
+static inline void hle_stf(uint8_t *p, double d) { float f = (float)d; memcpy(p, &f, 4); }
+static inline hle_v4f hle_ldv(const uint8_t *p) { hle_v4f v; memcpy(&v, p, 16); return v; }
+static inline void hle_stv(uint8_t *p, hle_v4f v) { memcpy(p, &v, 16); }
+static inline hle_v4f hle_splat(const uint8_t *p) { float f; memcpy(&f, p, 4); return (hle_v4f){{f, f, f, f}}; }
+static inline hle_v4f hle_mulps(hle_v4f a, hle_v4f b) {
+    return (hle_v4f){{a.l[0] * b.l[0], a.l[1] * b.l[1], a.l[2] * b.l[2], a.l[3] * b.l[3]}}; }
+static inline hle_v4f hle_addps(hle_v4f a, hle_v4f b) {
+    return (hle_v4f){{a.l[0] + b.l[0], a.l[1] + b.l[1], a.l[2] + b.l[2], a.l[3] + b.l[3]}}; }
+#define HLE_REG(off) hle_ld32(guest_regs + (off))
+#define HLE_SET(off, v) hle_st32(guest_regs + (off), (v))
+#define HLE_F(a) hle_ldf(GR(a))
+#define HLE_STF(a, v) hle_stf(GR(a), (v))
+/* RET n: PC = [ESP], ESP += 4 + n, with the p-code return register 0x284. */
+#define HLE_RET(n) do { const uint32_t hle_sp = HLE_REG(0x10); const uint32_t hle_ra = hle_ld32(GR(hle_sp)); \
+    HLE_SET(0x284, hle_ra); HLE_SET(0x10, hle_sp + 4u + (n)); PC = hle_ra; } while (0)
+/* x87 code: the FPU last-instruction pointer the translation leaves. */
+#define HLE_FPU_IP(a) HLE_SET(0x10ac, (a))
+#endif
+#ifndef HLE_HIT
+#define HLE_HIT() ((void)0)  /* fnlevel_diff counts HLE runs */
+#endif"""
+
+
+@dataclass(frozen=True)
+class HleFunction:
+    entry: int
+    body: str           # C statements; may use guest_regs, guest_mem, GR, HLE_* helpers; ends with HLE_RET
+    x87_depth: int      # deepest x87 stack the code builds (balanced at RET); 0 without x87
+    doc: str = ''
+
+
+@dataclass(frozen=True)
+class HleUnit:
+    lo: int             # fnlevel unit (guest function) start
+    functions: tuple    # HleFunction, entries inside the unit's instruction range
+    doc: str = ''
+
+    def entries(self):
+        return [f.entry for f in self.functions]
+
+
+def registry(module):
+    """{unit start: HleUnit} of a module ('codsp' ...); {} when it has none."""
+    try:
+        mod = importlib.import_module(f'{__name__}.{module}')
+    except ModuleNotFoundError:
+        return {}
+    return {u.lo: u for u in mod.UNITS}
+
+
+def excluded_reg_bytes(unit, slot_bytes=8):
+    """[(lo, hi)) register bytes a differential check may ignore after an HLE entry.
+
+    Only x87 slots, and only those the real x86 function leaves *empty*: a
+    function that pushes at most d values and pops them all before RET uses
+    the physical registers TOP-1 .. TOP-d, which are tagged empty when it
+    returns. Ghidra's p-code has no TOP: a push rotates ST0..ST7 down and a
+    pop rotates them up, so the translation leaves copies of the caller's
+    ST(7-d) in ST(8-d)..ST7, while the HLE leaves those slots untouched. The
+    caller's own values ST0..ST(7-d) are the same on both sides and are
+    compared. No code can read an empty x87 register without a stack
+    underflow (which the translation does not model either), so these slots
+    are dead. Nothing else is excluded: GPRs, EFLAGS bytes, FPU words, the
+    FPU instruction pointer and memory are compared bit for bit.
+    """
+    d = max((f.x87_depth for f in unit.functions), default=0)
+    return [(X87_SLOT + 16 * k, X87_SLOT + 16 * k + slot_bytes) for k in range(8 - d, 8)]
+
+
+RESUME = r'if \(fnl_call\((\w+)\) && PC == 0x{e:x}u\) \{{[^{{}}]*goto L_{e:x}; \}}'
+
+
+def apply(unit_lines, unit_entries, ident, unit):
+    """(lines, HLE entries wired): the fnlevel unit text with its body behind an HLE dispatcher.
+
+    unit_lines: fnlevel.build_unit's text (`#include`, then the function).
+    Only HLE entries that are dispatcher entries of the unit are wired; the
+    others can never reach the unit and are dropped.
+
+    Each wired entry becomes `static inline void <name>_hle_<entry>(...)`,
+    called from the dispatcher and, for an entry that is the return site of a
+    direct call inside the translated unit, also where that call resumes
+    (`if (fnl_call(chunk) && PC == entry) { reloads; goto L_entry; }`): there
+    every register is in guest_regs (the unit flushes before a direct call),
+    so the translated code after the call is replaced by the HLE and a
+    return. Other jumps to that address stay translated.
+    """
+    import re
+    name = f'{ident}_fnl_{unit.lo:x}'
+    k = next(i for i, l in enumerate(unit_lines) if f' {name}(' in l and l.rstrip().endswith('{'))
+    head = unit_lines[k]
+    prefix = head[:head.index(f' {name}(')]
+    lines = list(unit_lines)
+    lines[k] = head.replace(f' {name}(', f' {name}_translated(', 1)
+    wired = [f for f in unit.functions if f.entry in set(unit_entries)]
+    fns = [PRELUDE]
+    for f in wired:
+        fn = f'{name}_hle_{f.entry:x}'
+        fns += [f'/* HLE {f.doc} */',
+                f'static inline __attribute__((always_inline)) void {fn}(uint8_t *restrict guest_regs, '
+                'uint8_t *restrict guest_mem) {',
+                GR_DEF, '#ifdef __clang__', '#pragma clang fp contract(off)', '#endif', ' HLE_HIT();']
+        fns += [' ' + l if l.strip() else l for l in f.body.strip('\n').split('\n')]
+        fns += ['#undef GR', '}']
+        pat = re.compile(RESUME.format(e=f.entry))
+        lines = [pat.sub(rf'if (fnl_call(\1) && PC == 0x{f.entry:x}u) {{ {fn}(guest_regs, guest_mem); return; }}', l)
+                 if 'fnl_call(' in l else l for l in lines]
+    out = lines[:k] + fns + lines[k:] + [
+        f'{prefix} {name}(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {{', ' switch (PC) {']
+    out += [f'  case 0x{f.entry:x}u: {name}_hle_{f.entry:x}(guest_regs, guest_mem); return;' for f in wired]
+    out += [f'  default: {name}_translated(guest_regs, guest_mem); return;', ' }', '}', '']
+    return out, [f.entry for f in wired]

@@ -66,6 +66,12 @@ class RegenerateTests(unittest.TestCase):
         self.assertFalse(self._parse("--no-fnlevel-abi-flags")["fnlevel_abi_flags"])
         self.assertFalse(self._parse()["fnlevel_all"])
 
+    def test_hle_is_the_default_and_can_be_switched_off(self):
+        self.assertTrue(self._parse()["hle"])
+        self.assertFalse(self._parse("--no-hle")["hle"])
+        self.assertIn(0x5061b0, regenerate.hle_registry("codsp"))
+        self.assertEqual(regenerate.hle_registry("uix86"), {})
+
     def test_fnlevel_batches_honour_the_exclusions(self):
         crt = set(regenerate.read_hex_list(regenerate.ABI_EXCLUDE))
         self.assertTrue(crt)
