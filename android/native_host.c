@@ -97,6 +97,22 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     snprintf(frame_stats, sizeof frame_stats, "%s/gl_time", argv[2]);
     if (access(frame_stats, F_OK) == 0) setenv("CODRECOMP_GL_TIME", "1", 1);
     else unsetenv("CODRECOMP_GL_TIME");
+    /* Experiments only: optional profile/gl_env with KEY=VALUE lines for gl4es
+     * (e.g. LIBGL_BATCH=1). Absent in normal play; only LIBGL_* keys apply. */
+    snprintf(frame_stats, sizeof frame_stats, "%s/gl_env", argv[2]);
+    FILE *gl_env = fopen(frame_stats, "r");
+    if (gl_env) {
+        char line[256];
+        while (fgets(line, sizeof line, gl_env)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *eq = strchr(line, '=');
+            if (!eq || strncmp(line, "LIBGL_", 6)) continue;
+            *eq = 0;
+            setenv(line, eq + 1, 1);
+            printf("codrecomp: gl_env %s=%s\n", line, eq + 1);
+        }
+        fclose(gl_env);
+    }
     setenv("LIBGL_ES", "2", 1);
     setenv("LIBGL_GL", "21", 1);
     setenv("LIBGL_NOBANNER", "1", 1);

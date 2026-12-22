@@ -71,9 +71,16 @@ class Bench:
         time.sleep(0.5)
         self.adb('shell', 'input', 'keyevent', '68')
 
-    def run(self, apk: Path, label: str, game_map: str, skip: float, seconds: float) -> dict:
+    def run(self, apk: Path, label: str, game_map: str, skip: float, seconds: float, gl_env: str = '') -> dict:
         self.adb('shell', 'am', 'force-stop', PACKAGE)
         self.adb('install', '-r', str(apk))
+        # Experiment variables for gl4es (apk@KEY=V,KEY=V); none -> file removed.
+        self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', 'files/profile/gl_env', check=False)
+        if gl_env:
+            body = '\n'.join(gl_env.split(',')) + '\n'
+            subprocess.run(['adb', '-s', self.serial, 'shell', 'run-as', PACKAGE, 'sh', '-c',
+                            "'cat > files/profile/gl_env'"], input=body, text=True,
+                           env=dict(os.environ, MSYS_NO_PATHCONV='1'), check=True)
         self.adb('shell', 'run-as', PACKAGE, 'touch', 'files/profile/frame_stats')
         self.adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.LauncherActivity')
         time.sleep(3)
@@ -119,14 +126,17 @@ def main(argv=None) -> int:
     p.add_argument('--skip', type=float, default=10, help='seconds after start before measuring')
     p.add_argument('--seconds', type=float, default=30)
     p.add_argument('--simpleperf', type=Path, help='NDK simpleperf dir: profile the window')
-    p.add_argument('apks', nargs='+', type=Path)
+    p.add_argument('apks', nargs='+', help='APK, or APK@LIBGL_KEY=V,LIBGL_KEY=V for a gl4es variant')
     a = p.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
     bench = Bench(a.serial, a.out)
     bench.simpleperf = a.simpleperf
     results = []
-    for i, apk in enumerate(a.apks):
-        results.append(bench.run(apk, chr(ord('A') + i), a.map, a.skip, a.seconds))
+    for i, item in enumerate(a.apks):
+        apk, _, gl_env = item.partition('@')
+        result = bench.run(Path(apk), chr(ord('A') + i), a.map, a.skip, a.seconds, gl_env)
+        result['gl_env'] = gl_env
+        results.append(result)
     (a.out / 'results.json').write_text(json.dumps(results, indent=2), encoding='utf-8')
     base = results[0].get('median_cpu_ms')
     for r in results[1:]:
