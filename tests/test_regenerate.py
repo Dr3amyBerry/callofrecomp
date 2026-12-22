@@ -44,6 +44,46 @@ class RegenerateTests(unittest.TestCase):
             pcode.write_text("U 0 swi\nF 4096\nI 4096 1\nP COPY r:0:4 c:1:4\nI 4097 2\n", encoding="utf-8")
             self.assertEqual(regenerate.instruction_count(pcode), 2)
 
+    def _parse(self, *extra):
+        captured = {}
+
+        def stop(args):
+            captured.update(vars(args))
+            raise SystemExit(0)
+        import argparse
+        real = argparse.ArgumentParser.parse_args
+        argparse.ArgumentParser.parse_args = lambda self, argv=None: stop(real(self, argv))
+        try:
+            with self.assertRaises(SystemExit):
+                regenerate.main(["--game-dir", ".", *extra])
+        finally:
+            argparse.ArgumentParser.parse_args = real
+        return captured
+
+    def test_fnlevel_abi_flags_are_the_default(self):
+        self.assertTrue(self._parse()["fnlevel_abi_flags"])
+        self.assertTrue(self._parse("--fnlevel-abi-flags")["fnlevel_abi_flags"])
+        self.assertFalse(self._parse("--no-fnlevel-abi-flags")["fnlevel_abi_flags"])
+        self.assertFalse(self._parse()["fnlevel_all"])
+
+    def test_fnlevel_batches_honour_the_exclusions(self):
+        crt = set(regenerate.read_hex_list(regenerate.ABI_EXCLUDE))
+        self.assertTrue(crt)
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "fnlevel_all_codsp.txt"
+            some = sorted(crt)[0]
+            listing.write_text(f"401000,{some},402000\n", encoding="utf-8")
+            (Path(tmp) / "fnlevel_all_codsp_noabi.txt").write_text("402000\n", encoding="utf-8")
+            units, excluded = regenerate.fnlevel_batches("codsp", listing, True, True)
+            self.assertEqual(units, ["401000", some, "402000"])
+            self.assertIn(some, excluded)
+            self.assertIn("402000", excluded)
+            self.assertNotIn("401000", excluded)
+            _, hot = regenerate.fnlevel_batches("codsp", listing, True, False)
+            self.assertNotIn("402000", hot)   # the noabi list belongs to --fnlevel-all only
+            _, off = regenerate.fnlevel_batches("codsp", listing, False, True)
+            self.assertEqual(off, set(units))
+
 
 if __name__ == "__main__":
     unittest.main()

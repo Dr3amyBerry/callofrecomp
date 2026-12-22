@@ -289,6 +289,34 @@ class StaticTests(unittest.TestCase):
         self.assertIn("case 0x20u: t_fnl_20(", text)
         self.assertLess(text.index("case 0x20u: t_fnl_20(guest_regs, guest_mem); if"), text.index(fnlevel.WRAP_MARK))
 
+    def test_batched_patch_matches_sequential_and_owns_shared_entries(self):
+        lines = ["static void t_chunk_0_fast_spaces(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {",
+                 " goto dyn;", " L_30: if (x) { goto L_20; }", "dyn:", " switch (PC) {", "  case 0x10u: goto L_10;",
+                 "  case 0x20u: goto L_20;", "  case 0x30u: goto L_30;", "  default: return;", " }", "}",
+                 "#undef GR", "void t_chunk_0(void) { t_chunk_0_fast_spaces(R, MEM); }"]
+        units = [(["void t_fnl_10(void);"], [0x10, 0x20, 0x30], 0x10, None),
+                 (["void t_fnl_20(void);"], [0x20], 0x20, None)]
+        out, hits = fnlevel.patch_chunk_units(lines, 't', 0, units, chunk_range=(0x10, 0x40))
+        self.assertEqual(hits, {0x10: [0x10, 0x30], 0x20: [0x20]})  # 0x20 starts its own unit
+        a, _ = fnlevel.patch_fast_chunk(lines, 't', 0, *units[1][:3], chunk_range=(0x10, 0x40))
+        text = chr(10).join(out)
+        self.assertIn("{ PC=0x20u; t_fnl_20(guest_regs, guest_mem); goto dyn; }", text)
+        self.assertEqual(text.count("static void t_chunk_0_fast_spaces("), 1)
+        self.assertIn("case 0x30u: t_fnl_10(guest_regs, guest_mem); if", text)
+        self.assertEqual(fnlevel.read_functions("10, 20,30"), ["10", "20", "30"])
+        self.assertIn("case 0x20u: t_fnl_20(guest_regs, guest_mem); goto dyn;", chr(10).join(a))
+
+    def test_rdtsc_and_cpuid_may_be_part_of_a_unit(self):
+        userops = {1: 'rdtsc', 2: 'cpuid_basic_info', 3: 'segment'}
+        ok = [(0x1000, 1, [('CALLOTHER', r(0x0, 8), [c(1)]), ('CALLOTHER', r(0x8), [c(2), r(0x0)])]),
+              (0x1001, 1, ret_ops())]
+        text = chr(10).join(fnlevel.build_unit(ok, {0x1000}, {}, 't', userops)[0])
+        self.assertIn("rdtsc_val()", text)
+        self.assertIn("cpuid_ptr()", text)
+        bad = [(0x1000, 1, [('CALLOTHER', r(0x0), [c(3), r(0x4, 2)])]), (0x1001, 1, ret_ops())]
+        with self.assertRaisesRegex(ValueError, "CALLOTHER segment"):
+            fnlevel.build_unit(bad, {0x1000}, {}, 't', userops)
+
     def test_no_direct_calls_leaves_through_the_dispatcher(self):
         insns = [(0x1000, 5, [('INT_SUB', SP, [SP, c(4)]), ('STORE', None, [LOADSP, SP, c(0x1005)]),
                               ('CALL', None, [('i', 0x2000, 4)])]), (0x1005, 1, ret_ops())]

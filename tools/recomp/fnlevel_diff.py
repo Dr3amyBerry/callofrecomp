@@ -16,7 +16,11 @@ assumption is that no caller or callee reads them across a call boundary.
 Guest addresses are folded into a 64 KiB window (`GR` masked) on both sides,
 so random pointers stay valid, and every guest memory access ticks a budget
 so loops whose counts come from random memory end the trial (skipped, not
-compared). Default checks: -O0 and -O2 -ffp-model=strict, both bitwise (see
+compared). A guest integer division trap (#DE) ends the run with status 4
+and the trial (both sides must trap at the same point). A miss (a PC inside
+the module the translation has no entry for) ends the trial after the state
+comparison; both sides must miss at the same PC with equal state.
+rdtsc_val() and cpuid_ptr() are deterministic harness stubs. Default checks: -O0 and -O2 -ffp-model=strict, both bitwise (see
 bitwise_opts). Plain -O2 can only be compared up to NaN payloads.
 
     python tools/recomp/fnlevel_diff.py --pcode .local/builds/fnlevel/codsp.pcode \\
@@ -24,6 +28,7 @@ bitwise_opts). Plain -O2 can only be compared up to NaN payloads.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,9 +45,31 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 # count came from random memory) longjmps back to the harness and the trial is
 # skipped on both sides. Same C semantics otherwise.
 PRELUDE = r'''#include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 static jmp_buf fnl_jmp; static unsigned long fnl_ticks;
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
+/* A guest integer division by zero (#DE on x86) traps on the host too: the
+   run ends with status 4, which both sides must reach at the same point. */
+#ifdef _WIN32
+/* no <windows.h>: its macros could clash with generated identifiers */
+typedef struct { unsigned int code; } fnl_exc_rec;
+typedef struct { fnl_exc_rec *rec; void *ctx; } fnl_exc_ptrs;
+__declspec(dllimport) void *__stdcall AddVectoredExceptionHandler(unsigned long, long (__stdcall *)(fnl_exc_ptrs *));
+static jmp_buf fnl_trap_jmp;
+static long __stdcall fnl_veh(fnl_exc_ptrs *e) {
+  unsigned int c = e->rec->code;  /* EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_INT_OVERFLOW */
+  if (c == 0xC0000094u || c == 0xC0000095u) __builtin_longjmp((void **)fnl_trap_jmp, 1);
+  return 0;  /* EXCEPTION_CONTINUE_SEARCH */
+}
+#define FNL_TRAP_INIT() do { static int once; if (!once) { once = 1; AddVectoredExceptionHandler(1, fnl_veh); } } while (0)
+#define FNL_TRAP_SET() __builtin_setjmp((void **)fnl_trap_jmp)
+#else
+static jmp_buf fnl_trap_jmp;
+static void fnl_fpe(int sig) { signal(sig, fnl_fpe); longjmp(fnl_trap_jmp, 1); }
+#define FNL_TRAP_INIT() signal(SIGFPE, fnl_fpe)
+#define FNL_TRAP_SET() setjmp(fnl_trap_jmp)
+#endif
 '''
 SENTINEL = 0xfffe0000
 
@@ -51,6 +78,9 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 uint8_t *MEM, R[0x2000], U[0x400000]; uint32_t PC; int recomp_miss, recomp_depth;
+static uint64_t fnl_tsc;  /* rdtsc: same sequence on both sides of every run */
+u128 rdtsc_val(void) { return fnl_tsc += 1000; }
+u128 cpuid_ptr(void) { return 0x100; }
 %(decls)s
 typedef void (*fn_t)(void);
 #define NCHUNKS %(n)d
@@ -72,9 +102,11 @@ static int in_module(uint32_t pc) {
   return -1;
 }
 static int steps;
-static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step or memory budget */
+static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step or memory budget, 4: #DE */
   memcpy(R, regs[w], 0x2000); MEM = mem[w]; PC = pcs[w];
-  steps = 0; fnl_ticks = 0;
+  steps = 0; fnl_ticks = 0; fnl_tsc = 0;
+  FNL_TRAP_INIT();
+  if (FNL_TRAP_SET()) return 4;
   if (setjmp(fnl_jmp)) return 3;
   int i;
   while ((i = in_module(PC)) >= 0) {
@@ -137,7 +169,7 @@ static uint32_t word_raw(void) {
   return rnd32();
 }
 int main(void) {
-  int mismatches = 0, miss = 0, capped = 0, rounds = 0, resumed = 0, returned = 0, left = 0, distinct = 0;
+  int mismatches = 0, miss = 0, capped = 0, trapped = 0, rounds = 0, resumed = 0, returned = 0, left = 0, distinct = 0;
   static unsigned char seen[NRETS + 1];
   for (int t = 0; t < %(trials)d; t++) {
     small_mode = t %% 3 != 0;
@@ -164,7 +196,7 @@ int main(void) {
       if (s0 != s1 || pcs[0] != pcs[1]) {
         fprintf(stderr, "trial %%d round %%d: status %%d/%%d pc %%x/%%x\n", t, round, s0, s1, pcs[0], pcs[1]);
         mismatches++; break; }
-      if (s0 == 2) { fprintf(stderr, "trial %%d: miss at %%x\n", t, pcs[0]); miss++; break; }
+      if (s0 == 4) { trapped++; break; }
       rounds++;
       if (!same(regs[0], regs[1], 0x2000, 1, &at)) {
         fprintf(stderr, "trial %%d round %%d pc %%x: register byte 0x%%x %%02x/%%02x\n", t, round, pcs[0], at,
@@ -172,6 +204,9 @@ int main(void) {
       if (!same(mem[0], mem[1], MEMSZ + 64, 0, &at)) {
         fprintf(stderr, "trial %%d round %%d pc %%x: memory 0x%%x %%02x/%%02x\n", t, round, pcs[0], at,
                 mem[0][at], mem[1][at]); dump("mem", mem[0], mem[1], at); mismatches++; break; }
+      /* Both sides missed at the same PC (an address the translation has no
+         entry for, as the real dispatcher would report) with equal state. */
+      if (s0 == 2) { if (miss++ < 3) fprintf(stderr, "trial %%d: miss at %%x\n", t, pcs[0]); break; }
       if (pcs[0] == SENTINEL) { returned++; break; }
       uint32_t sp; memcpy(&sp, regs[0] + 0x10, 4);
       uint32_t ra = ld32(mem[0], sp);
@@ -189,9 +224,9 @@ int main(void) {
       }
     }
   }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d miss=%%d mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, miss, mismatches);
-  return mismatches || miss ? 1 : 0;
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, mismatches);
+  return mismatches ? 1 : 0;
 }
 """
 
@@ -258,7 +293,7 @@ def compile_and_run(cc, directory, name, text, opts=None, timeout=900):
     results = []
     for opt, extra in opts:
         label = ' '.join([opt, *extra])
-        p = subprocess.run([cc, opt, *extra, '-I' + str(ROOT / 'tools/recomp'), str(src), '-lm', '-o', str(exe)],
+        p = subprocess.run([cc, opt, *extra, '-I' + str(ROOT / 'tools/recomp'), str(src), '-lm', *STACK, '-o', str(exe)],
                            capture_output=True, text=True, timeout=timeout)
         if p.returncode:
             results.append((label, p.returncode, 'compile failed: ' + p.stderr[:3000]))
@@ -267,6 +302,10 @@ def compile_and_run(cc, directory, name, text, opts=None, timeout=900):
         results.append((label, q.returncode, q.stdout + q.stderr[:3000]))
     return results
 
+
+# Direct calls nest up to FNL_CALL_DEPTH units deep; at -O0 their frames
+# overflow Windows' default 1 MiB main stack.
+STACK = ['-Wl,--stack,0x10000000'] if os.name == 'nt' else []
 
 STUB_BASE = 0x7f000000
 
@@ -313,32 +352,41 @@ def bitwise_opts(cc):
     return (('-O0', ['-DSTRICT']), ('-O2', []))
 
 
+def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
+               opts=None, direct_calls=True, timeout=900):
+    """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
+
+    `funcs` needs only the function entries inside `fn`. Trials start at the
+    function entry or at any other unit entry that is not a call return site
+    (one Ghidra range often holds several functions).
+    """
+    import tempfile
+    mod, size, starts = real_module(None, funcs, lo, fn, abi_flags=abi_flags)
+    srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags,
+                                          direct_calls=direct_calls)
+    fn = mod[:size]
+    rets = return_sites(fn)
+    starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets]
+    info['trial_starts'] = len(starts_at)
+    text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
+                                      seed=seed, abi_flags=abi_flags, starts_at=starts_at)
+    with tempfile.TemporaryDirectory(dir=directory) as d:
+        return info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts or bitwise_opts(cc), timeout)
+
+
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
                      opts=None, direct_calls=True):
-    """Differential check of real guest functions; yields (function, info, results).
-
-    Trials start at the function entry or at any other unit entry that is not
-    a call return site (one Ghidra range often holds several functions).
-    """
+    """Differential check of real guest functions; yields (function, info, results)."""
     import shutil
-    import tempfile
     cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     opts = opts or bitwise_opts(cc)
     insns, userops, funcs = pcode2c.parse(Path(pcode))
     bodies = fnlevel.parse_bodies(pcode)
     for lo in los:
         fn = fnlevel.function_insns(insns, funcs, lo, bodies)
-        mod, size, starts = real_module(insns, funcs, lo, fn, abi_flags=abi_flags)
-        srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags,
-                                              direct_calls=direct_calls)
-        fn = mod[:size]
-        rets = return_sites(fn)
-        starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets]
-        info['trial_starts'] = len(starts_at)
-        text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
-                                          seed=seed, abi_flags=abi_flags, starts_at=starts_at)
-        with tempfile.TemporaryDirectory(dir=directory) as d:
-            yield lo, info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts)
+        info, results = verify_one(fn, funcs, lo, userops, trials=trials, seed=seed, abi_flags=abi_flags,
+                                   cc=cc, directory=directory, opts=opts, direct_calls=direct_calls)
+        yield lo, info, results
 
 
 def main():

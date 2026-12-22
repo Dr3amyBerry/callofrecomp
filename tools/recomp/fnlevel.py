@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import os
 import re
 import subprocess
 import sys
@@ -48,8 +49,6 @@ INT_EQUAL INT_NOTEQUAL INT_LESS INT_LESSEQUAL INT_SLESS INT_SLESSEQUAL INT_CARRY
 INT_SBORROW INT_ZEXT INT_SEXT INT_NEGATE INT_2COMP BOOL_NEGATE BOOL_AND BOOL_OR BOOL_XOR
 PIECE SUBPIECE POPCOUNT INT_LEFT INT_RIGHT INT_SRIGHT BRANCH CALL CBRANCH BRANCHIND CALLIND
 RETURN'''.split())
-SAFE_CALLOTHER = frozenset(('LOCK', 'UNLOCK', 'rdtsc', 'fsin', 'fcos', 'fptan', 'fpatan', 'fscale',
-                            'fsqrt', 'f2xm1', 'fyl2x', 'frndint', 'log2'))
 
 
 def bits_of(n):
@@ -116,10 +115,17 @@ PURE_CALLOTHER = frozenset({'fsin', 'fcos', 'fptan', 'fpatan', 'fscale', 'fsqrt'
                             'fyl2x', 'frndint', 'log2', 'LOCK', 'UNLOCK'})
 
 
+def unit_callother(name):
+    """CALLOTHERs a unit may contain: pcode2c emits them as helper calls that
+    never touch guest_regs (x87 math, lock markers; rdtsc_val() and
+    cpuid_ptr() read host state only), so the typed locals stay coherent."""
+    return name in PURE_CALLOTHER or name == 'rdtsc' or name.startswith('cpuid')
+
+
 class Analysis:
     """Op-level CFG of one function plus flag and register-cell dataflow."""
 
-    def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset()):
+    def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset(), names=None):
         self.body = body
         self.index = {a: j for j, (a, _, _) in enumerate(body)}
         self.end_of = {a + n: j for j, (a, n, _) in enumerate(body)}
@@ -168,7 +174,8 @@ class Analysis:
                         self.exit_kind[node] = EXIT_KIND[mn]
                     else:
                         if mn == 'CALLOTHER' and ins[0][1] not in pure_ops:
-                            raise ValueError(f'unsupported CALLOTHER at {addr:x}')
+                            name = (names or {}).get(ins[0][1], f'op{ins[0][1]}')
+                            raise ValueError(f'unsupported CALLOTHER {name} at {addr:x}')
                         s.append((j, i + 1))
                 self.succ[node] = s
         self.order = list(reversed(self.nodes))
@@ -585,10 +592,10 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     if not body:
         raise ValueError('empty function')
     lo = body[0][0]
-    pure = frozenset(k for k, v in userops.items() if v in PURE_CALLOTHER)
+    pure = frozenset(k for k, v in userops.items() if unit_callother(v))
     # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
     # translated without --fast-direct-calls: cgamex86 keeps its Android hooks live)
-    an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure)
+    an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops)
     g = FnGen(userops, an, ident)
     g.dslots = DSLOTS
     g.chunk_of = chunk_of
@@ -727,7 +734,21 @@ def patch_fast_chunk(lines, ident, ci, unit, unit_entries, lo, name=None, chunk_
     recomp_miss = 1; return;`; the wrapper does that without entering it.
     The unit functions are noinline so the body's frame stays what it was.
     """
-    fn = name or f'{ident}_fnl_{lo:x}'
+    patched, hits = patch_chunk_units(lines, ident, ci, [(unit, unit_entries, lo, name)], chunk_range)
+    return patched, hits[lo]
+
+
+CASE_LINE = re.compile(r'^  case 0x([0-9a-f]+)u: goto L_([0-9a-f]+);$')
+GOTO = re.compile(r'goto L_([0-9a-f]+);')
+
+
+def patch_chunk_units(lines, ident, ci, units, chunk_range=None):
+    """patch_fast_chunk for several units of one chunk in a single pass.
+
+    units: [(unit lines, unit entries, lo, name or None)]. An entry claimed by
+    several units (overlapping body ranges) goes to the unit that starts
+    there, else to the lowest unit containing it. Returns (lines, {lo: hit}).
+    """
     fast = f'{ident}_chunk_{ci}_fast_spaces'
     body = f'{ident}_chunk_{ci}_fast_body'
     head = f'static void {fast}('
@@ -739,34 +760,54 @@ def patch_fast_chunk(lines, ident, ci, unit, unit_entries, lo, name=None, chunk_
     if s is None:
         raise ValueError(f'chunk {ci} has no fast translation (add it to --fast-entry-chunks)')
     end = next(i for i in range(s, len(lines)) if lines[i] == '#undef GR')
-    want = {f'  case 0x{e:x}u: goto L_{e:x};': e for e in unit_entries}
-    patched, hit = [], set()
-    for i, l in enumerate(lines):
-        if s < i < end:
-            if l in want:
-                hit.add(want[l])
-                l = f'  case 0x{want[l]:x}u: {fn}(guest_regs, guest_mem); goto dyn;'
-            elif f'goto L_{lo:x};' in l:
-                l = l.replace(f'goto L_{lo:x};', f'{{ PC=0x{lo:x}u; {fn}(guest_regs, guest_mem); goto dyn; }}')
+    units = sorted(units, key=lambda u: u[2])
+    fn_of = {lo: name or f'{ident}_fnl_{lo:x}' for _, _, lo, name in units}
+    owner = {}
+    for _, unit_entries, lo, _ in units:
+        for e in unit_entries:
+            owner.setdefault(e, lo)
+    owner.update({lo: lo for lo in fn_of})
+    hits = {lo: [] for lo in fn_of}
+
+    def enter(m):
+        e = int(m[1], 16)
+        if e not in fn_of:
+            return m[0]
+        return f'{{ PC=0x{e:x}u; {fn_of[e]}(guest_regs, guest_mem); goto dyn; }}'
+    patched = lines[:s + 1]
+    for i in range(s + 1, end):
+        l = lines[i]
+        m = CASE_LINE.match(l)
+        if m and m[1] == m[2] and int(m[1], 16) in owner:
+            e = int(m[1], 16)
+            hits[owner[e]].append(e)
+            l = f'  case 0x{e:x}u: {fn_of[owner[e]]}(guest_regs, guest_mem); goto dyn;'
+        elif 'goto L_' in l:
+            l = GOTO.sub(enter, l)
         patched.append(l)
-    if lo not in hit:
-        raise ValueError(f'function {lo:x} is not a dispatch entry of chunk {ci}')
+    patched += lines[end:]
+    for lo, hit in hits.items():
+        if lo not in hit:
+            raise ValueError(f'function {lo:x} is not a dispatch entry of chunk {ci}')
     exit_check = ''
     if chunk_range:
         a0, a1 = chunk_range
         exit_check = f' if (PC - 0x{a0:x}u >= 0x{a1 - a0:x}u) {{ recomp_miss = 1; return; }}'
-    cases = [f'  case 0x{e:x}u: {fn}(guest_regs, guest_mem);{exit_check} continue;' for e in sorted(hit)]
+    cases = [f'  case 0x{e:x}u: {fn_of[lo]}(guest_regs, guest_mem);{exit_check} continue;'
+             for lo in fn_of for e in sorted(hits[lo])]
+    unit_text = [l for u in units for l in u[0]]
+    hits = {lo: sorted(h) for lo, h in hits.items()}
     if wrapped:
-        w = next(i for i, l in enumerate(patched) if l.startswith(head))
+        w = next(i for i in range(end, len(patched)) if patched[i].startswith(head))
         k = next(i for i in range(w, len(patched)) if patched[i] == f'  {WRAP_MARK}')
         patched[k:k] = cases
-        return patched[:s] + list(unit) + patched[s:], sorted(hit)
+        return patched[:s] + unit_text + patched[s:], hits
     patched[s] = bhead + patched[s][len(head):]
     wrapper = [head + 'uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {',
                ' for (;;) switch (PC) {', *cases, f'  {WRAP_MARK}',
                f'  default: {body}(guest_regs, guest_mem); return;', ' }', '}', '']
     patched[end + 1:end + 1] = wrapper
-    return patched[:s] + list(unit) + patched[s:], sorted(hit)
+    return patched[:s] + unit_text + patched[s:], hits
 
 
 def chunk_range(insns, ci):
@@ -785,9 +826,31 @@ def load_module(pcode, pe_path):
     return insns, userops, funcs, entries, chunk_of
 
 
-def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None, **kw):
-    for lo in los:
-        yield lo, build_unit(function_insns(insns, funcs, lo, bodies), entries, chunk_of, ident, userops, **kw)
+def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None, jobs=1, **kw):
+    """(lo, build_unit(...)) for each function, in order; jobs > 1 builds in worker processes."""
+    if jobs <= 1 or len(los) < 2 * jobs:
+        for lo in los:
+            yield lo, build_unit(function_insns(insns, funcs, lo, bodies), entries, chunk_of, ident, userops, **kw)
+        return
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(jobs, initializer=_unit_worker_init,
+                             initargs=(DSLOTS, entries, chunk_of, ident, userops, kw)) as pool:
+        tasks = ((lo, function_insns(insns, funcs, lo, bodies)) for lo in los)
+        yield from zip(los, pool.map(_unit_worker, tasks, chunksize=8))
+
+
+_UW = {}
+
+
+def _unit_worker_init(dslots, entries, chunk_of, ident, userops, kw):
+    global DSLOTS
+    DSLOTS = dslots
+    _UW.update(entries=entries, chunk_of=chunk_of, ident=ident, userops=userops, kw=kw)
+
+
+def _unit_worker(task):
+    lo, fn = task
+    return build_unit(fn, _UW['entries'], _UW['chunk_of'], _UW['ident'], _UW['userops'], **_UW['kw'])
 
 
 def count_arm64(obj, symbols, objdump):
@@ -813,6 +876,14 @@ def count_arm64(obj, symbols, objdump):
     return {k: tuple(v) for k, v in res.items()}
 
 
+def read_functions(spec):
+    """Hex addresses from 'a,b,c' or '@file' (comma or whitespace separated, # comments)."""
+    if spec.startswith('@'):
+        text = Path(spec[1:]).read_text(encoding='utf-8')
+        spec = ' '.join(l.split('#', 1)[0] for l in text.splitlines())
+    return [x for x in re.split(r'[,\s]+', spec) if x]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -820,7 +891,8 @@ def main():
         p = sub.add_parser(cmd)
         p.add_argument('--pcode', type=Path, required=True)
         p.add_argument('--pe', type=Path, required=True)
-        p.add_argument('--functions', required=True, help='comma-separated hex addresses')
+        p.add_argument('--functions', required=True,
+                       help='comma-separated hex addresses, or @FILE holding them (comma/whitespace separated)')
         p.add_argument('--abi-flags', action='store_true',
                        help='OPT-IN: CF/PF/ZF/SF/OF dead at CALL/CALLIND/RET (MSVC ABI assumption)')
         p.add_argument('--x87-double-slots', action='store_true',
@@ -835,10 +907,12 @@ def main():
     pp.add_argument('--c-dir', type=Path, required=True,
                     help='directory with pcode2c output <ident>_recomp_p*.c (fast entry chunks on)')
     pp.add_argument('--out-dir', type=Path, help='write patched parts here (default: in place)')
+    pp.add_argument('--jobs', type=int, default=os.cpu_count() or 1,
+                    help='worker processes that build the units (output is identical for any value)')
     args = ap.parse_args()
     global DSLOTS
     DSLOTS = args.x87_double_slots
-    los = [int(x, 16) for x in args.functions.split(',') if x]
+    los = [int(x, 16) for x in read_functions(args.functions)]
     insns, userops, funcs, entries, chunk_of = load_module(args.pcode, args.pe)
     bodies = parse_bodies(args.pcode)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
@@ -856,20 +930,35 @@ def main():
     if not parts:
         parts = [args.c_dir / f'{ident}_recomp.c']
     texts = {p: p.read_text().split('\n') for p in parts}
+    head_re = re.compile(rf'^(?:static void|{re.escape(FAST_BODY_ATTR)}) {ident}_chunk_(\d+)_fast_(?:spaces|body)\(')
+    unit_re = re.compile(rf'^{re.escape(FAST_BODY_ATTR)} {ident}_fnl_([0-9a-f]+)\(')
+    part_of, present = {}, set()
+    for p, t in texts.items():
+        for l in t:
+            if l.startswith('static'):
+                m = head_re.match(l)
+                if m:
+                    part_of[int(m[1])] = p
+                m = unit_re.match(l)
+                if m:
+                    present.add(int(m[1], 16))
+    by_chunk, infos = {}, {}
     for lo, (unit, unit_entries, info) in units_for(insns, userops, funcs, entries, chunk_of, ident,
-                                                   los, bodies, **kw):
+                                                   los, bodies, jobs=args.jobs, **kw):
         ci = chunk_of[lo]
-        heads = (f'static void {ident}_chunk_{ci}_fast_spaces(', f'{FAST_BODY_ATTR} {ident}_chunk_{ci}_fast_body(')
-        part = next((p for p, t in texts.items() if any(l.startswith(heads) for l in t)), None)
-        if part is None:
+        if ci not in part_of:
             raise SystemExit(f'{lo:x}: chunk {ci} has no fast translation; regenerate with '
                              f'--fast-entry-chunks including {ci}')
-        if any(l.startswith(f'{FAST_BODY_ATTR} {ident}_fnl_{lo:x}(') for l in texts[part]):
-            raise SystemExit(f'{part} already contains the unit for {lo:x}')
-        texts[part], hit = patch_fast_chunk(texts[part], ident, ci, unit, unit_entries, lo,
-                                            chunk_range=chunk_range(insns, ci))
-        info.update(chunk=ci, part=part.name, patched_entries=len(hit))
-        print(info)
+        if lo in present:
+            raise SystemExit(f'{part_of[ci]} already contains the unit for {lo:x}')
+        by_chunk.setdefault(ci, []).append((unit, unit_entries, lo, None))
+        infos[lo] = info
+    for ci, units in sorted(by_chunk.items()):
+        p = part_of[ci]
+        texts[p], hits = patch_chunk_units(texts[p], ident, ci, units, chunk_range=chunk_range(insns, ci))
+        for lo, hit in hits.items():
+            infos[lo].update(chunk=ci, part=p.name, patched_entries=len(hit))
+            print(infos[lo])
     out_dir = args.out_dir or args.c_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     for p, t in texts.items():

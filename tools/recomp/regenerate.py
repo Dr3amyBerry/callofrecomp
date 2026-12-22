@@ -109,8 +109,30 @@ def instruction_count(pcode: Path) -> int:
 # four modules (build with CODRECOMP_X87_DOUBLE_SLOTS, the builder default) and
 # the verified hot CoDSP functions as typed function units (fnlevel.py).
 FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all', '--x87-double-slots']
+# fnlevel units get --abi-flags by default (CF/PF/ZF/SF/OF dead across CALL/RET,
+# proven by abi_flags_check.py; A+B build played and full A/B/A/B 2026-12-21),
+# except the CRT functions of ABI_EXCLUDE. --no-fnlevel-abi-flags turns it off.
 ABI_EXCLUDE = ROOT / 'analysis/fnlevel_abi_exclude.txt'
 FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
+# --fnlevel-all: every function accepted by tools/recomp/fnlevel_sweep.py.
+FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
+
+
+def read_hex_list(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    return [u for u in re.split(r'[,\s]+', path.read_text(encoding='utf-8')) if u]
+
+
+def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool) -> tuple[list[str], set[str]]:
+    """(units, units patched without --abi-flags) for one module."""
+    units = read_hex_list(listing)
+    if not abi_flags:
+        return units, set(units)
+    excluded = set(read_hex_list(ABI_EXCLUDE))
+    if full:  # swept functions that passed only the conservative differential check
+        excluded |= set(read_hex_list(listing.with_name(f'fnlevel_all_{module}_noabi.txt')))
+    return units, excluded
 DEFAULT_PCODE2C_ARGS = {
     'codsp': FAST + ['--fast-direct-calls'],
     'gamex86': FAST + ['--fast-direct-calls'],
@@ -131,8 +153,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--skip-export', action='store_true', help='reuse existing <module>.pcode')
     parser.add_argument('--pcode2c-arg', action='append', default=[],
                         help='extra pcode2c.py option (repeatable), added after the defaults')
-    parser.add_argument('--fnlevel-abi-flags', action='store_true',
-                        help='EXPERIMENT: fnlevel units with --abi-flags, except analysis/fnlevel_abi_exclude.txt')
+    parser.add_argument('--no-fnlevel-abi-flags', dest='fnlevel_abi_flags', action='store_false',
+                        help='fnlevel units without --abi-flags (the default gives them --abi-flags, '
+                             'except analysis/fnlevel_abi_exclude.txt)')
+    parser.add_argument('--fnlevel-abi-flags', dest='fnlevel_abi_flags', action='store_true', default=True,
+                        help=argparse.SUPPRESS)  # the default since 2026-12-21; kept for old command lines
+    parser.add_argument('--fnlevel-all', action='store_true',
+                        help='EXPERIMENT: patch the swept lists analysis/fnlevel_all_<module>.txt '
+                             '(tools/recomp/fnlevel_sweep.py, uix86 included) instead of the hot lists; '
+                             'functions of fnlevel_all_<module>_noabi.txt get no --abi-flags')
     parser.add_argument('--no-default-args', action='store_true',
                         help='translate without DEFAULT_PCODE2C_ARGS (the 0.2.4 plain translation)')
     args = parser.parse_args(argv)
@@ -164,21 +193,24 @@ def main(argv: list[str] | None = None) -> int:
                         '-o', str(args.out / f'{module}_recomp.c'), '--parts', str(parts),
                         *module_args], check=True)
         units = []
-        if not args.no_default_args and module in FNLEVEL_FUNCTIONS:
-            units = [u for u in FNLEVEL_FUNCTIONS[module].read_text(encoding='utf-8').strip().split(',') if u]
-            # --fnlevel-abi-flags: CF/PF/ZF/SF/OF dead across CALL/RET (proven by
-            # abi_flags_check.py) except for the listed CRT functions.
-            excluded = set(ABI_EXCLUDE.read_text(encoding='utf-8').strip().split(',')) if args.fnlevel_abi_flags else set(units)
+        lists = FNLEVEL_ALL if args.fnlevel_all else FNLEVEL_FUNCTIONS
+        if not args.no_default_args and module in lists:
+            units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, args.fnlevel_all)
             for batch, abi in (([u for u in units if u in excluded], False), ([u for u in units if u not in excluded], True)):
                 if not batch:
                     continue
-                subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
-                                '--pe', str(binary), '--functions', ','.join(batch), '--c-dir', str(args.out),
-                                *(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
-                                *(['--abi-flags'] if abi else []),
-                                *([] if '--fast-direct-calls' in module_args else ['--no-direct-calls'])],
-                               check=True, stdout=subprocess.DEVNULL)
-            print(f'[{module}] fnlevel units: {len(units)}', flush=True)
+                # @file: thousands of addresses do not fit a Windows command line
+                with tempfile.TemporaryDirectory() as tmp:
+                    listing = Path(tmp) / 'functions.txt'
+                    listing.write_text(','.join(batch), encoding='utf-8')
+                    subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
+                                    '--pe', str(binary), '--functions', f'@{listing}', '--c-dir', str(args.out),
+                                    *(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
+                                    *(['--abi-flags'] if abi else []),
+                                    *([] if '--fast-direct-calls' in module_args else ['--no-direct-calls'])],
+                                   check=True, stdout=subprocess.DEVNULL)
+            print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags)',
+                  flush=True)
         report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
                           'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units}
     generated = sorted(args.out.glob('*_recomp*.c'))
