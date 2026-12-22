@@ -134,7 +134,34 @@ def excluded_reg_bytes(unit, slot_bytes=8):
     return [(X87_SLOT + 16 * k, X87_SLOT + 16 * k + slot_bytes) for k in range(8 - d, 8)]
 
 
-RESUME = r'if \(fnl_call\((\w+)\) && PC == 0x{e:x}u\) \{{[^{{}}]*goto L_{e:x}; \}}'
+# The resume branch of a call inside a translated unit: fnl_call(chunk),
+# fnl_ucall(unit, guest_regs, guest_mem) or an inlined HLE copy (fnlevel.py).
+RESUME = r'if \((\w+\([^()]*\)) && PC == 0x{e:x}u\) \{{[^{{}}]*goto L_{e:x}; \}}'
+
+
+def _function(name, f, head, tail=()):
+    """Lines of the C function `name` holding HLE function f's body."""
+    lines = [f'/* HLE {f.doc} */',
+             f'{head} {name}(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {{',
+             GR_DEF, '#ifdef __clang__', '#pragma clang fp contract(off)', '#endif', ' HLE_HIT();']
+    lines += [' ' + l if l.strip() else l for l in f.body.strip('\n').split('\n')]
+    return lines + list(tail) + ['#undef GR', '}']
+
+
+def callsite_copy(ident, unit, f):
+    """(name, lines): HLE function f of `unit` as an inline function returning 1.
+
+    fnlevel.py --unit-calls calls it where another unit CALLs f.entry (the
+    unit's start) instead of calling the unit: it is the code the unit runs
+    for that entry. The lines are guarded, so every unit that uses it can
+    carry them and a translation unit holds one definition.
+    """
+    name = f'{ident}_fnl_{unit.lo:x}_hle_{f.entry:x}_cs'
+    guard = f'FNL_CS_{name.upper()}'
+    return name, [PRELUDE, f'#ifndef {guard}', f'#define {guard}',
+                  *_function(name, f, 'static inline __attribute__((always_inline, unused)) int',
+                             (' return 1;',)),
+                  '#endif']
 
 
 def apply(unit_lines, unit_entries, ident, unit):
@@ -163,15 +190,11 @@ def apply(unit_lines, unit_entries, ident, unit):
     fns = [PRELUDE]
     for f in wired:
         fn = f'{name}_hle_{f.entry:x}'
-        fns += [f'/* HLE {f.doc} */',
-                f'static inline __attribute__((always_inline)) void {fn}(uint8_t *restrict guest_regs, '
-                'uint8_t *restrict guest_mem) {',
-                GR_DEF, '#ifdef __clang__', '#pragma clang fp contract(off)', '#endif', ' HLE_HIT();']
-        fns += [' ' + l if l.strip() else l for l in f.body.strip('\n').split('\n')]
-        fns += ['#undef GR', '}']
+        fns += _function(fn, f, 'static inline __attribute__((always_inline)) void')
         pat = re.compile(RESUME.format(e=f.entry))
-        lines = [pat.sub(rf'if (fnl_call(\1) && PC == 0x{f.entry:x}u) {{ {fn}(guest_regs, guest_mem); return; }}', l)
-                 if 'fnl_call(' in l else l for l in lines]
+        mark = f'PC == 0x{f.entry:x}u)'
+        lines = [pat.sub(rf'if (\1 && PC == 0x{f.entry:x}u) {{ {fn}(guest_regs, guest_mem); return; }}', l)
+                 if mark in l else l for l in lines]
     out = lines[:k] + fns + lines[k:] + [
         f'{prefix} {name}(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {{', ' switch (PC) {']
     out += [f'  case 0x{f.entry:x}u: {name}_hle_{f.entry:x}(guest_regs, guest_mem); return;' for f in wired]

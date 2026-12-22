@@ -72,6 +72,27 @@ class RegenerateTests(unittest.TestCase):
         self.assertIn(0x5061b0, regenerate.hle_registry("codsp"))
         self.assertEqual(regenerate.hle_registry("uix86"), {})
 
+    def test_rep_string_fast_is_the_default_and_unit_calls_opt_in(self):
+        for module, args in regenerate.DEFAULT_PCODE2C_ARGS.items():
+            self.assertIn("--rep-string-fast", args, module)
+        self.assertTrue(self._parse()["rep_string_fast"])
+        self.assertFalse(self._parse("--no-rep-string-fast")["rep_string_fast"])
+        self.assertFalse(self._parse()["fnlevel_unit_calls"])
+        self.assertTrue(self._parse("--fnlevel-unit-calls")["fnlevel_unit_calls"])
+
+    def test_fnlevel_patch_args(self):
+        codsp = regenerate.DEFAULT_PCODE2C_ARGS["codsp"]
+        units = Path("u.txt")
+        self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, None),
+                         ["--x87-double-slots", "--abi-flags", "--rep-string-fast"])
+        self.assertEqual(regenerate.fnlevel_patch_args(codsp, False, False, units),
+                         ["--x87-double-slots", "--no-hle", "--rep-string-fast", "--unit-calls", "@u.txt"])
+        cgame = regenerate.DEFAULT_PCODE2C_ARGS["cgamex86"]
+        self.assertEqual(regenerate.fnlevel_patch_args(cgame, True, True, units),   # no direct calls: no unit calls
+                         ["--x87-double-slots", "--abi-flags", "--no-direct-calls", "--rep-string-fast"])
+        plain = [a for a in codsp if a != "--rep-string-fast"]
+        self.assertNotIn("--rep-string-fast", regenerate.fnlevel_patch_args(plain, True, True, None))
+
     def test_fnlevel_batches_honour_the_exclusions(self):
         crt = set(regenerate.read_hex_list(regenerate.ABI_EXCLUDE))
         self.assertTrue(crt)

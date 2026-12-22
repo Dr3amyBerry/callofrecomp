@@ -516,7 +516,8 @@ int main(void) {'''),
 
 def real_sources(insns, funcs, lo, hi, userops, kwargs):
     import fnlevel_diff
-    mod, size, starts = fnlevel_diff.real_module(insns, funcs, lo, hi, abi_flags=False)
+    fn = [x for x in insns if lo <= x[0] < hi]
+    mod, size, starts = fnlevel_diff.real_module(None, funcs, lo, fn, abi_flags=False)
     saved = pcode2c.CHUNK
     pcode2c.CHUNK = size
     try:
@@ -544,7 +545,8 @@ def real_text(insns, funcs, lo, hi, userops, kwargs, trials, seed):
         ends=','.join(f'{ch[-1][0] + ch[-1][1]}u' for ch in chunks),
         rets=''.join(f'{r}u,' for r in rets), nrets=len(rets),
         entries=','.join(f'{e}u' for e in starts_at), nentries=len(starts_at),
-        abi=0, sentinel=0xfffe0000, seed=seed, trials=trials)
+        abi=0, sentinel=0xfffe0000, seed=seed, trials=trials, special=0,
+        excl_lo='', excl_hi='', nexcl=0)
     return ref + '\n' + can + h
 
 

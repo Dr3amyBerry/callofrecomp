@@ -551,6 +551,204 @@ class HleTests(unittest.TestCase):
             self.assertTrue(all(rc != 0 for _, rc, _ in results), f"{name}: {results}")
 
 
+def run_sources(testcase, insns, count, srcs, n, entries, seed, abi=False, trials=400, starts_at=None,
+                opts=None):
+    cc = find_cc()
+    if not cc:
+        testcase.skipTest("C compiler not available")
+    text = "\n".join(srcs) + fnlevel_diff.harness(insns, count, n, entries,
+                                                  fnlevel_diff.return_sites(insns[:count]), trials=trials,
+                                                  seed=seed, abi_flags=abi, starts_at=starts_at)
+    with tempfile.TemporaryDirectory() as d:
+        results = fnlevel_diff.compile_and_run(cc, d, f"s{seed}", text,
+                                               opts or fnlevel_diff.bitwise_opts(cc) + (("-O2", []),))
+    for opt, rc, out in results:
+        testcase.assertEqual(rc, 0, f"seed {seed} {opt} abi={abi}: {out[:3000]}")
+    return results
+
+
+class UnitCallTests(unittest.TestCase):
+    """fnlevel --unit-calls: the callees of build_module are units too and the caller calls them directly."""
+
+    def test_summary_of_leaf_and_open_functions(self):
+        leaf = [(0x2000, 1, [('INT_ADD', r(0x0), [r(0x0), r(0x4)])]), (0x2001, 1, ret_ops())]
+        reads, writes = fnlevel.unit_summary(leaf, 0x2000, lambda t: None)
+        self.assertTrue({0x0, 0x4, 0x10} <= reads and {0x0, 0x10} <= writes)
+        self.assertNotIn(0x8, reads | writes)
+        calls = [(0x3000, 1, push_ret(0x3001) + [('CALL', None, [('m', 0x2000, 4)])]), (0x3001, 1, ret_ops())]
+        self.assertIsNone(fnlevel.unit_summary(calls, 0x3000, lambda t: None))       # unknown callee
+        known = fnlevel.unit_summary(calls, 0x3000, lambda t: (reads, writes) if t == 0x2000 else None)
+        self.assertTrue({0x0, 0x4} <= known[0])
+        jumps = [(0x2000, 1, [('BRANCH', None, [('m', 0x9000, 4)])])]
+        self.assertIsNone(fnlevel.unit_summary(jumps, 0x2000, lambda t: None))       # leaves the function
+        ind = [(0x2000, 1, [('COPY', u(0x80), [c(0x2000)]), ('BRANCHIND', None, [u(0x80)])])]
+        self.assertIsNone(fnlevel.unit_summary(ind, 0x2000, lambda t: None))
+
+    def test_hle_resume_after_a_unit_call_keeps_every_register_flushed(self):
+        ret = [('LOAD', r(0x284), [LOADSP, SP]), ('INT_ADD', SP, [SP, c(4)]), ('RETURN', None, [r(0x284)])]
+        insns = [(0x1000, 1, [('COPY', r(0x8), [c(7)])] + push_ret(0x1001) + [('CALL', None, [('m', 0x3000, 4)])]),
+                 (0x1001, 1, [('INT_ADD', r(0x0), [r(0x0), r(0x4)])]), (0x1002, 1, ret)]
+        callee = [(0x3000, 1, ret)]  # touches only ESP: EDX could stay in its local
+        calls = fnlevel.unit_callees('can', [0x3000], fnlevel.CallSummaries({0x3000: callee}.__getitem__, [0x3000]))
+        chunk_of = {0x1000: 0, 0x1001: 0, 0x1002: 0, 0x3000: 1}
+        plain, entries, info = fnlevel.build_unit(insns, {0x1000, 0x1001}, chunk_of, 'can', {}, unit_calls=calls)
+        self.assertEqual(info['flushes_deferred'], 1)
+        self.assertTrue(plain[1].startswith('FNL_UNIT void can_fnl_1000('))
+        lines, entries, info = fnlevel.build_unit(insns, {0x1000, 0x1001}, chunk_of, 'can', {}, unit_calls=calls,
+                                                  hle_resume=frozenset({0x1001}))
+        self.assertEqual(info['flushes_deferred'], 0)
+        unit = hle.HleUnit(0x1000, (hle.HleFunction(0x1001, "HLE_RET(0u);", 0, 'after call'),))
+        out, wired = hle.apply(lines, entries, 'can', unit)
+        resume = [l for l in out if 'fnl_ucall(can_fnl_3000' in l]
+        self.assertTrue(resume and all('can_fnl_1000_hle_1001(guest_regs, guest_mem); return; }' in l
+                                       and 'wr(guest_regs+0x8,4' in l.split('fnl_ucall')[0] for l in resume), resume)
+
+    def module_sources(self, rng, abi, inline=None):
+        insns, count = build_module(rng, abi=abi)
+        callees = [a for a, _, _ in insns[count:]]
+        units = [(0x1000, insns[:count])] + [(a, [x]) for x in insns[count:] for a in (x[0],)]
+        hle_units = {}
+        if inline is not None:  # an HLE body for callee 0 (inlined at its call sites)
+            hle_units[callees[0]] = inline
+        # Callees without --abi-flags: the random callers read flags a callee set (MSVC code never
+        # does, abi_flags_check.py), and an ABI callee leaves them in its locals.
+        srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=abi,
+                                                      units=units, unit_calls=True, hle_units=hle_units,
+                                                      unit_abi=dict.fromkeys(callees, False))
+        return insns, count, srcs, info, n, entries
+
+    def test_unit_calls_match_the_translation(self):
+        made = deferred = 0
+        for seed, abi in [(s, False) for s in range(300, 306)] + [(s, True) for s in range(310, 314)]:
+            insns, count, srcs, info, n, entries = self.module_sources(random.Random(seed), abi)
+            if info['unit_calls']:
+                self.assertIn('fnl_ucall(can_fnl_20', srcs[1])
+            made += info['unit_calls']
+            deferred += info['flushes_deferred'] + info['reloads_skipped']
+            run_sources(self, insns, count, srcs, n, entries, seed, abi)
+        self.assertGreater(made, 5)
+        self.assertGreater(deferred, 5)
+
+    def test_inlined_hle_at_call_sites(self):
+        # callee 0 of build_module: five flag bytes, EAX += 1, ECX ^= ESI, XMM0 lane 1 = EAX, ret
+        # (its RET pops into a temporary, not into 0x284, so no HLE_RET)
+        body = ("const uint32_t eax = HLE_REG(0x0) + 1u, ecx = HLE_REG(0x4) ^ HLE_REG(0x18);\n"
+                "FLAGS\nHLE_SET(0x0, eax); HLE_SET(0x4, ecx); HLE_SET(0x1204, eax);\n"
+                "const uint32_t sp = HLE_REG(0x10); PC = hle_ld32(GR(sp)); HLE_SET(0x10, sp + 4u);\n")
+        found = 0
+        for seed in range(320, 326):
+            insns, count = build_module(random.Random(seed))
+            flags = [ins[0][1] for mn, o, ins in insns[count][2][:5]]
+            setf = ' '.join(f'guest_regs[0x{f:x}] = {v};' for f, v in zip(FL, flags))
+            unit = hle.HleUnit(0x2000, (hle.HleFunction(0x2000, body.replace('FLAGS', setf), 0, 'test callee'),))
+            insns, count, srcs, info, n, entries = self.module_sources(random.Random(seed), False, unit)
+            found += info['inlined_calls']
+            if info['inlined_calls']:
+                self.assertIn('can_fnl_2000_hle_2000_cs(guest_regs, guest_mem) && PC ==', srcs[1])
+            run_sources(self, insns, count, srcs, n, entries, seed)
+        self.assertGreater(found, 0)
+
+
+def rep_insn(addr, kind, size):
+    """Ghidra's REP MOVS/STOS p-code (see pcode2c.rep_string_shape)."""
+    z = u(0x7000, 1)
+    ops = [('INT_EQUAL', z, [r(0x4), c(0)]), ('CBRANCH', None, [('m', addr + 1, 4), z]),
+           ('INT_SUB', r(0x4), [r(0x4), c(1)])]
+
+    def step(reg, base):
+        return [('COPY', u(base), [r(reg)]), ('INT_ADD', u(base + 0x10), [r(reg), c(size)]),
+                ('INT_ZEXT', u(base + 0x20), [r(0x20a, 1)]), ('INT_MULT', u(base + 0x30), [c(2 * size), u(base + 0x20)]),
+                ('INT_SUB', r(reg), [u(base + 0x10), u(base + 0x30)])]
+    ops += step(0x1c, 0x7100)
+    if kind == 'movs':
+        ops += step(0x18, 0x7200) + [('LOAD', u(0x7300, size), [('c', 0x1a1, 4), u(0x7200)]),
+                                     ('COPY', u(0x7310, size), [u(0x7300, size)])]
+    else:
+        ops += [('COPY', u(0x7310, size), [r(0x0, size)])]
+    ops += [('STORE', None, [('c', 0x1a1, 4), u(0x7100), u(0x7310, size)]), ('BRANCH', None, [('m', addr, 4)])]
+    return ops
+
+
+def rep_module(rng, count=24):
+    """Function at 0x1000: REP MOVS/STOS of every size between setups of ECX, ESI, EDI and DF."""
+    insns, k = [], 0
+    while k < count - 1:
+        addr = 0x1000 + k
+        roll = rng.random()
+        if roll < 0.35:
+            ops = rep_insn(addr, rng.choice(('movs', 'stos')), rng.choice((1, 2, 4)))
+        elif roll < 0.5:   # overlapping copies: EDI near ESI
+            ops = [('INT_ADD', r(0x1c), [r(0x18), c(rng.choice((-8, -4, -3, -1, 0, 1, 2, 4, 5, 64, 4096)))])]
+        elif roll < 0.62:  # counts from 0 to large
+            ops = [('INT_AND', r(0x4), [r(0x4), c(rng.choice((0, 1, 3, 0xff, 0xfff, 0x3fff, 0xffffffff)))])]
+        elif roll < 0.7:
+            ops = [('COPY', r(0x20a, 1), [c(rng.choice((0, 0, 1)), 1)])]
+        elif roll < 0.8:   # destinations near the end of the folded window and of the address space
+            ops = [('INT_OR', r(0x1c), [r(0x1c), c(rng.choice((0xff00, 0xfffffff0, 0x10000)))])]
+        elif roll < 0.9:
+            ops = [('INT_ADD', r(0x0), [r(0x0), c(rng.getrandbits(32))]),
+                   ('STORE', None, [LOADSP, r(0x18), r(0x0)])]
+        else:
+            ops = [('CBRANCH', None, [('m', 0x1000 + rng.randrange(k + 1, count), 4), r(0x206, 1)])]
+        insns.append((addr, 1, ops))
+        k += 1
+    insns.append((0x1000 + count - 1, 1, ret_ops()))
+    return insns, count
+
+
+class RepStringTests(unittest.TestCase):
+    def test_shapes(self):
+        for kind in ('movs', 'stos'):
+            for size in (1, 2, 4):
+                ops = rep_insn(0x1000, kind, size)
+                self.assertEqual(pcode2c.rep_string_shape(0x1000, 1, ops),
+                                 (kind, size, None if kind == 'movs' else ('r', 0x0, size)))
+        ops = rep_insn(0x1000, 'movs', 4)
+        bad = [ops[:2] + [('INT_SUB', r(0x4, 2), [r(0x4, 2), c(1, 2)])] + ops[3:],     # CX count
+               ops[:3] + [('COPY', u(0x7100), [r(0x8)])] + ops[4:],                     # not EDI
+               ops[:-1] + [('BRANCH', None, [('m', 0x1001, 4)])],                       # no loop
+               ops[:9] + [('INT_ADD', u(0x7100), [r(0x18), c(4)])] + ops[10:]]          # clobbered temp
+        for b in bad:
+            self.assertIsNone(pcode2c.rep_string_shape(0x1000, 1, b))
+
+    def test_default_output_is_unchanged(self):
+        insns, count = rep_module(random.Random(1))
+        saved = pcode2c.CHUNK
+        pcode2c.CHUNK = count
+        try:
+            args = dict(x87_virtual_stack=True, x87_value_cache=True, fast_entry_chunks='all',
+                        function_entries=[0x1000], fast_direct_calls=True)
+            plain = pcode2c.generate(insns, {}, fnlevel_diff.PE, 'T.exe', 't', **args)
+            off = pcode2c.generate(insns, {}, fnlevel_diff.PE, 'T.exe', 't', rep_string_fast=False, **args)
+            on = pcode2c.generate(insns, {}, fnlevel_diff.PE, 'T.exe', 't', rep_string_fast=True, **args)
+        finally:
+            pcode2c.CHUNK = saved
+        self.assertEqual(plain, off)
+        self.assertNotIn('memmove', plain[0][0])
+        self.assertIn('memmove(rep_pd', on[0][0])
+
+    def check(self, seeds, unit):
+        sites = 0
+        for seed in seeds:
+            insns, count = rep_module(random.Random(seed))
+            srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000], rep_fast=True,
+                                                          units=None if unit else [])
+            self.assertIn('memmove(rep_pd', srcs[1]) if any(
+                pcode2c.rep_string_shape(a, 1, o) and pcode2c.rep_string_shape(a, 1, o)[0] == 'movs'
+                for a, _, o in insns) else None
+            sites += len(info.get('rep_fast', ())) if unit else 1
+            results = run_sources(self, insns, count, srcs, n, entries or [0x1000], seed, trials=600,
+                                  starts_at=[0x1000])
+            self.assertGreater(stat(results[0][2], "returned"), 100, results[0][2])
+        self.assertGreater(sites, 0)
+
+    def test_rep_fast_in_units_matches_the_loop(self):
+        self.check(range(400, 408), unit=True)
+
+    def test_rep_fast_in_chunks_matches_the_loop(self):
+        self.check(range(410, 416), unit=False)
+
+
 PCODE = next((p for p in (ROOT / ".local/builds/fnlevel/codsp.pcode", ROOT / "recomp_out/codsp.pcode")
               if p.exists()), None)
 HOT = [0x5070e0, 0x5061b0, 0x5065e0, 0x4fcae0]

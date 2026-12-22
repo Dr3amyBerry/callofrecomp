@@ -60,6 +60,8 @@ PRELUDE = r'''#include <setjmp.h>
 static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits;
 #define HLE_HIT() (hle_hits++)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
+/* --rep-string-fast: a range is contiguous in the folded window */
+#define REP_SPAN(a, n) ((uint64_t)((uint32_t)(a) & 0xffffu) + (uint64_t)(n) <= 0x10000u)
 /* A guest integer division by zero (#DE on x86) traps on the host too: the
    run ends with status 4, which both sides must reach at the same point. */
 #ifdef _WIN32
@@ -258,7 +260,8 @@ int main(void) {
 
 
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
-            direct_calls=True, hle_unit=None, ref_optnone=False):
+            direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
+            hle_units=None, rep_fast=False, unit_abi=None):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -266,6 +269,13 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     compiled without optimization whatever the options (clang), so an
     optimized candidate is compared with the translation's unoptimized
     semantics.
+
+    units: [(start, instructions)] built as units and patched into the chunk
+    of their start (default: the whole chunk of `lo` as one unit; [] patches
+    none). unit_calls: the units call each other as `fnlevel.py --unit-calls`
+    does (summaries, HLE bodies of hle_units {start: HleUnit} inlined).
+    rep_fast: the candidate is translated with --rep-string-fast (chunks and
+    units); the reference never is. unit_abi: {start: abi_flags} overrides per unit.
     """
     userops = userops or {}
     saved = pcode2c.CHUNK
@@ -276,22 +286,43 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             parts, _, unsupported = pcode2c.generate(
                 insns, userops, PE, 'T.exe', ident, parts=1, x87_virtual_stack=True,
                 x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
-                fast_direct_calls=direct_calls, x87_double_slots=fnlevel.DSLOTS)
+                fast_direct_calls=direct_calls, x87_double_slots=fnlevel.DSLOTS,
+                rep_string_fast=rep_fast and ident == 'can')
             unsupported = {k: v for k, v in unsupported.items() if not fnlevel.unit_callother(k)}
             if unsupported:
                 raise ValueError(f'unsupported ops {unsupported}')
             out.append(parts[0].split('\n'))
         chunk_of = {a: i // chunk_size for i, (a, _, _) in enumerate(insns)}
         entries = pcode2c.entry_points(insns, function_entries, [PE.image_base + PE.entry_rva])
-        fn = [x for x in insns if chunk_of[x[0]] == chunk_of[lo]]
-        unit, unit_entries, info = fnlevel.build_unit(fn, entries, chunk_of, 'can', userops,
-                                                      values=values, abi_flags=abi_flags, direct_calls=direct_calls)
+        if units is None:
+            units = [(lo, [x for x in insns if chunk_of[x[0]] == chunk_of[lo]])]
+        hle_units = dict(hle_units or {})
         if hle_unit is not None:
-            unit, wired = hle.apply(unit, unit_entries, 'can', hle_unit)
-            info['hle_entries'] = [f'{e:x}' for e in wired]
-        out[1], hit = fnlevel.patch_fast_chunk(out[1], 'can', chunk_of[lo], unit, unit_entries, lo,
-                                                  chunk_range=(fn[0][0], fn[-1][0] + fn[-1][1]))
-        info['patched_entries'] = len(hit)
+            hle_units[lo] = hle_unit
+        calls = None
+        if unit_calls:
+            fns = dict(units)
+            calls = fnlevel.unit_callees('can', fns, fnlevel.CallSummaries(fns.__getitem__, fns), hle_units)
+        info, unit_entries, infos, by_chunk = {}, [], {}, {}
+        for ulo, fn in units:
+            unit, ue, uinfo = fnlevel.build_unit(
+                fn, entries, chunk_of, 'can', userops, values=values, abi_flags=(unit_abi or {}).get(ulo, abi_flags),
+                direct_calls=direct_calls, unit_calls=calls, rep_fast=rep_fast,
+                hle_resume=frozenset(hle_units[ulo].entries()) if ulo in hle_units and calls is not None else ())
+            if ulo in hle_units:
+                unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo])
+                uinfo['hle_entries'] = [f'{e:x}' for e in wired]
+            by_chunk.setdefault(chunk_of[ulo], []).append((unit, ue, ulo, None))
+            infos[ulo] = uinfo
+            if ulo == lo:
+                info, unit_entries = uinfo, ue
+        for ci, group in sorted(by_chunk.items()):
+            out[1], hits = fnlevel.patch_chunk_units(out[1], 'can', ci, group,
+                                                     chunk_range=fnlevel.chunk_range(insns, ci))
+            for ulo, hit in hits.items():
+                infos[ulo]['patched_entries'] = len(hit)
+        if len(units) > 1:
+            info = dict(info, units={f'{u:x}': i for u, i in infos.items() if u != lo})
         n = (len(insns) + chunk_size - 1) // chunk_size
         texts = ['\n'.join(o).replace(GR_DEF, GR_MASKED) for o in out]
         if ref_optnone:
@@ -352,20 +383,26 @@ STACK = ['-Wl,--stack,0x10000000'] if os.name == 'nt' else []
 STUB_BASE = 0x7f000000
 
 
-def real_module(insns, funcs, lo, fn, *, abi_flags):
+def real_module(insns, funcs, lo, fn, *, abi_flags, callees=None):
     """The guest function `fn` (fnlevel.function_insns) plus one stub per direct call target.
 
     Calls are retargeted to stubs placed after the function (chunk 1) that pop
     the return address, set EAX and CF/PF/ZF/SF/OF, and return, so direct
     calls, flushes and reloads run for real. Returns (insns, chunk_size, entries).
+
+    callees ({start: instructions}): real guest functions added to the module
+    (address order, shared instructions once); calls to them stay real, calls
+    from any of them to anything else go to stubs.
     """
-    inside = {x[0] for x in fn}
-    targets = sorted({ins[0][1] for _, _, ops in fn for mn, _, ins in ops
+    fns = [fn] + [callees[t] for t in sorted(callees or {})]
+    merged = sorted({x[0]: x for f in fns for x in f}.values())
+    inside = {x[0] for x in merged}
+    targets = sorted({ins[0][1] for _, _, ops in merged for mn, _, ins in ops
                       if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] not in inside})
     stub = {t: STUB_BASE + 16 * i for i, t in enumerate(targets)}
     out = [(a, n, [(mn, o, [('m', stub[ins[0][1]], ins[0][2])] + list(ins[1:])
                     if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] in stub else ins)
-                   for mn, o, ins in ops]) for a, n, ops in fn]
+                   for mn, o, ins in ops]) for a, n, ops in merged]
     for i, t in enumerate(targets):
         ops = [('LOAD', ('u', 0x10, 4), [('c', 0x1a1, 8), ('r', 0x10, 4)]),
                ('INT_ADD', ('r', 0x10, 4), [('r', 0x10, 4), ('c', 4, 4)]),
@@ -374,7 +411,7 @@ def real_module(insns, funcs, lo, fn, *, abi_flags):
                 for b, f in enumerate((0x200, 0x202, 0x206, 0x207, 0x20b))]
         ops.append(('RETURN', None, [('u', 0x10, 4)]))
         out.append((stub[t], 1, ops))
-    starts = sorted({lo} | {f for f in funcs if f in inside})
+    starts = sorted({lo} | set(callees or ()) | {f for f in funcs if f in inside})
     return out, len(fn), starts + sorted(stub.values())
 
 
@@ -395,7 +432,8 @@ def bitwise_opts(cc):
 
 
 def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
-               opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False):
+               opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
+               callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -412,21 +450,40 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     """
     import tempfile
     exclude = ()
+    callees = dict(callees or {})
+    hle_units = {t: u for t, u in (hle_units or {}).items() if t in callees}
     if hle_unit is not None:
-        inside = {x[0] for x in fn}
-        missing = [e for e in hle_unit.entries() if e not in inside]
+        hle_units[lo] = hle_unit
+    fns = {lo: fn, **callees}
+    for t, u in hle_units.items():
+        inside = {x[0] for x in fns[t]}
+        missing = [e for e in u.entries() if e not in inside]
         if missing:
-            raise ValueError(f'HLE entries {[hex(e) for e in missing]} are outside function {lo:x}')
-        funcs = sorted(set(funcs) | set(hle_unit.entries()))
-        exclude = hle.excluded_reg_bytes(hle_unit, 8 if fnlevel.DSLOTS else 10)
+            raise ValueError(f'HLE entries {[hex(e) for e in missing]} are outside function {t:x}')
+        funcs = sorted(set(funcs) | set(u.entries()))
+    if hle_units:
+        exclude = sorted({r for u in hle_units.values()
+                          for r in hle.excluded_reg_bytes(u, 8 if fnlevel.DSLOTS else 10)})
     if special_fp is None:
-        special_fp = 30 if hle_unit is not None else 0
-    mod, size, starts = real_module(None, funcs, lo, fn, abi_flags=abi_flags)
+        special_fp = 30 if hle_units else 0
+    mod, size, starts = real_module(None, funcs, lo, fn, abi_flags=abi_flags, callees=callees)
+    units = None
+    if callees:
+        at = {x[0]: x for x in mod}
+        units = [(t, [at[x[0]] for x in f]) for t, f in sorted(fns.items())]
+        size = chunk_size or len({x[0] for f in fns.values() for x in f})  # stubs in their own chunk
+    elif chunk_size:
+        size = chunk_size
     srcs, info, n, unit_entries = sources(mod, lo, size, starts, userops=userops, abi_flags=abi_flags,
-                                          direct_calls=direct_calls, hle_unit=hle_unit, ref_optnone=ref_optnone)
-    fn = mod[:size]
-    rets = return_sites(fn)
-    starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets]
+                                          direct_calls=direct_calls, hle_unit=hle_unit, ref_optnone=ref_optnone,
+                                          units=units, unit_calls=unit_calls,
+                                          hle_units={t: u for t, u in hle_units.items() if t != lo},
+                                          rep_fast=rep_fast)
+    if units is None and not chunk_size:
+        rets = return_sites(mod[:size])
+    else:
+        rets = sorted({r for f in fns.values() for r in return_sites(f)})
+    starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets] + sorted(callees)
     if hle_unit is not None:  # HLE entries at call return sites are dispatcher entries too
         starts_at += [e for e in hle_unit.entries() if e in unit_entries and e not in starts_at]
     info['trial_starts'] = len(starts_at)
@@ -439,8 +496,13 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
 
 
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
-                     opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False):
-    """Differential check of real guest functions; yields (function, info, results)."""
+                     opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
+                     callees=(), unit_calls=False, rep_fast=False, chunk_size=None):
+    """Differential check of real guest functions; yields (function, info, results).
+
+    callees: real functions added to each module (verify_one); with them
+    `hle_module` supplies the HLE units of whichever functions have one.
+    """
     import shutil
     cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     opts = opts or bitwise_opts(cc)
@@ -450,12 +512,15 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
     if hle_module and not units:
         raise ValueError(f'no HLE registry for {hle_module}')
     for lo in los:
-        if hle_module and lo not in units:
+        if hle_module and lo not in units and not callees:
             raise ValueError(f'{lo:x} has no HLE unit in {hle_module}')
         fn = fnlevel.function_insns(insns, funcs, lo, bodies)
+        extra = {t: fnlevel.function_insns(insns, funcs, t, bodies) for t in callees if t != lo}
         info, results = verify_one(fn, funcs, lo, userops, trials=trials, seed=seed, abi_flags=abi_flags,
                                    cc=cc, directory=directory, opts=opts, direct_calls=direct_calls,
-                                   hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone)
+                                   hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone,
+                                   callees=extra, hle_units=units, unit_calls=unit_calls, rep_fast=rep_fast,
+                                   chunk_size=chunk_size)
         yield lo, info, results
 
 
@@ -482,6 +547,13 @@ def main():
     ap.add_argument('--also-default-fp', action='store_true',
                     help='also run -O2 with the default FP model (NaN payloads tolerated where both '
                          'sides hold a NaN; payload differences that flow into addresses can still diverge)')
+    ap.add_argument('--callees', default='',
+                    help='real callee functions (hex list or @file) added to every module instead of stubs')
+    ap.add_argument('--unit-calls', action='store_true',
+                    help='the candidate units call each other as fnlevel.py --unit-calls does')
+    ap.add_argument('--rep-fast', action='store_true',
+                    help='candidate translated with pcode2c --rep-string-fast (chunks and units)')
+    ap.add_argument('--chunk-size', type=int, help='instructions per chunk (default: the function size)')
     args = ap.parse_args()
     fnlevel.DSLOTS = args.x87_double_slots
     import shutil
@@ -495,7 +567,11 @@ def main():
                                               trials=args.trials, seed=args.seed, abi_flags=args.abi_flags,
                                               cc=cc, opts=opts, direct_calls=not args.no_direct_calls,
                                               hle_module=args.hle, special_fp=args.special_fp,
-                                              ref_optnone=args.ref_optnone):
+                                              ref_optnone=args.ref_optnone,
+                                              callees=[int(x, 16) for x in fnlevel.read_functions(args.callees)]
+                                              if args.callees else (),
+                                              unit_calls=args.unit_calls, rep_fast=args.rep_fast,
+                                              chunk_size=args.chunk_size):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')

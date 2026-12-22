@@ -95,6 +95,10 @@ class Cell:
         return v[1] == self.base and v[2] == self.span
 
 
+def _overlaps(cell, byte_set):
+    return any(b in byte_set for b in range(cell.base, cell.base + cell.span))
+
+
 def _groups(ranges):
     """Merge overlapping [lo, hi) byte ranges (adjacent ranges stay apart)."""
     out = []
@@ -132,7 +136,8 @@ def unit_callother(name):
 class Analysis:
     """Op-level CFG of one function plus flag and register-cell dataflow."""
 
-    def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset(), names=None):
+    def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset(), names=None,
+                 unit_calls=None, hle_resume=frozenset()):
         self.body = body
         self.index = {a: j for j, (a, _, _) in enumerate(body)}
         self.end_of = {a + n: j for j, (a, n, _) in enumerate(body)}
@@ -188,8 +193,43 @@ class Analysis:
         self.order = list(reversed(self.nodes))
         self.removed = self._dead_flags()
         self._cells()
+        self._pass_through(unit_calls or {}, hle_resume)
         self._dirty()
         self._live()
+
+    def _pass_through(self, unit_calls, hle_resume):
+        """Register cells a unit call does not have to flush before / reload after.
+
+        unit_calls: {target: summary}; summary is (read bytes, written bytes)
+        of everything the callee can run before it returns (unit_summary),
+        or None. For a direct call to such a target, `pass_info[node]` =
+        (touched, written) cells: a cell the callee never touches keeps its
+        value in the local across the call (flushed only if the call falls
+        back to the dispatcher), a cell it only reads is flushed but not
+        reloaded. Return sites in hle_resume (the unit's own HLE entries,
+        which need every register in guest_regs) keep the full flush.
+        """
+        self.pass_info = {}
+        for node, (t, ret) in self.call_target.items():
+            summary = unit_calls.get(t)
+            if summary is None or ret in hle_resume:
+                continue
+            reads, writes = summary
+            touched = {c for c in self.cells if _overlaps(c, reads) or _overlaps(c, writes)}
+            written = {c for c in self.cells if _overlaps(c, writes)}
+            self.pass_info[node] = (touched, written)
+
+    def flushed_before(self, n):
+        """Cells written back before the call at node n (all of flush_set without pass_info)."""
+        fs = self.flush_set(n)
+        return fs & self.pass_info[n][0] if n in self.pass_info else fs
+
+    def carried(self, n, cells):
+        """The dirty cells of `cells` still dirty after the call at pass node n
+        (neither flushed before it nor reloaded after it)."""
+        touched, written = self.pass_info[n]
+        abi = self.abi
+        return {c for c in cells if c not in written and (c not in touched or (abi and c.flag))}
 
     def op(self, node):
         j, i = node
@@ -327,6 +367,11 @@ class Analysis:
                     if not out <= dirty[s]:
                         dirty[s] |= out
                         changed = True
+                if n in self.pass_info:  # dirty cells the call neither flushes nor reloads
+                    s, keep = self.sync[n], self.carried(n, out)
+                    if not keep <= dirty[s]:
+                        dirty[s] |= keep
+                        changed = True
         self.dirty = dirty
 
     def flush_set(self, n):
@@ -338,8 +383,26 @@ class Analysis:
         return set(self.dirty[n])
 
     def _live(self):
-        self.live = self._backward(lambda n: self.rw[n][0] | self.flush_set(n),
-                                   lambda n: self.rw[n][2])
+        if not self.pass_info:
+            self.live = self._backward(lambda n: self.rw[n][0] | self.flush_set(n),
+                                       lambda n: self.rw[n][2])
+            return
+        # A pass node also reads the cells whose value it carries to the return site.
+        live = {n: set() for n in self.nodes}
+        changed = True
+        while changed:
+            changed = False
+            for n in self.order:
+                out = set()
+                for s in self.succ[n]:
+                    out |= live[s]
+                new = self.rw[n][0] | self.flush_set(n) | (out - self.rw[n][2])
+                if n in self.pass_info:  # not reloaded: the local value is used after the call
+                    new |= live[self.sync[n]] - self.pass_info[n][1]
+                if new != live[n]:
+                    live[n] = new
+                    changed = True
+        self.live = live
 
 
 def _sorted(cells):
@@ -563,6 +626,9 @@ class FnGen(Gen):
             exit_text = f'PC=0x{t:x}u; return;'
             if not text.endswith(exit_text):
                 raise AssertionError(f'direct call shape at {node}: {text}')
+            uc = self.unit_calls.get(t)
+            if uc is not None:
+                return text[:-len(exit_text)] + self._unit_call(node, t, ret, uc)
             callee = f'{self.ident}_chunk_{self.chunk_of[t]}'
             reload = load_code(an.live[an.sync[node]])
             call = (f'PC=0x{t:x}u; {flush}{{ extern void {callee}(void); '
@@ -573,6 +639,34 @@ class FnGen(Gen):
             return text[:-len(exit_text)] + call
         text = text.replace('goto dyn;', flush + 'return/*fnl*/;')
         return text.replace('return;', flush + 'return/*fnl*/;')
+
+    def _unit_call(self, node, t, ret, uc):
+        """A CALL to the start of another unit (or its inlined HLE body).
+
+        The callee is entered as the chunk wrapper would enter it (PC at the
+        target, every register it can observe in guest_regs). PC == ret
+        afterwards: continue at the return site with the cells the callee may
+        have written reloaded. Anything else (callee left through another
+        path, depth bound): flush what was deferred and return, as the chunk
+        call does.
+        """
+        an = self.an
+        before = an.flushed_before(node)
+        later = an.flush_set(node) - before
+        live = an.live[an.sync[node]]
+        reload = live & an.pass_info[node][1] if node in an.pass_info else live
+        inline = uc.get('inline')
+        if inline:
+            call, decl = f'{inline[0]}(guest_regs, guest_mem)', ''
+            self.stats['inlined_calls'] += 1
+        else:
+            call = f'fnl_ucall({uc["name"]}, guest_regs, guest_mem)'
+            decl = f'extern FNL_UNIT void {uc["name"]}(uint8_t *restrict, uint8_t *restrict); '
+        self.stats['unit_calls'] += 1
+        self.stats['flushes_deferred'] += len(later)
+        self.stats['reloads_skipped'] += len(live) - len(reload)
+        return (f'PC=0x{t:x}u; {flush_code(before)}{{ {decl}if ({call} && PC == 0x{ret:x}u) '
+                f'{{ {load_code(reload)}goto L_{ret:x}; }} }} {flush_code(later)}return/*fnl*/;')
 
 
 def flush_code(cells):
@@ -588,25 +682,39 @@ CONV = re.compile(r'\b(f2d|d2f)\(')
 
 
 def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
-               name=None, static=True, direct_calls=True):
+               name=None, static=True, direct_calls=True, unit_calls=None, hle_resume=frozenset(),
+               rep_fast=False):
     """C lines of one function unit plus statistics.
 
     fn_insns: the function's instructions (address order); entries: the
     module's dispatcher entries (only those inside the function are used);
     chunk_of: module address -> chunk index (direct call targets).
+
+    unit_calls ({target: callee}, see unit_callees): CALLs to these targets
+    call the callee unit's function (or its inlined HLE body) directly; the
+    unit itself is then FNL_UNIT (extern, hidden) so other parts can call it.
+    hle_resume: this unit's HLE entries (no register pass-through at calls
+    that return there). rep_fast: pcode2c --rep-string-fast.
     """
     body = [(a, n, [(mn, o, list(ins)) for mn, o, ins in ops]) for a, n, ops in fn_insns]
     if not body:
         raise ValueError('empty function')
     lo = body[0][0]
     pure = frozenset(k for k, v in userops.items() if unit_callother(v))
+    unit_linkage = unit_calls is not None
+    unit_calls = (unit_calls or {}) if direct_calls else {}
     # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
     # translated without --fast-direct-calls: cgamex86 keeps its Android hooks live)
-    an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops)
+    an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops,
+                  unit_calls={t: uc.get('summary') for t, uc in unit_calls.items()},
+                  hle_resume=frozenset(hle_resume))
     g = FnGen(userops, an, ident)
     g.dslots = DSLOTS
+    g.rep_fast = rep_fast
     g.chunk_of = chunk_of
     g.direct_calls = 0
+    g.unit_calls = unit_calls
+    g.stats = dict.fromkeys(('unit_calls', 'inlined_calls', 'flushes_deferred', 'reloads_skipped'), 0)
     addrs = set(an.index)
     out = [' goto fnl_entry;']
     emit_virtual_stack_chunk(g, body, addrs, out, an.removed, set(), set(), True, values)
@@ -642,13 +750,20 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     fn = name or f'{ident}_fnl_{lo:x}'
     decls = [f' {CT[c.bits]} {c.name} = 0;' for c in _sorted(an.cells)]
     decls += [f' {CT[c.bits]} {c.name} = 0;' for c in sorted(an.tmp_decl.values(), key=lambda c: c.name)]
-    text = ([f'{FAST_BODY_ATTR if static else "void"} {fn}(uint8_t *restrict guest_regs, '
+    head = UNIT_ATTR if unit_linkage and static else FAST_BODY_ATTR if static else 'void'
+    text = ([f'{head} {fn}(uint8_t *restrict guest_regs, '
              'uint8_t *restrict guest_mem) {', '#define GR(a) (guest_mem + (uint32_t)(a))']
             + decls + lines + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
                                '  default: return;', ' } }', '}',
                                '#undef GR', ''])
     text = [CONV.sub(r'fnl_\1(', l.replace('R+', 'guest_regs+').replace('G(', 'GR('))
             if not l.startswith('#') else l for l in text]
+    # inlined HLE bodies of callees (guarded: one copy per translation unit)
+    used = sorted({uc['inline'][0] for uc in unit_calls.values() if uc.get('inline')})
+    copies = {uc['inline'][0]: uc['inline'][1] for uc in unit_calls.values() if uc.get('inline')}
+    for cs in used:
+        if any(f'{cs}(guest_regs' in l for l in lines):
+            text[0:0] = copies[cs]
     text.insert(0, '#include "fnlevel_rt.h"')
     flags_written = sum(1 for _, _, ops in body for _, o, _ in ops if _flag_bytes(o))
     info = {'function': f'{lo:x}', 'instructions': len(body), 'entries': len(unit_entries),
@@ -657,6 +772,10 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
             'flag_writes_removed': len(an.removed),
             'chunk_level_flag_writes_removed': len(pcode2c.dead_flag_writes(body)),
             'abi_flags': abi_flags}
+    if unit_calls:
+        info.update(g.stats)
+    if rep_fast:
+        info['rep_fast'] = g.rep_fast_sites
     return text, unit_entries, info
 
 
@@ -721,7 +840,113 @@ def function_insns(insns, funcs, lo, bodies=None):
     return fn
 
 
+UNCONDITIONAL = frozenset(('BRANCH', 'RETURN', 'BRANCHIND', 'CALLIND', 'CALL'))
+
+
+def unit_summary(fn_insns, entry, resolve):
+    """(read bytes, written bytes) of the guest registers that code entered at
+    `entry` can touch until it returns, or None when it may run anything else.
+
+    Walks every instruction of fn_insns reachable from entry (all p-code ops
+    of a reached instruction count, an over-approximation). A direct CALL
+    adds resolve(target) (the callee's own summary; None: unknown) and
+    continues at the return site. Any other way out of fn_insns (a branch or
+    fallthrough outside it, BRANCHIND, CALLIND) gives None. RETURN ends a
+    path: if it then does not return to the caller's return site, the caller
+    abandons its fast path and falls back with what it deferred, and what ran
+    until then is covered by the summary.
+    """
+    index = {a: j for j, (a, _, _) in enumerate(fn_insns)}
+    if entry not in index:
+        return None
+    reads, writes = set(), set()
+    seen, todo = set(), [index[entry]]
+    while todo:
+        j = todo.pop()
+        if j in seen:
+            continue
+        seen.add(j)
+        addr, length, ops = fn_insns[j]
+        nxt = addr + length
+        succ = []
+        for i, (mn, out, ins) in enumerate(ops):
+            for v in ins:
+                if v is not None and v[0] == 'r':
+                    reads.update(range(v[1], v[1] + v[2]))
+            if out is not None and out[0] == 'r':
+                writes.update(range(out[1], out[1] + out[2]))
+            if mn in ('BRANCHIND', 'CALLIND'):
+                return None
+            if mn in ('BRANCH', 'CBRANCH', 'CALL'):
+                tgt = ins[0]
+                if tgt[0] == 'c':
+                    if mn == 'CALL':
+                        return None
+                    if i + rel(tgt[1]) >= len(ops):
+                        succ.append(nxt)
+                elif mn == 'CALL':
+                    s = resolve(tgt[1])
+                    if s is None:
+                        return None
+                    reads |= s[0]
+                    writes |= s[1]
+                    succ.append(nxt)
+                else:
+                    succ.append(tgt[1])
+        if not ops or ops[-1][0] not in UNCONDITIONAL:
+            succ.append(nxt)
+        for a in succ:
+            if a not in index:
+                return None
+            todo.append(index[a])
+    return frozenset(reads), frozenset(writes)
+
+
+class CallSummaries:
+    """unit_summary of unit starts, memoized; callees outside `units` are unknown.
+
+    fn_of(t): the instructions of the unit starting at t (function_insns)."""
+
+    def __init__(self, fn_of, units):
+        self.fn_of, self.units = fn_of, set(units)
+        self.memo, self.active = {}, set()
+
+    def __call__(self, t):
+        if t not in self.units or t in self.active:
+            return None  # a cycle is cut conservatively (None propagates, never a wrong summary)
+        if t not in self.memo:
+            self.active.add(t)
+            try:
+                self.memo[t] = unit_summary(self.fn_of(t), t, self)
+            except ValueError:
+                self.memo[t] = None
+            finally:
+                self.active.discard(t)
+        return self.memo[t]
+
+
+def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True):
+    """{target: callee} for build_unit(unit_calls=...): every unit start in `units`.
+
+    callee: {'name': C function, 'summary': CallSummaries result or None,
+    'inline': (name, lines) of the call-site copy of the callee's HLE body
+    for the entry at its start, or None}.
+    """
+    out = {}
+    for t in sorted(set(units)):
+        inline = None
+        unit = (registry or {}).get(t)
+        if inline_hle and unit is not None:
+            f = next((f for f in unit.functions if f.entry == t), None)
+            if f is not None:
+                inline = hle.callsite_copy(ident, unit, f)
+        out[t] = {'name': f'{ident}_fnl_{t:x}', 'summary': summaries(t) if summaries else None,
+                  'inline': inline}
+    return out
+
+
 FAST_BODY_ATTR = 'static __attribute__((noinline)) void'
+UNIT_ATTR = 'FNL_UNIT void'  # --unit-calls: units called from other parts (fnlevel_rt.h)
 WRAP_MARK = '/*fnl-cases*/'
 
 
@@ -842,16 +1067,20 @@ def with_hle(units, ident, registry):
         yield lo, (unit, unit_entries, info)
 
 
-def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None, jobs=1, **kw):
-    """(lo, build_unit(...)) for each function, in order; jobs > 1 builds in worker processes."""
+def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None, jobs=1, resume=None, **kw):
+    """(lo, build_unit(...)) for each function, in order; jobs > 1 builds in worker processes.
+
+    resume: {lo: HLE entries of that unit} (build_unit hle_resume)."""
+    resume = resume or {}
     if jobs <= 1 or len(los) < 2 * jobs:
         for lo in los:
-            yield lo, build_unit(function_insns(insns, funcs, lo, bodies), entries, chunk_of, ident, userops, **kw)
+            yield lo, build_unit(function_insns(insns, funcs, lo, bodies), entries, chunk_of, ident, userops,
+                                 hle_resume=frozenset(resume.get(lo, ())), **kw)
         return
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(jobs, initializer=_unit_worker_init,
                              initargs=(DSLOTS, entries, chunk_of, ident, userops, kw)) as pool:
-        tasks = ((lo, function_insns(insns, funcs, lo, bodies)) for lo in los)
+        tasks = ((lo, function_insns(insns, funcs, lo, bodies), frozenset(resume.get(lo, ()))) for lo in los)
         yield from zip(los, pool.map(_unit_worker, tasks, chunksize=8))
 
 
@@ -865,8 +1094,9 @@ def _unit_worker_init(dslots, entries, chunk_of, ident, userops, kw):
 
 
 def _unit_worker(task):
-    lo, fn = task
-    return build_unit(fn, _UW['entries'], _UW['chunk_of'], _UW['ident'], _UW['userops'], **_UW['kw'])
+    lo, fn, resume = task
+    return build_unit(fn, _UW['entries'], _UW['chunk_of'], _UW['ident'], _UW['userops'],
+                      hle_resume=resume, **_UW['kw'])
 
 
 def count_arm64(obj, symbols, objdump):
@@ -919,6 +1149,15 @@ def main():
                        help='x87 virtual stack without the binary64 value cache')
         p.add_argument('--no-hle', action='store_true',
                        help='no hand-written C (tools/recomp/hle/<ident>.py): translated units only')
+        p.add_argument('--unit-calls', metavar='@FILE|ADDRS',
+                       help='every unit of the module (all batches): a CALL to the start of one of them '
+                            'calls its C function directly (no chunk wrapper, no dispatcher), registers '
+                            'it cannot touch stay in locals, HLE bodies at its start are inlined; units '
+                            'become FNL_UNIT (extern, hidden). Every batch of a module needs the same list')
+        p.add_argument('--no-inline-hle', action='store_true',
+                       help='with --unit-calls: call HLE units instead of inlining their body')
+        p.add_argument('--rep-string-fast', action='store_true',
+                       help='match parts translated with pcode2c --rep-string-fast')
     sub.choices['emit'].add_argument('-o', '--out', type=Path, required=True,
                                      help='C file with the units as extern functions (measurement)')
     pp = sub.choices['patch']
@@ -936,6 +1175,16 @@ def main():
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
     kw = dict(values=not args.no_value_cache, abi_flags=args.abi_flags, direct_calls=not args.no_direct_calls)
     registry = {} if args.no_hle else hle.registry(ident)
+    if args.rep_string_fast:
+        kw['rep_fast'] = True
+    if args.unit_calls:
+        all_units = [int(x, 16) for x in read_functions(args.unit_calls)]
+        missing = sorted(set(los) - set(all_units))
+        if missing:
+            raise SystemExit(f'--unit-calls must list every unit; missing {missing[0]:x}')
+        summaries = CallSummaries(lambda t: function_insns(insns, funcs, t, bodies), all_units)
+        kw['unit_calls'] = unit_callees(ident, all_units, summaries, registry, inline_hle=not args.no_inline_hle)
+        kw['resume'] = {lo: u.entries() for lo, u in registry.items()}
     if args.cmd == 'emit':
         out = ['// Generated by tools/recomp/fnlevel.py. Do not commit.', '#include "recomp_rt.h"', '']
         for lo, (unit, _, info) in with_hle(units_for(insns, userops, funcs, entries, chunk_of, ident, los,
@@ -950,11 +1199,11 @@ def main():
         parts = [args.c_dir / f'{ident}_recomp.c']
     texts = {p: p.read_text().split('\n') for p in parts}
     head_re = re.compile(rf'^(?:static void|{re.escape(FAST_BODY_ATTR)}) {ident}_chunk_(\d+)_fast_(?:spaces|body)\(')
-    unit_re = re.compile(rf'^{re.escape(FAST_BODY_ATTR)} {ident}_fnl_([0-9a-f]+)\(')
+    unit_re = re.compile(rf'^(?:{re.escape(FAST_BODY_ATTR)}|{re.escape(UNIT_ATTR)}) {ident}_fnl_([0-9a-f]+)\(')
     part_of, present = {}, set()
     for p, t in texts.items():
         for l in t:
-            if l.startswith('static'):
+            if l.startswith(('static', UNIT_ATTR)):
                 m = head_re.match(l)
                 if m:
                     part_of[int(m[1])] = p

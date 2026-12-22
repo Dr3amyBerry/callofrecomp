@@ -72,3 +72,34 @@ __attribute__((noinline, unused)) static int fnl_call(void (*fn)(void)) {
     recomp_miss = 0;
     return 1;
 }
+
+// Unit calls (fnlevel.py --unit-calls): a CALL whose target starts another
+// unit calls that unit's C function directly, without fnl_call, the callee
+// chunk's wrapper switch or the dispatcher; same depth bound as fnl_call.
+// recomp_miss is 0 whenever a unit runs (guest_run clears it before a chunk;
+// whatever sets it returns straight to guest_run or to a direct call that
+// clears it) and units never set it, so fnl_ucall leaves it 0 as fnl_call
+// does without touching it. Units are then extern (hidden: a direct branch,
+// no PLT) so units in other parts can call them.
+#if defined(_WIN32)
+#define FNL_UNIT __attribute__((noinline))
+#else
+#define FNL_UNIT __attribute__((noinline, visibility("hidden")))
+#endif
+typedef void (*fnl_unit_fn)(uint8_t *restrict, uint8_t *restrict);
+__attribute__((always_inline, unused)) static inline int fnl_ucall(fnl_unit_fn fn, uint8_t *restrict r,
+                                                                 uint8_t *restrict m) {
+    if (recomp_depth >= FNL_CALL_DEPTH)
+        return 0;
+    recomp_depth++;
+    fn(r, m);
+    recomp_depth--;
+    return 1;
+}
+
+// pcode2c --rep-string-fast: [a, a + n) is one contiguous host range of guest
+// RAM (no 32-bit wrap). The differential harness folds addresses into a
+// window and defines its own.
+#ifndef REP_SPAN
+#define REP_SPAN(a, n) ((uint64_t)(uint32_t)(a) + (uint64_t)(n) <= UINT64_C(0x100000000))
+#endif

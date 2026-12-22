@@ -195,6 +195,49 @@ class Gen:
         self.pre = []    # statements that must precede the current op (materialization)
         self.f_safe = False
         self.dslots = False  # --x87-double-slots: x87 values are binary64 (see _xv)
+        self.rep_fast = False  # --rep-string-fast (see rep_prefix)
+        self.rep_fast_sites = set()  # addresses that got a rep_prefix
+
+    def rep_prefix(self, addr, length, ops):
+        """C block run on entry to a REP MOVS/STOS instruction (--rep-string-fast), or None.
+
+        With ECX*size >= REP_MIN_BYTES, DF == 0 and contiguous guest ranges it does all
+        iterations at once: memmove of ECX*size bytes (only when the
+        destination starts at or below the source or past its end, where the
+        p-code's forward element-by-element copy reads no byte it already
+        wrote) or a fill with the element, then ESI/EDI advanced by
+        ECX*size and ECX = 0, exactly as the loop leaves them. The
+        instruction's own p-code follows unchanged: it sees ECX == 0 and
+        continues at the next instruction, or runs the element loop when the
+        block did nothing (DF set, overlap, a range that wraps, a short count).
+        The element loop's back edge skips the block (rep_label).
+        """
+        shape = rep_string_shape(addr, length, ops)
+        if shape is None:
+            return None
+        kind, size, value = shape
+        self.rep_fast_sites.add(addr)
+        R = lambda off, n=4: self.rd(('r', off, n))  # noqa: E731
+        head = (f'{{ uint32_t rep_n=(uint32_t){R(0x4)}; uint64_t rep_b=(uint64_t)rep_n*{size}u; '
+                f'if (rep_b>={REP_MIN_BYTES}u && !(uint32_t){R(0x20a, 1)}) {{ uint32_t rep_d=(uint32_t){R(0x1c)}; ')
+        done = (self.wr(('r', 0x1c, 4), '(u128)(uint32_t)(rep_d+(uint32_t)rep_b)') + ' '
+                + self.wr(('r', 0x4, 4), '(u128)0'))
+        if kind == 'movs':
+            done = self.wr(('r', 0x18, 4), '(u128)(uint32_t)(rep_s+(uint32_t)rep_b)') + ' ' + done
+            return (head + f'uint32_t rep_s=(uint32_t){R(0x18)}; '
+                    'if (REP_SPAN(rep_d,rep_b) && REP_SPAN(rep_s,rep_b)) { '
+                    'uint8_t *rep_pd=G(rep_d); const uint8_t *rep_ps=G(rep_s); '
+                    'if ((uintptr_t)rep_pd<=(uintptr_t)rep_ps || (uintptr_t)rep_pd-(uintptr_t)rep_ps>=rep_b) { '
+                    f'memmove(rep_pd,rep_ps,(size_t)rep_b); {done} }} }} }} }}')
+        t = f'uint{8 * size}_t'
+        if size == 1:
+            fill = 'memset(rep_pd,(int)rep_v,(size_t)rep_b);'
+        else:
+            splat = '0x' + '01' * size + ('u' if size <= 4 else 'ull')
+            fill = (f'if (rep_v==({t})((rep_v&0xffu)*{splat})) memset(rep_pd,(int)(rep_v&0xffu),(size_t)rep_b); '
+                    f'else for (uint32_t rep_i=0; rep_i<rep_n; rep_i++) memcpy(rep_pd+(size_t)rep_i*{size}u,&rep_v,{size});')
+        return (head + 'if (REP_SPAN(rep_d,rep_b)) { '
+                f'uint8_t *rep_pd=G(rep_d); {t} rep_v=({t}){self.rd(value)}; {fill} {done} }} }} }}')
 
     def _xv(self, v):
         """Double-slots x87 value: an ST slot or a 10-byte unique temporary.
@@ -462,6 +505,99 @@ class Gen:
 
 
 EXIT_OPS = frozenset({'BRANCH', 'CALL', 'BRANCHIND', 'CALLIND', 'RETURN'})
+# --rep-string-fast: below this many bytes the element loop is cheaper than the
+# checks and the memmove call (A55: ~6 instructions per dword in the loop).
+REP_MIN_BYTES = 32
+
+
+def rep_label(lines, addr, lane, pre):
+    """Insert rep_prefix text `pre` into one instruction's emitted lines.
+
+    The p-code loops with `goto addr`: when that jump is a plain goto (no x87
+    flush in front of it) it is retargeted to a label after the block, so the
+    block runs once per entry, not once per element. Otherwise the block is
+    re-checked every element (still exact: ECX is 0 after it ran).
+    """
+    back, label = f' goto L_{addr:x};', f'L_{addr:x}{lane}_rep'
+    k = len(lines) - 1 - lines[::-1].index(back) if back in lines else None
+    out = [' ' + pre]
+    if k is not None:
+        lines = lines[:k] + [f' goto {label};'] + lines[k + 1:]
+        out.append(f' {label}:;')
+    return out, lines
+
+REP_SPAN_DEFAULT = (
+    '#ifndef REP_SPAN',
+    '#define REP_SPAN(a, n) ((uint64_t)(uint32_t)(a) + (uint64_t)(n) <= UINT64_C(0x100000000))',
+    '#endif')
+
+
+def _rep_pointer_step(ops, reg, size):
+    """Ghidra's `old = reg; reg = reg + size - 2*size*DF` (5 ops); returns the old-value temporary."""
+    if len(ops) != 5:
+        return None
+    (m0, o0, i0), (m1, o1, i1), (m2, o2, i2), (m3, o3, i3), (m4, o4, i4) = ops
+    r, df = ('r', reg, 4), ('r', 0x20a, 1)
+    if not (m0 == 'COPY' and o0 and o0[0] == 'u' and o0[2] == 4 and i0 == [r]
+            and m1 == 'INT_ADD' and o1 and o1[0] == 'u' and o1[2] == 4 and i1 == [r, ('c', size, 4)]
+            and m2 == 'INT_ZEXT' and o2 and o2[0] == 'u' and o2[2] == 4 and i2 == [df]
+            and m3 == 'INT_MULT' and o3 and o3[0] == 'u' and o3[2] == 4 and i3 == [('c', 2 * size, 4), o2]
+            and m4 == 'INT_SUB' and o4 == r and i4 == [o1, o3]
+            and len({o0[1], o1[1], o2[1], o3[1]}) == 4):
+        return None
+    return o0
+
+
+def rep_string_shape(addr, length, ops):
+    """('movs'|'stos', element size, stored register or None) for Ghidra's
+    REP MOVS/STOS p-code (32-bit addressing, ECX count), else None:
+
+        z = ECX == 0; if (z) goto next; ECX = ECX - 1;
+        d = EDI; EDI = EDI + size - 2*size*DF;
+        [s = ESI; ESI = ESI + size - 2*size*DF; v = LOAD s; v2 = v]   (movs)
+        [v2 = EAX/AX/AL]                                              (stos)
+        STORE d, v2; goto addr
+    """
+    ops = [(mn, o, list(ins)) for mn, o, ins in ops]
+    if len(ops) not in (11, 17):
+        return None
+    temps = sorted((o[1], o[1] + o[2]) for _, o, _ in ops if o is not None and o[0] == 'u')
+    if any(a[1] > b[0] for a, b in zip(temps, temps[1:])):
+        return None  # every temporary its own bytes: no value is clobbered behind the shape
+    m0, o0, i0 = ops[0]
+    if not (m0 == 'INT_EQUAL' and o0 and o0[0] == 'u' and o0[2] == 1 and i0 == [('r', 0x4, 4), ('c', 0, 4)]):
+        return None
+    m1, _, i1 = ops[1]
+    if not (m1 == 'CBRANCH' and len(i1) == 2 and i1[0][:2] == ('m', addr + length) and i1[1] == o0):
+        return None
+    if ops[2] != ('INT_SUB', ('r', 0x4, 4), [('r', 0x4, 4), ('c', 1, 4)]):
+        return None
+    mb, _, ib = ops[-1]
+    if not (mb == 'BRANCH' and len(ib) == 1 and ib[0][:2] == ('m', addr)):
+        return None
+    ms, os_, is_ = ops[-2]
+    if not (ms == 'STORE' and os_ is None and len(is_) == 3 and is_[0][0] == 'c'):
+        return None
+    size = is_[2][2]
+    if size not in (1, 2, 4) or is_[2][0] != 'u':
+        return None
+    d = _rep_pointer_step(ops[3:8], 0x1c, size)
+    if d is None or is_[1] != d:
+        return None
+    if len(ops) == 11:
+        mv, ov, iv = ops[8]
+        if mv == 'COPY' and ov == is_[2] and iv == [('r', 0x0, size)]:
+            return 'stos', size, ('r', 0x0, size)
+        return None
+    s = _rep_pointer_step(ops[8:13], 0x18, size)
+    if s is None:
+        return None
+    (ml, ol, il), (mc, oc, ic) = ops[13], ops[14]
+    if (ml == 'LOAD' and ol and ol[0] == 'u' and ol[2] == size and len(il) == 2 and il[0][0] == 'c'
+            and il[1] == s and mc == 'COPY' and oc == is_[2] and ic == [ol]
+            and len({d[1], s[1], ol[1], oc[1]}) == 4):
+        return 'movs', size, None
+    return None
 
 
 def entry_points(insns, function_entries=(), extra=()):
@@ -838,6 +974,8 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
         lines = []
         if g.temp_offsets is not None:
             lines.append(f' {{ uint8_t T[{max(1, len(g.temp_offsets))}];')
+        rep = g.rep_fast and g.rep_prefix(addr, length, ops)
+        first = len(lines)
         for i, (mn, o, ins) in enumerate(ops):
             cur[0] = i
             if i in rel_targets:
@@ -849,6 +987,9 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
             lines.append(' ' + prefix + call_marker(g, mn, ins, nxt, g.op(mn, o, ins, jump, None)))
             if fast and mn in EXIT_OPS:
                 vs.reset()  # following code is reachable only through labels
+        if rep:
+            block, body = rep_label(lines[first:], addr, lane, rep)
+            lines[first:] = block + body
         if len(ops) in rel_targets:
             lines.append(f' L_{addr:x}{lane}_{len(ops)}:;')
         following = chunk[idx + 1][0] if idx + 1 < len(chunk) else None
@@ -932,10 +1073,12 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              fast_direct_calls: bool = False,
              function_units=(),
              x87_double_slots: bool = False,
-             entry_hooks=None):
+             entry_hooks=None,
+             rep_string_fast: bool = False):
     """Return ([part sources], main source, unsupported ops).
 
     entry_hooks: {guest address: C function name}; see insert_entry_hooks.
+    rep_string_fast: REP MOVS/STOS fast path (Gen.rep_prefix).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
     additional translation dispatching only real entries (see fast_chunk_copy).
@@ -950,6 +1093,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     if x87_double_slots:
         check_double_slots(insns)
         g.dslots = True
+    g.rep_fast = rep_string_fast
     # Silent per-module fallback could mix local writers with another module's
     # global readers. Refuse instead; diagnostic global storage must be selected
     # consistently for all linked modules when such dependencies exist.
@@ -983,7 +1127,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                if fast_entry_chunks is not None else set())
     fast_total = fast_kept = fast_done = 0
     header = [f'// Generated by tools/recomp/pcode2c.py from {name}. Do not commit.',
-              '#include "recomp_rt.h"', *(X87_DOUBLE_SLOTS_GUARD if x87_double_slots else ()), '']
+              '#include "recomp_rt.h"', *(X87_DOUBLE_SLOTS_GUARD if x87_double_slots else ()),
+              *(REP_SPAN_DEFAULT if rep_string_fast else ()), '']
     bodies = [list(header) for _ in range(parts)]
     module_dead = (dead_flag_writes_module(chunks)
                    if module_flag_liveness and eliminate_dead_flags else None)
@@ -1051,6 +1196,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                 name = g.reg_cache[reg]
                 initializer = f'=rd(R+0x{reg[1]:x},{reg[2]})' if load else ''
                 out.append(f' u128 {name}{initializer};')
+            rep = g.rep_fast and g.rep_prefix(addr, length, ops)
+            first = len(out)
             for i, (mn, o, ins) in enumerate(ops):
                 jump.__defaults__[0][0] = i
                 if i in rel_targets:
@@ -1060,6 +1207,9 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                     out.append(' ;')
                 else:
                     out.append(' ' + call_marker(g, mn, ins, nxt, g.op(mn, o, ins, jump, None)))
+            if rep:
+                block, body = rep_label(out[first:], addr, '', rep)
+                out[first:] = block + body
             for reg, (_, wrote) in cache.items():
                 if wrote:
                     out.append(f' wr(R+0x{reg[1]:x},{reg[2]},{g.reg_cache[reg]});')
@@ -1200,6 +1350,9 @@ def main() -> int:
                     help='call c_function(R, MEM) whenever execution enters the instruction at '
                          'ADDR (hex), in every translation of it (repeatable); the runtime '
                          'must define the function')
+    ap.add_argument('--rep-string-fast', action='store_true',
+                    help='REP MOVS/STOS with ECX != 0, DF = 0 and contiguous, non-overlapping guest ranges '
+                         'as one memmove/fill (registers left as the element loop leaves them); OFF')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -1281,10 +1434,12 @@ def main() -> int:
                                              fast_direct_calls=args.fast_direct_calls,
                                              function_units=units,
                                              x87_double_slots=args.x87_double_slots,
-                                             entry_hooks=entry_hooks)
+                                             entry_hooks=entry_hooks,
+                                             rep_string_fast=args.rep_string_fast)
     if args.parts == 1:
         # drop the repeated header (comment, include, guard if any, blank line)
-        skip = 3 + (len(X87_DOUBLE_SLOTS_GUARD) if args.x87_double_slots else 0)
+        skip = (3 + (len(X87_DOUBLE_SLOTS_GUARD) if args.x87_double_slots else 0)
+                + (len(REP_SPAN_DEFAULT) if args.rep_string_fast else 0))
         args.out.write_text(bodies[0] + main_src.split('\n', skip)[skip])
         files = [args.out]
     else:
