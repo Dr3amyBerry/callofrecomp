@@ -114,6 +114,10 @@ FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all', '
 # except the CRT functions of ABI_EXCLUDE. --no-fnlevel-abi-flags turns it off.
 ABI_EXCLUDE = ROOT / 'analysis/fnlevel_abi_exclude.txt'
 FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
+# 0.2.7: CoDSP uses every swept unit except its C/C++ library (>= 0x51a800, a
+# unit there broke std::string during save loading), plus the verified hot CRT
+# units. A/B/A/B 2026-12-22: training 17.71 -> 17.14 ms, Stalingrad -9.4 %.
+FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 # --fnlevel-all: every function accepted by tools/recomp/fnlevel_sweep.py.
 FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
 
