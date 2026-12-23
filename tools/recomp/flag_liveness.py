@@ -17,11 +17,18 @@ ROUND FLOAT2FLOAT INT2FLOAT TRUNC BRANCH CALL CBRANCH BRANCHIND CALLIND RETURN
 CALLOTHER'''.split())
 
 
-def _bytes(v):
-    return set(range(v[1], v[1] + v[2])) & FLAGS if v and v[0] == 'r' else set()
+# x87 status state that FCOM/FUCOM and every x87 instruction rewrite: C0..C3
+# (Ghidra 0x1090..0x1093), the status word FNSTSW reads (0x10a2) and the FPU
+# last-instruction pointer (0x10ac). Opt-in extra bytes for dead_flag_writes.
+X87_STATUS = frozenset((0x1090, 0x1091, 0x1092, 0x1093, 0x10a2, 0x10a3,
+                        0x10ac, 0x10ad, 0x10ae, 0x10af))
 
 
-def _solve(chunk, external_live=None, collect_external=None):
+def _bytes(v, tracked=FLAGS):
+    return set(range(v[1], v[1] + v[2])) & tracked if v and v[0] == 'r' else set()
+
+
+def _solve(chunk, external_live=None, collect_external=None, tracked=FLAGS):
     """Backward byte-liveness over one chunk.
 
     Returns (nodes, live, after_of, entry). Successor edges are ('n', node)
@@ -63,8 +70,8 @@ def _solve(chunk, external_live=None, collect_external=None):
         j, i = node
         addr, size, ops = chunk[j]
         mn, out, inputs = ops[i]
-        reads[node] = set().union(*(_bytes(v) for v in inputs)) if inputs else set()
-        writes[node] = _bytes(out)
+        reads[node] = set().union(*(_bytes(v, tracked) for v in inputs)) if inputs else set()
+        writes[node] = _bytes(out, tracked)
         # Physical fallthrough exists only between contiguous instructions.
         following = ('n', (j, i + 1)) if i + 1 < len(ops) else physical_next(j, addr, size)
         edges = [following]
@@ -94,7 +101,7 @@ def _solve(chunk, external_live=None, collect_external=None):
         result = set()
         for edge in successors[node]:
             if edge is None:
-                result |= FLAGS
+                result |= tracked
             elif edge[0] == 'n':
                 result |= live[edge[1]]
             else:
@@ -107,7 +114,7 @@ def _solve(chunk, external_live=None, collect_external=None):
     while changed:
         changed = False
         for node in reversed(nodes):
-            before = (set(FLAGS) if node in barriers else
+            before = (set(tracked) if node in barriers else
                       reads[node] | (after_of(node) - writes[node]))
             if before != live[node]:
                 live[node] = before
@@ -115,7 +122,7 @@ def _solve(chunk, external_live=None, collect_external=None):
     return nodes, live, after_of, entry
 
 
-def _dead_from(chunk, nodes, after_of):
+def _dead_from(chunk, nodes, after_of, tracked=FLAGS):
     dead = set()
     for node in nodes:
         j, i = node
@@ -125,20 +132,22 @@ def _dead_from(chunk, nodes, after_of):
         if any(v and v[0] == 'm' for v in inputs):
             continue  # A direct memory operand can fault even if its flag dies.
         output = set(range(out[1], out[1] + out[2]))
-        if output <= FLAGS and not output & after_of(node):
+        if output <= tracked and not output & after_of(node):
             dead.add(node)
     return dead
 
 
-def dead_flag_writes(chunk):
+def dead_flag_writes(chunk, extra=frozenset()):
     """Return {(instruction_index, op_index)} for proven dead pure flag writes.
 
     Direct calls are jumps, as in pcode2c; external and indirect control flow,
     user operations and unknown operations conservatively observe every flag.
     Reads of eliminated writes are intentionally retained in the analysis.
+    extra: further register bytes tracked the same way (X87_STATUS).
     """
-    nodes, _, after_of, _ = _solve(chunk)
-    return _dead_from(chunk, nodes, after_of)
+    tracked = FLAGS | frozenset(extra)
+    nodes, _, after_of, _ = _solve(chunk, tracked=tracked)
+    return _dead_from(chunk, nodes, after_of, tracked)
 
 
 # Guest PCs at which guest_run() (tools/recomp/runtime/guest.c) may divert to

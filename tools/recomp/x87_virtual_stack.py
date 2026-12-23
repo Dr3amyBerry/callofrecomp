@@ -63,6 +63,24 @@ def eligible(ops, removed=frozenset(), rel_targets=frozenset()):
     return True
 
 
+IDENTITY = (tuple(range(8)), {})
+
+
+def is_identity(state):
+    return state[0] == IDENTITY[0] and not state[1]
+
+
+def feasible(src_loc, dst_loc):
+    """A state with map src_loc can be turned into one with map dst_loc:
+    logical slots that share a physical slot in dst share one in src too
+    (their values are then provably equal)."""
+    need = {}
+    for k, q in enumerate(dst_loc):
+        if need.setdefault(q, src_loc[k]) != src_loc[k]:
+            return False
+    return True
+
+
 def uses_stack(ops, removed=frozenset()):
     return any(touches_stack(v) for i, (_, out, ins) in enumerate(ops)
                if i not in removed for v in [out, *ins])
@@ -136,9 +154,70 @@ class VirtualStack:
         code = ' '.join(x for x in (mat, perm) if x)
         return '{ ' + code + ' }' if code else ''
 
+    # ---- states across control flow (--x87-vstack-cfg) ----
+    def snapshot(self):
+        """Immutable (loc, cache) of the current state; temporaries excluded."""
+        return (tuple(self.loc), {p: tuple(r) for p, r in self.cache.items()})
+
+    def load(self, state):
+        loc, cache = state
+        self.loc = list(loc)
+        self.cache = {p: list(r) for p, r in cache.items()}
+        self.tcache.clear()
+
+    def can_transfer(self, src, dst):
+        """transfer_code(src, dst) exists: aliases agree, and with binary80
+        slots every value dst caches is cached in src (a binary80 slot is not
+        exactly a double)."""
+        if not feasible(src[0], dst[0]):
+            return False
+        return self.width == 8 or all(src[0][k] in src[1] for k, q in enumerate(dst[0]) if q in dst[1])
+
+    def transfer_code(self, src, dst):
+        """C statements turning state `src` into state `dst` (see feasible).
+
+        dst physical slots get the value of the logical slot that src keeps in
+        the same logical position: from a cached double (written as the slot's
+        stored form) or from src's physical slot (a parallel move). dst cached
+        slots ("phi" doubles) are assigned last, through block temporaries, so
+        sources are all read before anything is written. No state change.
+        """
+        sl, sc = src
+        dl, dc = dst
+        b, w = self.base, self.width
+        need = {}
+        for k, q in enumerate(dl):
+            need[q] = sl[k]
+        temps, phis, moves, writes = [], [], {}, []
+        for q, s in sorted(need.items()):
+            rec = sc.get(s)
+            if q in dc:
+                if rec is not None:
+                    val = rec[0] if rec[2] else f'x87_q({rec[0]})'
+                elif w == 8:
+                    val = f'f2d(rd({b}+0x{SLOTS[s]:x},8),8)'
+                else:
+                    raise ValueError('binary80 slot loaded into a cached double')
+                if val != dc[q][0]:
+                    self.seq += 1
+                    t = f'x87t{self.seq}'
+                    temps.append(f'double {t}={val};')
+                    phis.append(f'{dc[q][0]}={t};')
+            elif rec is not None:
+                writes.append(f'wr({b}+0x{SLOTS[q]:x},{w},d2f({rec[0]},{w}));')
+            elif s != q:
+                moves[q] = s
+        code = ' '.join(x for x in (' '.join(temps), self._moves_code(moves),
+                                    ' '.join(writes), ' '.join(phis)) if x)
+        return '{ ' + code + ' }' if code else ''
+
     def _permute_code(self):
         # dest physical slot -> source (physical int, or parked scratch name).
         pending = {d: s for d, s in enumerate(self.loc) if d != s}
+        return self._moves_code(pending)
+
+    def _moves_code(self, pending):
+        """Parallel move between physical slots: {dest: source}."""
         if not pending:
             return ''
         b, w = self.base, self.width

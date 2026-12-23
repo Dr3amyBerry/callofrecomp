@@ -20,12 +20,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pe_inspect import PEFile  # noqa: E402
-from flag_liveness import dead_flag_writes, dead_flag_writes_module
+from flag_liveness import dead_flag_writes, dead_flag_writes_module, X87_STATUS
 from temp_liveness import dead_unique_writes
 from register_liveness import dead_arch_register_writes
 from x87_virtual_stack import (VirtualStack, eligible as x87_eligible,
                                slot_index as x87_slot, touches_stack as x87_touches,
-                               uses_stack as x87_uses)
+                               uses_stack as x87_uses, IDENTITY as X87_IDENTITY,
+                               is_identity as x87_is_identity, feasible as x87_feasible)
 from function_map import build_function_map, write_function_map, scan_pcode_provenance
 
 CHUNK = 1500
@@ -197,6 +198,15 @@ class Gen:
         self.dslots = False  # --x87-double-slots: x87 values are binary64 (see _xv)
         self.rep_fast = False  # --rep-string-fast (see rep_prefix)
         self.rep_fast_sites = set()  # addresses that got a rep_prefix
+        # --x87-vstack-cfg: the renamed x87 stack follows direct control flow
+        # (emit_virtual_stack_cfg); x87_canonical: addresses kept canonical.
+        self.x87_cfg = Gen.x87_cfg_default
+        self.x87_canonical = Gen.x87_canonical_default
+
+    # Defaults for generators made elsewhere (fnlevel units build their own
+    # Gen): x87_cfg_default = True turns --x87-vstack-cfg on for them too.
+    x87_cfg_default = False
+    x87_canonical_default = frozenset()
 
     def rep_prefix(self, addr, length, ops):
         """C block run on entry to a REP MOVS/STOS instruction (--rep-string-fast), or None.
@@ -944,6 +954,9 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
     L_<addr> label there; its canonical copy (slow lane, after the fast lane)
     carries the label for dispatcher/branch entries and chains forward.
     """
+    if getattr(g, 'x87_cfg', False):
+        return emit_virtual_stack_cfg(g, chunk, addrs, out, dead_flags, dead_registers,
+                                      dead_temps, local_temporaries, values)
     vs = VirtualStack(values=values, width=8 if getattr(g, 'dslots', False) else 10)
     slow = []
     decl_at = len(out) - 1  # before ' goto dyn;'
@@ -1030,6 +1043,264 @@ def emit_virtual_stack_chunk(g, chunk, addrs, out, dead_flags, dead_registers,
         out.insert(decl_at, ' double ' + ','.join(vs.vars) + ';')
 
 
+def _counters(g):
+    """Restorable copy of the generator's counters and sets: a discarded
+    planning pass of emit_virtual_stack_cfg must not count twice."""
+    return {k: (type(v)(v) if isinstance(v, (dict, set)) else v)
+            for k, v in vars(g).items() if type(v) in (int, bool, dict, set)}
+
+
+def _restore(g, saved):
+    for k, v in saved.items():
+        cur = getattr(g, k, None)
+        if isinstance(v, (dict, set)) and type(cur) is type(v):
+            cur.clear()
+            cur.update(v)
+        else:
+            setattr(g, k, v)
+
+
+X87_CFG_TOKEN = re.compile(r'@X87CFG(\d+)@')
+
+
+def emit_virtual_stack_cfg(g, chunk, addrs, out, dead_flags, dead_registers, dead_temps,
+                           local_temporaries, values=False):
+    """emit_virtual_stack_chunk with the renamed stack kept across direct jumps.
+
+    Every instruction gets an entry state E (stack map plus cached doubles):
+    the state control falls through with, or that of an earlier direct jump
+    into it, provided every predecessor known so far can be turned into it
+    (x87_feasible: logical slots that share a physical slot in E share one in
+    the predecessor); otherwise the canonical layout. A direct jump inside the
+    chunk turns its state into the target's E (VirtualStack.transfer_code: a
+    parallel move of physical slots, no round trip through the canonical
+    layout) and enters the target's fast lane: LF_<addr>, or L_<addr> when E is
+    canonical. A back edge whose state cannot reach E makes the target
+    canonical and the chunk is planned again (bounded: the canonical set only
+    grows). Cached doubles survive a join as fresh "phi" doubles only with
+    double slots, where a slot holds exactly a double.
+
+    Canonical: ineligible instructions, CALL targets, return sites after
+    CALL/CALLIND (code outside the chunk text continues there with
+    `goto L_<ret>`) and g.x87_canonical (function entries, entry hooks).
+    Exits (indirect jumps, calls leaving the chunk, chunk ends) still flush to
+    the canonical layout. L_<addr> stays the canonical entry for the
+    dispatcher and outside gotos: for a renamed instruction it turns the
+    canonical layout into E and enters the fast lane, or, when E has aliases
+    the canonical layout cannot prove, runs a canonical copy that chains on.
+    """
+    width = 8 if g.dslots else 10
+    phi_ok = values and width == 8
+    n = len(chunk)
+    index = {a: i for i, (a, _, _) in enumerate(chunk)}
+    static = []
+    jumped = set()
+    forced = {index[a] for a in g.x87_canonical if a in index}
+    for idx, (addr, length, ops) in enumerate(chunk):
+        nxt = addr + length
+        rel_targets = {i + rel(v[1]) for i, (mn, _, ins) in enumerate(ops)
+                       if mn in ('BRANCH', 'CBRANCH') for v in ins[:1] if v[0] == 'c'}
+        removed = {i for i in range(len(ops))
+                   if (idx, i) in dead_flags or (idx, i) in dead_registers
+                   or (idx, i) in dead_temps}
+        static.append((rel_targets, removed, x87_eligible(ops, removed, rel_targets),
+                       x87_uses(ops, removed)))
+        for i, (mn, _, ins) in enumerate(ops):
+            if mn in ('CALL', 'CALLIND') and nxt in index:
+                forced.add(index[nxt])
+            if mn not in ('BRANCH', 'CBRANCH', 'CALL') or not ins:
+                continue
+            if ins[0][0] != 'c':
+                if ins[0][1] in index:
+                    jumped.add(index[ins[0][1]])
+                    if mn == 'CALL':
+                        forced.add(index[ins[0][1]])
+            elif i + rel(ins[0][1]) >= len(ops) and nxt in index:
+                jumped.add(index[nxt])
+    # loop headers: targets of a direct jump from the same or a later instruction
+    heads = {index[ins[0][1]] for idx, (_, _, ops) in enumerate(chunk) for mn, _, ins in ops
+             if mn in ('BRANCH', 'CBRANCH') and ins and ins[0][0] != 'c'
+             and ins[0][1] in index and index[ins[0][1]] <= idx}
+
+    def plan(final_forced, hints):
+        """One emission of the chunk. hints: {loop header: physical slots of E
+        that some incoming jump would store, move or load} from the previous
+        pass; with double slots those become phi doubles too, so the back edge
+        moves doubles between registers instead of storing slots. (The stack
+        maps, hence feasibility, do not depend on what is cached.)"""
+        vs = VirtualStack(values=values, width=width)
+        E = [None] * n
+        pending = {}   # target index -> [snapshots of earlier jumps into it]
+        tokens = []    # (snapshot, target index): jumps whose target E was unknown
+        fails = set()
+        backs = {}     # loop header -> physical slots of E cached by a back edge
+        lines = []
+
+        def label(t):
+            return f'L_{chunk[t][0]:x}' if x87_is_identity(E[t]) else f'LF_{chunk[t][0]:x}'
+
+        def enter(snap, t, strict=True):
+            if E[t] is None:
+                pending.setdefault(t, []).append(snap)
+                tokens.append((snap, t))
+                return f'@X87CFG{len(tokens) - 1}@'
+            if not vs.can_transfer(snap, E[t]):
+                if strict:
+                    fails.add(t)
+                code, target = vs.transfer_code(snap, X87_IDENTITY), f'L_{chunk[t][0]:x}'
+            else:
+                if strict and t in heads:  # slots this edge would store, move or load
+                    groups = {}
+                    for k, q in enumerate(E[t][0]):
+                        groups.setdefault(snap[0][k], set()).add(q)
+                    hint = backs.setdefault(t, set())
+                    for s, qs in groups.items():
+                        if s in snap[1] or qs != {s}:
+                            hint |= qs
+                code, target = vs.transfer_code(snap, E[t]), label(t)
+            return (code + ' ' if code else '') + f'goto {target};'
+
+        def decide(idx, ft):
+            if idx in final_forced or not static[idx][2]:
+                return X87_IDENTITY
+            cands = ([ft] if ft is not None else []) + pending.get(idx, [])
+            # (a join's E caches only phi doubles, which double slots can always
+            # load, or nothing: aliases are the only constraint)
+            base = next((c for c in cands if all(x87_feasible(p[0], c[0]) for p in cands)), None)
+            if base is None:
+                return X87_IDENTITY
+            if idx not in jumped:
+                return base
+            loc, cache = base
+            if not phi_ok:
+                return (loc, {})
+            if idx in heads:  # loop header: what the entry and the back edges carry
+                keep = (set(cache) | hints.get(idx, set())) & set(loc)
+            else:  # forward join: doubles every predecessor already holds (no loads)
+                keep = {q for q in set(loc)
+                        if all(c[0][k] in c[1] for c in cands for k, p in enumerate(loc) if p == q)}
+            return (loc, {p: (vs.new_var(), True, True) for p in sorted(keep)})
+
+        def emit(idx, fast, lane):
+            addr, length, ops = chunk[idx]
+            nxt = addr + length
+            rel_targets, removed = static[idx][0], static[idx][1]
+            g.temp_offsets = temporary_layout(ops) if local_temporaries else None
+            g.x87 = vs if fast else None
+            cur = [0]
+
+            def flush():
+                return (vs.flush_code() + ' ') if fast else ''
+
+            def jump(v):
+                if v[0] == 'c':
+                    t = cur[0] + rel(v[1])
+                    if t < len(ops):
+                        return f'goto L_{addr:x}{lane}_{t};'
+                    t = nxt
+                else:
+                    t = v[1]
+                if t in addrs and t in index:
+                    return enter(vs.snapshot() if fast else X87_IDENTITY, index[t], strict=not lane)
+                return flush() + f'PC=0x{t:x}u; return;'
+            body = []
+            if g.temp_offsets is not None:
+                body.append(f' {{ uint8_t T[{max(1, len(g.temp_offsets))}];')
+            rep = g.rep_fast and g.rep_prefix(addr, length, ops)
+            first = len(body)
+            live = True
+            for i, (mn, o, ins) in enumerate(ops):
+                cur[0] = i
+                if i in rel_targets:
+                    body.append(f' L_{addr:x}{lane}_{i}:;')
+                    live = True
+                if i in removed:
+                    body.append(' ;')
+                    continue
+                prefix = flush() if mn in ('BRANCHIND', 'CALLIND', 'RETURN') else ''
+                body.append(' ' + prefix + call_marker(g, mn, ins, nxt, g.op(mn, o, ins, jump, None)))
+                if mn in EXIT_OPS:
+                    live = False
+                    if fast:
+                        vs.reset()  # following code is reachable only through labels
+            if rep:
+                block, rest = rep_label(body[first:], addr, lane, rep)
+                body[first:] = block + rest
+            if len(ops) in rel_targets:
+                body.append(f' L_{addr:x}{lane}_{len(ops)}:;')
+                live = True
+            following = chunk[idx + 1][0] if idx + 1 < n else None
+            if following != nxt:
+                body.append(' ' + flush() + f'PC=0x{nxt:x}u; return;')
+                live = False
+                if fast:
+                    vs.reset()
+            elif lane:
+                body.append(' ' + enter(X87_IDENTITY, idx + 1, strict=False))
+                live = False
+            if g.temp_offsets is not None:
+                body.append(' }')
+            g.x87 = None
+            vs.tcache.clear()  # unique temporaries die with the instruction
+            return body, live
+
+        ft = None  # state falling through into the next instruction (None: unreachable)
+        slow = []
+        for idx in range(n):
+            addr = chunk[idx][0]
+            e = decide(idx, ft)
+            E[idx] = e
+            if ft is not None and (ft[0] != e[0] or ft[1] != e[1]):
+                code = vs.transfer_code(ft, e)
+                if code:
+                    lines.append(' ' + code)
+            if x87_is_identity(e):
+                lines.append(f'L_{addr:x}:')
+            else:
+                slow.append(idx)
+                lines.append(f'/* L_{addr:x}: renamed x87 stack, canonical entry below */')
+                lines.append(f'LF_{addr:x}:;')
+            fast = static[idx][2] and (static[idx][3] or not x87_is_identity(e))
+            vs.load(e)
+            body, live = emit(idx, fast, '')
+            lines.extend(body)
+            ft = (vs.snapshot() if fast else X87_IDENTITY) if live else None
+        if fails:
+            return None, fails, None
+        resolved = [enter(snap, t) for snap, t in tokens]
+        assert not fails, 'forward jump planned into an unreachable state'
+        lines = [X87_CFG_TOKEN.sub(lambda m: resolved[int(m[1])], l) if '@X87CFG' in l else l
+                 for l in lines]
+        if slow:
+            lines.append('/* x87 virtual stack: canonical slow lane */')
+        for idx in slow:
+            lines.append(f'L_{chunk[idx][0]:x}:')
+            if vs.can_transfer(X87_IDENTITY, E[idx]):  # enter the fast lane right here
+                lines.append(' ' + enter(X87_IDENTITY, idx, strict=False))
+                continue
+            body, _ = emit(idx, False, '_s')
+            lines.extend(body)
+        return (lines, vs.vars), None, backs
+
+    decl_at = len(out) - 1  # before ' goto dyn;'
+    saved = _counters(g)
+    hints, rounds = {}, 0
+    while True:
+        done, fails, backs = plan(forced, hints)
+        if done is None:
+            forced |= fails
+        else:
+            backs = {t: frozenset(s) for t, s in backs.items() if s} if phi_ok else {}
+            if rounds >= 2 or backs == hints:
+                break
+            hints, rounds = backs, rounds + 1
+        _restore(g, saved)
+    lines, decls = done
+    out.extend(lines)
+    if decls:
+        out.insert(decl_at, ' double ' + ','.join(decls) + ';')
+
+
 X87_DOUBLE_SLOTS_GUARD = (
     '#ifndef CODRECOMP_X87_DOUBLE_SLOTS',
     '#error "translated with --x87-double-slots: build every module and the runtime '
@@ -1074,11 +1345,16 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              function_units=(),
              x87_double_slots: bool = False,
              entry_hooks=None,
-             rep_string_fast: bool = False):
+             rep_string_fast: bool = False,
+             x87_vstack_cfg: bool = False,
+             x87_status_liveness: bool = False):
     """Return ([part sources], main source, unsupported ops).
 
     entry_hooks: {guest address: C function name}; see insert_entry_hooks.
     rep_string_fast: REP MOVS/STOS fast path (Gen.rep_prefix).
+    x87_vstack_cfg: the virtual stack follows direct jumps (emit_virtual_stack_cfg).
+    x87_status_liveness: chunk flag DCE also removes dead writes of C0..C3, the
+    x87 status word and the FPU last-instruction pointer (flag_liveness.X87_STATUS).
 
     fast_entry_chunks: None (off), 'all', or a set of chunk indices that get an
     additional translation dispatching only real entries (see fast_chunk_copy).
@@ -1089,11 +1365,22 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
         raise ValueError('--x87-virtual-stack excludes register cache and shift outlining')
     if x87_double_slots and cache_hot_registers:
         raise ValueError('--x87-double-slots excludes --cache-hot-registers')
+    if x87_vstack_cfg and not x87_virtual_stack:
+        raise ValueError('--x87-vstack-cfg requires --x87-virtual-stack')
+    if x87_status_liveness and (module_flag_liveness or not eliminate_dead_flags):
+        raise ValueError('--x87-status-liveness works with the per-chunk flag DCE only')
+    if x87_vstack_cfg and function_units:
+        raise ValueError('--x87-vstack-cfg excludes the --function-units prototype')
     g = Gen(userops)
     if x87_double_slots:
         check_double_slots(insns)
         g.dslots = True
     g.rep_fast = rep_string_fast
+    if x87_vstack_cfg:
+        g.x87_cfg = True
+        # Function entries stay canonical: entry hooks and fnlevel's unit
+        # patching (patch_chunk_units) rewrite `goto L_<entry>`.
+        g.x87_canonical = frozenset(function_entries) | frozenset(entry_hooks or ())
     # Silent per-module fallback could mix local writers with another module's
     # global readers. Refuse instead; diagnostic global storage must be selected
     # consistently for all linked modules when such dependencies exist.
@@ -1134,7 +1421,8 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
                    if module_flag_liveness and eliminate_dead_flags else None)
     for ci, chunk in enumerate(chunks):
         dead_flags = (module_dead[ci] if module_dead is not None else
-                      dead_flag_writes(chunk) if eliminate_dead_flags else set())
+                      dead_flag_writes(chunk, X87_STATUS if x87_status_liveness else ())
+                      if eliminate_dead_flags else set())
         dead_registers = (dead_arch_register_writes(
             chunk, removed_flags=dead_flags,
             eligible_ranges=HOT_CODSP_DEAD_REGISTER_RANGES)
@@ -1327,6 +1615,13 @@ def main() -> int:
     ap.add_argument('--x87-value-cache', action='store_true',
                     help='EXPERIMENT (needs --x87-virtual-stack): keep x87 values as binary64 '
                          'inside renamed runs; signalling NaNs re-quieted exactly; OFF')
+    ap.add_argument('--x87-vstack-cfg', action='store_true',
+                    help='EXPERIMENT (needs --x87-virtual-stack): keep the renamed x87 stack (and, with '
+                         'double slots, cached values) across direct jumps inside a chunk; flush only at '
+                         'exits and inconsistent joins; OFF')
+    ap.add_argument('--x87-status-liveness', action='store_true',
+                    help='EXPERIMENT: per-chunk flag DCE also drops dead writes of x87 C0..C3, the status '
+                         'word and the FPU last-instruction pointer (live at every exit); OFF')
     ap.add_argument('--x87-double-slots', action='store_true',
                     help='EXPERIMENT: store ST0..ST7 and 10-byte x87 temporaries as binary64 '
                          '(binary80 only at FLD/FSTP m80 and FSAVE/FRSTOR); ALL modules and the '
@@ -1392,6 +1687,10 @@ def main() -> int:
         ap.error('--x87-virtual-stack excludes --cache-hot-registers')
     if args.x87_double_slots and args.cache_hot_registers:
         ap.error('--x87-double-slots excludes --cache-hot-registers')
+    if args.x87_vstack_cfg and not args.x87_virtual_stack:
+        ap.error('--x87-vstack-cfg requires --x87-virtual-stack')
+    if args.x87_status_liveness and (args.module_flag_liveness or args.keep_dead_flags):
+        ap.error('--x87-status-liveness works with the per-chunk flag DCE only')
     if args.module_flag_liveness and args.keep_dead_flags:
         ap.error('--module-flag-liveness conflicts with --keep-dead-flags')
     insns, userops, funcs = parse(args.pcode)
@@ -1435,7 +1734,9 @@ def main() -> int:
                                              function_units=units,
                                              x87_double_slots=args.x87_double_slots,
                                              entry_hooks=entry_hooks,
-                                             rep_string_fast=args.rep_string_fast)
+                                             rep_string_fast=args.rep_string_fast,
+                                             x87_vstack_cfg=args.x87_vstack_cfg,
+                                             x87_status_liveness=args.x87_status_liveness)
     if args.parts == 1:
         # drop the repeated header (comment, include, guard if any, blank line)
         skip = (3 + (len(X87_DOUBLE_SLOTS_GUARD) if args.x87_double_slots else 0)
