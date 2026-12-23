@@ -552,13 +552,14 @@ class HleTests(unittest.TestCase):
 
 
 def run_sources(testcase, insns, count, srcs, n, entries, seed, abi=False, trials=400, starts_at=None,
-                opts=None):
+                opts=None, targets=(), target_pct=0):
     cc = find_cc()
     if not cc:
         testcase.skipTest("C compiler not available")
     text = "\n".join(srcs) + fnlevel_diff.harness(insns, count, n, entries,
                                                   fnlevel_diff.return_sites(insns[:count]), trials=trials,
-                                                  seed=seed, abi_flags=abi, starts_at=starts_at)
+                                                  seed=seed, abi_flags=abi, starts_at=starts_at,
+                                                  targets=targets, target_pct=target_pct)
     with tempfile.TemporaryDirectory() as d:
         results = fnlevel_diff.compile_and_run(cc, d, f"s{seed}", text,
                                                opts or fnlevel_diff.bitwise_opts(cc) + (("-O2", []),))
@@ -664,6 +665,54 @@ class UnitCallTests(unittest.TestCase):
         off = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], indirect_calls=False, **args)
         self.assertEqual(plain[0], off[0])
         self.assertNotIn('fnl_icall', plain[0][1])
+
+    def thunk_module(self, rng, abi):
+        """build_module with CALLINDs to the harness thunks (constant and loaded from guest
+        memory, which random words fill with thunk addresses) and tail jumps to them."""
+        insns, count = build_module(rng, abi=abi)
+        thunks = [fnlevel_diff.THUNK_BASE + 16 * k for k in range(fnlevel_diff.NTHUNKS)]
+        for k in rng.sample(range(count - 1), 9):
+            a = insns[k][0]
+            roll = rng.random()
+            if roll < 0.45:
+                ops = push_ret(a + 1) + [('COPY', u(0x80), [c(rng.choice(thunks))]), ('CALLIND', None, [u(0x80)])]
+            elif roll < 0.85:  # call [global]: qgl* pointers, IAT slots
+                ops = push_ret(a + 1) + [('LOAD', u(0x80), [LOADSP, c(0x3000 + 4 * rng.randrange(8))]),
+                                         ('CALLIND', None, [u(0x80)])]
+            else:              # jmp [imp]: the thunk returns to the caller of the function
+                ops = [('COPY', u(0x84), [c(rng.choice(thunks))]), ('BRANCHIND', None, [u(0x84)])]
+            insns[k] = (a, 1, ops)
+        return insns, count, thunks
+
+    def test_thunk_calls_match_the_translation(self):
+        """--thunk-calls: units run host thunks in place (every harness thunk kind)."""
+        sites = 0
+        for seed, abi in [(s, False) for s in range(360, 366)] + [(s, True) for s in range(370, 374)]:
+            insns, count, thunks = self.thunk_module(random.Random(seed), abi)
+            callees = [a for a, _, _ in insns[count:]]
+            units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]]
+            srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=abi,
+                                                          units=units, unit_calls=True, indirect_calls=True,
+                                                          thunk_calls=True, unit_abi=dict.fromkeys(callees, False))
+            sites += info['thunk_sites']
+            self.assertIn('fnl_tcall(guest_regs, guest_mem)', srcs[1])
+            results = run_sources(self, insns, count, srcs, n, entries, seed, abi,
+                                  targets=thunks * 3 + callees, target_pct=30)
+            for opt, rc, out in results:
+                self.assertGreater(stat(out, "thunk_hits"), 50, f"seed {seed} {opt}: {out}")
+        self.assertGreater(sites, 30)
+
+    def test_thunk_calls_off_leaves_the_output_unchanged(self):
+        insns, count, _ = self.thunk_module(random.Random(380), False)
+        callees = [a for a, _, _ in insns[count:]]
+        units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]]
+        args = dict(units=units, unit_calls=True, indirect_calls=True, unit_abi=dict.fromkeys(callees, False))
+        plain = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], **args)
+        off = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], thunk_calls=False, **args)
+        on = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], thunk_calls=True, **args)
+        self.assertEqual(plain[0], off[0])
+        self.assertNotIn('fnl_tcall', plain[0][1])
+        self.assertEqual(on[0][0], plain[0][0])  # the reference never changes
 
     def test_unit_table_lookup(self):
         units = sorted(random.Random(5).sample(range(0x401000, 0x530000), 700))

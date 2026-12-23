@@ -138,6 +138,23 @@ __attribute__((always_inline, unused)) static inline int fnl_icall(const uint32_
     return fnl_ucall(fn, r, m);
 }
 
+// Thunk calls (fnlevel.py --thunk-calls, with --indirect-unit-calls): a
+// CALLIND/BRANCHIND whose target PC is a host thunk (imports: OpenGL, msvcrt,
+// kernel32 ...) runs it in place through guest_thunk_call (runtime/guest.c),
+// the code guest_run itself uses; the unit has written back first everything
+// a plain exit writes back and reloads every live register afterwards, as
+// after any unknown callee. 0 (PC unchanged) for any other PC.
+#ifndef FNL_THUNK_HIT
+#define FNL_THUNK_HIT() ((void)0)  // fnlevel_diff counts thunk calls
+#endif
+__attribute__((always_inline, unused)) static inline int fnl_tcall(uint8_t *restrict r, uint8_t *restrict m) {
+    FNL_ESCAPE(r, m);
+    if (!guest_thunk_call())
+        return 0;
+    FNL_THUNK_HIT();
+    return 1;
+}
+
 // pcode2c --rep-string-fast: [a, a + n) is one contiguous host range of guest
 // RAM (no 32-bit wrap). The differential harness folds addresses into a
 // window and defines its own.

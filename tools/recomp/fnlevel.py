@@ -27,7 +27,9 @@ those `case` lines. Any other PC keeps using the chunk translation.
 With --unit-calls a CALL to another unit's start calls its C function; with
 --indirect-unit-calls also CALLIND, BRANCHIND and jumps out of the unit reach
 other units (a per-module hash of unit starts, unit_table) or, for direct
-jumps, the target's chunk, instead of returning to the dispatcher.
+jumps, the target's chunk, instead of returning to the dispatcher; with
+--thunk-calls those CALLIND/BRANCHIND also run host thunks (imports) in place
+through the runtime's guest_thunk_call and continue in the unit.
 
 Units listed in the HLE registry (tools/recomp/hle/<ident>.py) get hand-written
 C for their verified entries in front of the translated body (hle.apply);
@@ -657,10 +659,17 @@ class FnGen(Gen):
         return text.replace('return;', flush + 'return/*fnl*/;')
 
     def icall_code(self):
-        """(declarations, call expression) of a call through the module's unit table."""
+        """(declarations, call expression) of a call through the module's unit table.
+
+        With thunk calls (unit_table's `thunks`) a target PC in the host thunk
+        range runs the thunk in place (fnl_tcall) instead; both return 0 with
+        nothing done when the PC is neither a unit start nor a thunk."""
         ind = self.indirect
-        return (f'extern FNL_HIDDEN int {ind["call"]}(uint8_t *restrict, uint8_t *restrict); ',
-                f'{ind["call"]}(guest_regs, guest_mem)')
+        call = f'{ind["call"]}(guest_regs, guest_mem)'
+        if ind.get('thunks'):
+            self.stats['thunk_sites'] += 1
+            call = f'(PC >= GUEST_THUNK_BASE ? fnl_tcall(guest_regs, guest_mem) : {call})'
+        return (f'extern FNL_HIDDEN int {ind["call"]}(uint8_t *restrict, uint8_t *restrict); ', call)
 
     def tail_code(self, t):
         """Statements that run the unit starting at t (if any) before the unit returns, or ''."""
@@ -799,7 +808,7 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     g.indirect = indirect
     if indirect:
         g.stats.update(dict.fromkeys(('indirect_calls', 'indirect_tail_calls', 'indirect_jumps', 'tail_calls',
-                                      'chunk_tail_calls'), 0))
+                                      'chunk_tail_calls', 'thunk_sites'), 0))
     addrs = set(an.index)
     out = [' goto fnl_entry;']
     emit_virtual_stack_chunk(g, body, addrs, out, an.removed, set(), set(), True, values)
@@ -1045,9 +1054,10 @@ def unit_hash(pc, bits):
     return ((pc * 0x9E3779B1) & 0xffffffff) >> (32 - bits)
 
 
-def unit_table(ident, units):
+def unit_table(ident, units, thunks=False):
     """(C lines, build_unit `indirect`) of the module's unit table (fnl_ufind)
     and of `<ident>_fnl_icall`, the call through it that unit sites use.
+    thunks: --thunk-calls, the sites also run host thunks in place (fnl_tcall).
 
     Open addressing with linear probing, at most half full; slot order is
     deterministic (units inserted in address order)."""
@@ -1062,7 +1072,8 @@ def unit_table(ident, units):
         while keys[h]:
             h = (h + 1) & (size - 1)
         keys[h], fns[h] = t, f'{ident}_fnl_{t:x}'
-    ind = {'keys': f'{ident}_fnl_ukeys', 'fns': f'{ident}_fnl_ufns', 'bits': bits, 'call': f'{ident}_fnl_icall'}
+    ind = {'keys': f'{ident}_fnl_ukeys', 'fns': f'{ident}_fnl_ufns', 'bits': bits, 'call': f'{ident}_fnl_icall',
+           'thunks': bool(thunks)}
     lines = [UTAB_BEGIN, '#include "fnlevel_rt.h"']
     lines += [f'extern FNL_UNIT void {f}(uint8_t *restrict, uint8_t *restrict);' for f in fns if f]
     lines.append(f'static const uint32_t {ind["keys"]}[{size}] = {{')
@@ -1222,7 +1233,8 @@ def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None,
         return
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(jobs, initializer=_unit_worker_init,
-                             initargs=(DSLOTS, entries, chunk_of, ident, userops, kw)) as pool:
+                             initargs=(DSLOTS, pcode2c.Gen.x87_cfg_default, entries, chunk_of, ident, userops,
+                                       kw)) as pool:
         tasks = ((lo, function_insns(insns, funcs, lo, bodies), frozenset(resume.get(lo, ()))) for lo in los)
         yield from zip(los, pool.map(_unit_worker, tasks, chunksize=8))
 
@@ -1230,9 +1242,10 @@ def units_for(insns, userops, funcs, entries, chunk_of, ident, los, bodies=None,
 _UW = {}
 
 
-def _unit_worker_init(dslots, entries, chunk_of, ident, userops, kw):
+def _unit_worker_init(dslots, x87_cfg, entries, chunk_of, ident, userops, kw):
     global DSLOTS
     DSLOTS = dslots
+    pcode2c.Gen.x87_cfg_default = x87_cfg  # spawned workers do not inherit it
     _UW.update(entries=entries, chunk_of=chunk_of, ident=ident, userops=userops, kw=kw)
 
 
@@ -1286,6 +1299,9 @@ def main():
                        help='OPT-IN: CF/PF/ZF/SF/OF dead at CALL/CALLIND/RET (MSVC ABI assumption)')
         p.add_argument('--x87-double-slots', action='store_true',
                        help='match parts translated with pcode2c --x87-double-slots')
+        p.add_argument('--x87-vstack-cfg', action='store_true',
+                       help='match parts translated with pcode2c --x87-vstack-cfg: the units keep the '
+                            'virtual x87 stack across direct control flow too (pcode2c.Gen.x87_cfg_default)')
         p.add_argument('--no-direct-calls', action='store_true',
                        help='calls leave the unit through the dispatcher (module without --fast-direct-calls)')
         p.add_argument('--no-value-cache', action='store_true',
@@ -1300,6 +1316,9 @@ def main():
         p.add_argument('--indirect-unit-calls', action='store_true',
                        help='with --unit-calls: CALLIND/BRANCHIND/jumps whose target starts a unit call it '
                             'through a unit table (put in the first part) instead of leaving to the dispatcher')
+        p.add_argument('--thunk-calls', action='store_true',
+                       help='with --indirect-unit-calls: a CALLIND/BRANCHIND to a host thunk (imports) runs it '
+                            'in place (guest_thunk_call) and the unit continues at the return address')
         p.add_argument('--no-inline-hle', action='store_true',
                        help='with --unit-calls: call HLE units instead of inlining their body')
         p.add_argument('--rep-string-fast', action='store_true',
@@ -1315,6 +1334,7 @@ def main():
     args = ap.parse_args()
     global DSLOTS
     DSLOTS = args.x87_double_slots
+    pcode2c.Gen.x87_cfg_default = args.x87_vstack_cfg
     los = [int(x, 16) for x in read_functions(args.functions)]
     insns, userops, funcs, entries, chunk_of = load_module(args.pcode, args.pe)
     bodies = parse_bodies(args.pcode)
@@ -1333,9 +1353,11 @@ def main():
         kw['unit_calls'] = unit_callees(ident, all_units, summaries, registry, inline_hle=not args.no_inline_hle)
         kw['resume'] = {lo: u.entries() for lo, u in registry.items()}
         if args.indirect_unit_calls and not args.no_direct_calls:
-            table, kw['indirect'] = unit_table(ident, all_units)
+            table, kw['indirect'] = unit_table(ident, all_units, thunks=args.thunk_calls)
     elif args.indirect_unit_calls:
         raise SystemExit('--indirect-unit-calls needs --unit-calls')
+    if args.thunk_calls and not args.indirect_unit_calls:
+        raise SystemExit('--thunk-calls needs --indirect-unit-calls')
     table = table if kw.get('indirect') else None
     if args.cmd == 'emit':
         out = ['// Generated by tools/recomp/fnlevel.py. Do not commit.', '#include "recomp_rt.h"', '']

@@ -314,6 +314,10 @@ if(CODRECOMP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_recomp_module_lifecycle_smoke.py
             $<TARGET_FILE:codrecomp_recomp_module_lifecycle_smoke>)
         add_test(NAME recomp_memory_smoke COMMAND codrecomp_recomp_memory_smoke)
+        add_executable(codrecomp_recomp_thunk_call_smoke tests/recomp_thunk_call_smoke.c)
+        target_link_libraries(codrecomp_recomp_thunk_call_smoke PRIVATE codrecomp_pcode_runtime)
+        add_test(NAME recomp_thunk_call_smoke COMMAND codrecomp_recomp_thunk_call_smoke)
+        add_test(NAME recomp_thunk_call_smoke_trace COMMAND codrecomp_recomp_thunk_call_smoke trace)
         add_test(NAME recomp_files_smoke COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_recomp_files_smoke.py
             $<TARGET_FILE:codrecomp_recomp_files_smoke>)

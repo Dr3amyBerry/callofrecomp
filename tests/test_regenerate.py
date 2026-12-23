@@ -85,18 +85,37 @@ class RegenerateTests(unittest.TestCase):
         codsp = regenerate.DEFAULT_PCODE2C_ARGS["codsp"]
         units = Path("u.txt")
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, None),
-                         ["--x87-double-slots", "--abi-flags", "--rep-string-fast"])
+                         ["--x87-double-slots", "--x87-vstack-cfg", "--abi-flags", "--rep-string-fast"])
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, False, False, units),
-                         ["--x87-double-slots", "--no-hle", "--rep-string-fast", "--unit-calls", "@u.txt"])
+                         ["--x87-double-slots", "--x87-vstack-cfg", "--no-hle", "--rep-string-fast",
+                          "--unit-calls", "@u.txt"])
         cgame = regenerate.DEFAULT_PCODE2C_ARGS["cgamex86"]
         self.assertEqual(regenerate.fnlevel_patch_args(cgame, True, True, units),   # no direct calls: no unit calls
-                         ["--x87-double-slots", "--abi-flags", "--no-direct-calls", "--rep-string-fast"])
+                         ["--x87-double-slots", "--x87-vstack-cfg", "--abi-flags", "--no-direct-calls",
+                          "--rep-string-fast"])
         plain = [a for a in codsp if a != "--rep-string-fast"]
         self.assertNotIn("--rep-string-fast", regenerate.fnlevel_patch_args(plain, True, True, None))
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, units, True)[-3:],
                          ["--unit-calls", "@u.txt", "--indirect-unit-calls"])
         self.assertNotIn("--indirect-unit-calls", regenerate.fnlevel_patch_args(codsp, True, True, None, True))
         self.assertNotIn("--indirect-unit-calls", regenerate.fnlevel_patch_args(cgame, True, True, units, True))
+        self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, units, True, True)[-4:],
+                         ["--unit-calls", "@u.txt", "--indirect-unit-calls", "--thunk-calls"])
+        self.assertNotIn("--thunk-calls", regenerate.fnlevel_patch_args(codsp, True, True, units, False, True))
+        self.assertNotIn("--thunk-calls", regenerate.fnlevel_patch_args(cgame, True, True, units, True, True))
+        no_cfg = [a for a in codsp if a != "--x87-vstack-cfg"]
+        self.assertNotIn("--x87-vstack-cfg", regenerate.fnlevel_patch_args(no_cfg, True, True, None))
+
+    def test_thunk_calls_and_x87_cfg_are_the_default(self):
+        self.assertTrue(self._parse()["fnlevel_thunk_calls"])
+        self.assertFalse(self._parse("--no-fnlevel-thunk-calls")["fnlevel_thunk_calls"])
+        for module, args in regenerate.DEFAULT_PCODE2C_ARGS.items():
+            self.assertIn("--x87-vstack-cfg", args, module)
+            self.assertIn("--x87-status-liveness", args, module)
+        self.assertTrue(self._parse()["x87_vstack_cfg"])
+        self.assertFalse(self._parse("--no-x87-vstack-cfg")["x87_vstack_cfg"])
+        self.assertTrue(self._parse()["x87_status_liveness"])
+        self.assertFalse(self._parse("--no-x87-status-liveness")["x87_status_liveness"])
 
     def test_fnlevel_indirect_calls_are_the_default(self):
         self.assertTrue(self._parse()["fnlevel_indirect_calls"])

@@ -327,6 +327,13 @@ uint32_t host_millis(void);
 uint64_t host_counter(void); // monotonic nanoseconds, frequency 1 GHz
 
 void guest_run(void);
+// PC at a host thunk (>= GUEST_THUNK_BASE): run it exactly as guest_run does
+// (EAX = result, return address and stdcall arguments popped, PC = return
+// address) and return 1; any other PC: 0, nothing changed. fnlevel units.
+#ifndef GUEST_THUNK_BASE  // fnlevel_diff moves its harness thunks below the binary32 NaNs
+#define GUEST_THUNK_BASE 0xFFF00000u
+#endif
+int guest_thunk_call(void);
 uint32_t guest_call(uint32_t fn, int n, const uint32_t *args);
 void guest_fatal(const char *fmt, ...);
 

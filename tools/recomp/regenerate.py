@@ -109,6 +109,13 @@ def instruction_count(pcode: Path) -> int:
 # four modules (build with CODRECOMP_X87_DOUBLE_SLOTS, the builder default) and
 # the verified hot CoDSP functions as typed function units (fnlevel.py).
 FAST = ['--x87-virtual-stack', '--x87-value-cache', '--fast-entry-chunks=all', '--x87-double-slots']
+# 2026-12-23 (exact: synthetic tests and the 37 hot CoDSP functions through fnlevel
+# units, 0 mismatches; pending phone measurement): the virtual x87 stack follows
+# direct jumps and loops, and dead x87 C0..C3 status writes are removed.
+# fnlevel units follow (--x87-vstack-cfg). --no-x87-vstack-cfg /
+# --no-x87-status-liveness turn them off.
+X87_VSTACK_CFG, X87_STATUS_LIVENESS = '--x87-vstack-cfg', '--x87-status-liveness'
+FAST += [X87_VSTACK_CFG, X87_STATUS_LIVENESS]
 # fnlevel units get --abi-flags by default (CF/PF/ZF/SF/OF dead across CALL/RET,
 # proven by abi_flags_check.py; A+B build played and full A/B/A/B 2026-12-21),
 # except the CRT functions of ABI_EXCLUDE. --no-fnlevel-abi-flags turns it off.
@@ -165,18 +172,22 @@ DEFAULT_PCODE2C_ARGS = {
 
 
 def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls: Path | None,
-                       indirect: bool = False) -> list[str]:
+                       indirect: bool = False, thunks: bool = False) -> list[str]:
     """Options of `fnlevel.py patch` for one batch of a module translated with module_args.
 
-    indirect: --indirect-unit-calls (only with unit calls)."""
+    indirect: --indirect-unit-calls (only with unit calls); thunks: also
+    --thunk-calls (only with indirect unit calls)."""
     direct = '--fast-direct-calls' in module_args
+    indirect = indirect and unit_calls is not None and direct
     return [*(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
+            *([X87_VSTACK_CFG] if X87_VSTACK_CFG in module_args else []),
             *(['--abi-flags'] if abi else []),
             *([] if hle else ['--no-hle']),
             *([] if direct else ['--no-direct-calls']),
             *([REP_STRING_FAST] if REP_STRING_FAST in module_args else []),
             *(['--unit-calls', f'@{unit_calls}'] if unit_calls is not None and direct else []),
-            *(['--indirect-unit-calls'] if indirect and unit_calls is not None and direct else [])]
+            *(['--indirect-unit-calls'] if indirect else []),
+            *(['--thunk-calls'] if indirect and thunks else [])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -218,6 +229,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-fnlevel-indirect-calls', dest='fnlevel_indirect_calls', action='store_false',
                         help='CALLIND/BRANCHIND/tail jumps of units leave through the dispatcher (the default '
                              'reaches other units through a per-module unit table: fnlevel.py --indirect-unit-calls)')
+    # Default since 2026-12-23 (exact: runtime guest_thunk_call shares guest_run's
+    # thunk code; fnlevel_diff with harness thunks, 0 mismatches).
+    parser.add_argument('--no-fnlevel-thunk-calls', dest='fnlevel_thunk_calls', action='store_false',
+                        help='CALLIND/BRANCHIND of units to host thunks (imports: OpenGL, CRT, kernel32) leave '
+                             'through the dispatcher (the default runs the thunk in place: fnlevel.py --thunk-calls)')
+    parser.add_argument('--no-x87-vstack-cfg', dest='x87_vstack_cfg', action='store_false',
+                        help='virtual x87 stack only inside straight-line runs (no pcode2c/fnlevel --x87-vstack-cfg)')
+    parser.add_argument('--no-x87-status-liveness', dest='x87_status_liveness', action='store_false',
+                        help='keep every x87 C0..C3 status write (no pcode2c --x87-status-liveness)')
     parser.add_argument('--no-rep-string-fast', dest='rep_string_fast', action='store_false',
                         help='translate REP MOVS/STOS element by element (the default uses '
                              'pcode2c --rep-string-fast in all four modules)')
@@ -232,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
         module_args = ([] if args.no_default_args else DEFAULT_PCODE2C_ARGS[module]) + args.pcode2c_arg
         if not args.rep_string_fast:
             module_args = [a for a in module_args if a != REP_STRING_FAST]
+        if not args.x87_vstack_cfg:
+            module_args = [a for a in module_args if a != X87_VSTACK_CFG]
+        if not args.x87_status_liveness:
+            module_args = [a for a in module_args if a != X87_STATUS_LIVENESS]
         binary = find_binary(args.game_dir, pe_name)
         if sha256(binary) != baselines[pe_name]['sha256']:
             raise SystemExit(f'{pe_name}: SHA-256 does not match the supported 1.5 baseline')
@@ -276,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
                     subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
                                     '--pe', str(binary), '--functions', f'@{listing}', '--c-dir', str(args.out),
                                     *fnlevel_patch_args(module_args, abi, args.hle, every,
-                                                        args.fnlevel_indirect_calls)],
+                                                        args.fnlevel_indirect_calls, args.fnlevel_thunk_calls)],
                                    check=True, stdout=subprocess.DEVNULL)
             hle_units = sorted(f'{lo:x}' for lo in hle_registry(module) if f'{lo:x}' in units) if args.hle else []
             print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags, '
@@ -285,7 +309,10 @@ def main(argv: list[str] | None = None) -> int:
                           'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units,
                           'hle_units': hle_units, 'fnlevel_unit_calls': bool(units) and args.fnlevel_unit_calls,
                           'fnlevel_indirect_calls': bool(units) and args.fnlevel_unit_calls
-                          and args.fnlevel_indirect_calls and '--fast-direct-calls' in module_args}
+                          and args.fnlevel_indirect_calls and '--fast-direct-calls' in module_args,
+                          'fnlevel_thunk_calls': bool(units) and args.fnlevel_unit_calls
+                          and args.fnlevel_indirect_calls and args.fnlevel_thunk_calls
+                          and '--fast-direct-calls' in module_args}
     generated = sorted(args.out.glob('*_recomp*.c'))
     (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
     (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')

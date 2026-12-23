@@ -57,9 +57,11 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
-static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, icall_hits;
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, icall_hits, thunk_hits, thunk_miss;
 #define HLE_HIT() (hle_hits++)
 #define FNL_ICALL_HIT() (icall_hits++)
+/* units run with recomp_miss 0: a thunk call must not leave it set (thunk_miss counts violations) */
+#define FNL_THUNK_HIT() (thunk_hits++, thunk_miss += recomp_miss != 0)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
 /* --rep-string-fast: a range is contiguous in the folded window */
 #define REP_SPAN(a, n) ((uint64_t)((uint32_t)(a) & 0xffffu) + (uint64_t)(n) <= 0x10000u)
@@ -120,6 +122,41 @@ static uint32_t rng(void) { seed = seed * 1664525u + 1013904223u; return seed >>
 static uint32_t rnd32(void) { return (rng() << 16) ^ rng(); }
 static uint8_t mem[2][MEMSZ + 64], regs[2][0x2000];
 static uint32_t pcs[2];
+/* Host thunks at GUEST_THUNK_BASE + 16 k, run as runtime/guest.c runs them
+   (thunk_invoke: EAX = fn(ESP), return address and `pop` bytes popped, PC =
+   return address): by the run loop below on both sides (guest_run) and, on
+   the candidate side, also by units through guest_thunk_call (--thunk-calls).
+   Kinds: cdecl; stdcall writing guest memory; stdcall float return (ST0 push,
+   x87_st_push as the audio thunk does); cdecl that clobbers ECX/EDX/EBX and
+   leaves recomp_miss set (a nested guest_run under guest_call); stdcall
+   reading its return address. ABI: a callee may leave any CF/PF/ZF/SF/OF. */
+#define NTHUNKS 5
+static uint32_t th_arg(uint32_t esp, int i) { uint32_t v; memcpy(&v, MEM + ((esp + 4u + 4u * i) & 0xffffu), 4); return v; }
+static uint32_t th_cdecl(uint32_t esp) { return th_arg(esp, 0) + 3u * th_arg(esp, 1); }
+static uint32_t th_store(uint32_t esp) {
+  uint32_t p = th_arg(esp, 0), v = th_arg(esp, 1) ^ 0x5a5a5a5au; memcpy(MEM + (p & 0xfffcu), &v, 4); return p ^ v; }
+static uint32_t th_float(uint32_t esp) { x87_st_push(R, (double)(int32_t)th_arg(esp, 0) / 8.0); return 0x777u; }
+static uint32_t th_clobber(uint32_t esp) {
+  set_reg32(REG_ECX, th_arg(esp, 0) * 7u); set_reg32(REG_EDX, 0xdead0000u | (th_arg(esp, 1) & 0xffffu));
+  wr(R + 0xc, 4, th_arg(esp, 2) + 1u); recomp_miss = 1; return th_arg(esp, 2); }
+static uint32_t th_ret(uint32_t esp) { uint32_t v; memcpy(&v, MEM + (esp & 0xffffu), 4); return v * 5u + th_arg(esp, 2); }
+static uint32_t (*const th_fn[NTHUNKS])(uint32_t) = {th_cdecl, th_store, th_float, th_clobber, th_ret};
+static const int th_pop[NTHUNKS] = {0, 8, 4, 0, 12};
+static int th_pc(uint32_t pc) { return pc >= GUEST_THUNK_BASE && pc < GUEST_THUNK_BASE + 16u * NTHUNKS; }
+static void th_invoke(void) {
+  int k = (int)((PC - GUEST_THUNK_BASE) / 16u);
+  uint32_t esp = reg32(REG_ESP), ret; memcpy(&ret, MEM + (esp & 0xffffu), 4);
+  uint32_t eax = th_fn[k](esp);
+  set_reg32(REG_EAX, eax);
+  set_reg32(REG_ESP, esp + 4u + (uint32_t)th_pop[k]);
+  PC = ret;
+  if (ABI) { R[0x200] = eax & 1; R[0x202] = eax >> 1 & 1; R[0x206] = eax >> 2 & 1; R[0x207] = eax >> 3 & 1; R[0x20b] = eax >> 4 & 1; }
+}
+/* Out of line, as the runtime's (guest.c, its own translation unit, no LTO):
+   inlined into a unit, the thunk's writes through the globals R/MEM would
+   alias the unit's restrict guest_regs/guest_mem (C undefined behaviour). */
+__attribute__((noinline)) int guest_thunk_call(void) {
+  if (!th_pc(PC)) return 0; th_invoke(); recomp_miss = 0; return 1; }
 static int in_module(uint32_t pc) {
   for (int i = 0; i < NCHUNKS; i++) if (pc >= starts[i] && pc < ends[i]) return i;
   return -1;
@@ -132,7 +169,9 @@ static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step 
   if (FNL_TRAP_SET()) return 4;
   if (setjmp(fnl_jmp)) return 3;
   int i;
-  while ((i = in_module(PC)) >= 0) {
+  for (;;) {
+    if (th_pc(PC)) { if (++steps > 20000) return 3; th_invoke(); continue; }
+    if ((i = in_module(PC)) < 0) break;
     if (++steps > 20000) return 3;
     recomp_miss = 0; recomp_depth = 0; tab[w][i]();
     if (recomp_miss && PC >= starts[i] && PC < ends[i]) { memcpy(regs[w], R, 0x2000); pcs[w] = PC; return 2; }
@@ -173,10 +212,11 @@ static void dump(const char *what, const uint8_t *x, const uint8_t *y, unsigned 
   fprintf(stderr, "\n");
 }
 static uint32_t word_raw(void);
+static int word_is_target;  /* code addresses (thunks are NaN as binary32) stay as they are */
 static uint32_t word(void) {
   uint32_t v = word_raw();
 #ifdef NO_NAN
-  if ((v & 0x7f800000u) == 0x7f800000u) v &= ~0x40000000u;  /* no NaN/Inf input words */
+  if (!word_is_target && (v & 0x7f800000u) == 0x7f800000u) v &= ~0x40000000u;  /* no NaN/Inf input words */
 #endif
   return v;
 }
@@ -189,7 +229,8 @@ static const uint32_t targets[] = {%(targets)s 0};
 #define NTARGETS %(ntargets)d
 #define TARGET_PCT %(target_pct)d
 static uint32_t word_raw(void) {
-  if (NTARGETS && rng() %% 100 < TARGET_PCT) return targets[rng() %% NTARGETS];
+  word_is_target = NTARGETS && rng() %% 100 < TARGET_PCT;
+  if (word_is_target) return targets[rng() %% NTARGETS];
   unsigned r = rng() %% 100;
   if (SPECIAL_FP && rng() %% 100 < SPECIAL_FP) return specials[rng() %% (sizeof specials / sizeof specials[0])];
   if (small_mode) {  /* aligned pointers and small counts: loops terminate soon */
@@ -258,8 +299,9 @@ int main(void) {
       }
     }
   }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu icall_hits=%%lu mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, icall_hits, mismatches);
+  if (thunk_miss) { fprintf(stderr, "recomp_miss left set by %%lu thunk calls\n", thunk_miss); mismatches++; }
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu icall_hits=%%lu thunk_hits=%%lu mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, icall_hits, thunk_hits, mismatches);
   return mismatches ? 1 : 0;
 }
 """
@@ -267,7 +309,7 @@ int main(void) {
 
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
             direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
-            hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False):
+            hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False, thunk_calls=False):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -283,7 +325,9 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     rep_fast: the candidate is translated with --rep-string-fast (chunks and
     units); the reference never is. unit_abi: {start: abi_flags} overrides per unit.
     indirect_calls (with unit_calls): `fnlevel.py --indirect-unit-calls`, the
-    unit table of all units appended to the candidate.
+    unit table of all units appended to the candidate. thunk_calls (with
+    indirect_calls): `fnlevel.py --thunk-calls`, units run the harness thunks
+    in place.
     """
     userops = userops or {}
     saved = pcode2c.CHUNK
@@ -312,7 +356,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             fns = dict(units)
             calls = fnlevel.unit_callees('can', fns, fnlevel.CallSummaries(fns.__getitem__, fns), hle_units)
             if indirect_calls:
-                table, indirect = fnlevel.unit_table('can', fns)
+                table, indirect = fnlevel.unit_table('can', fns, thunks=thunk_calls)
         info, unit_entries, infos, by_chunk = {}, [], {}, {}
         for ulo, fn in units:
             unit, ue, uinfo = fnlevel.build_unit(
@@ -337,6 +381,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             info = dict(info, units={f'{u:x}': i for u, i in infos.items() if u != lo})
         n = (len(insns) + chunk_size - 1) // chunk_size
         texts = ['\n'.join(o).replace(GR_DEF, GR_MASKED) for o in out]
+        texts[0] = f'#define GUEST_THUNK_BASE 0x{THUNK_BASE:x}u\n' + texts[0]
         if ref_optnone:
             texts[0] = '#pragma clang optimize off\n' + texts[0] + '\n#pragma clang optimize on\n'
         return [PRELUDE + texts[0], texts[1]], info, n, unit_entries
@@ -394,6 +439,15 @@ def compile_and_run(cc, directory, name, text, opts=None, timeout=900):
 STACK = ['-Wl,--stack,0x10000000'] if os.name == 'nt' else []
 
 STUB_BASE = 0x7f000000
+# The harness thunks (HARNESS th_fn). The runtime's thunk addresses
+# (0xfff000x0) are binary32 NaNs; as random words they reach the float code of
+# the function, and the -O2 translation does not pin which NaN payload survives
+# an operation with two NaN operands (see --ref-optnone), so reference and
+# candidate can differ for reasons that have nothing to do with thunk calls
+# (5070e0 does, with thunk calls off too). The harness is compiled with
+# GUEST_THUNK_BASE at this ordinary value instead: the units test
+# PC >= GUEST_THUNK_BASE and no unit starts above it.
+THUNK_BASE, NTHUNKS = 0x3ff00000, 5
 
 
 def real_module(insns, funcs, lo, fn, *, abi_flags, callees=None):
@@ -447,7 +501,7 @@ def bitwise_opts(cc):
 def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
                callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
-               indirect_calls=False, target_pct=20):
+               indirect_calls=False, target_pct=20, thunk_calls=False):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -465,6 +519,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     indirect_calls (with unit_calls): --indirect-unit-calls on the candidate;
     target_pct percent of the random words are then unit starts or entries,
     so indirect calls and jumps through random memory reach units.
+    thunk_calls (with indirect_calls): --thunk-calls on the candidate; the
+    harness thunk addresses (THUNK_BASE) join those target words.
     """
     import tempfile
     exclude = ()
@@ -496,7 +552,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           direct_calls=direct_calls, hle_unit=hle_unit, ref_optnone=ref_optnone,
                                           units=units, unit_calls=unit_calls,
                                           hle_units={t: u for t, u in hle_units.items() if t != lo},
-                                          rep_fast=rep_fast, indirect_calls=indirect_calls)
+                                          rep_fast=rep_fast, indirect_calls=indirect_calls,
+                                          thunk_calls=thunk_calls)
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:
@@ -505,19 +562,23 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     if hle_unit is not None:  # HLE entries at call return sites are dispatcher entries too
         starts_at += [e for e in hle_unit.entries() if e in unit_entries and e not in starts_at]
     info['trial_starts'] = len(starts_at)
-    targets = sorted(set(fns) | set(unit_entries)) if indirect_calls else ()
+    targets = sorted(set(fns) | set(unit_entries)) if indirect_calls else []
+    if indirect_calls and thunk_calls:  # as often as unit targets: one per thunk kind, several times
+        targets += [THUNK_BASE + 16 * k for k in range(NTHUNKS)] * max(1, len(targets) // NTHUNKS)
     text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
                                       seed=seed, abi_flags=abi_flags, starts_at=starts_at,
                                       exclude=exclude, special_fp=special_fp, targets=targets,
                                       target_pct=target_pct if targets else 0)
     info['excluded_reg_bytes'] = [f'{a:x}-{b:x}' for a, b in exclude]
     with tempfile.TemporaryDirectory(dir=directory) as d:
-        return info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts or bitwise_opts(cc), timeout)
+        opts = opts or bitwise_opts(cc)
+        return info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts, timeout)
 
 
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
-                     callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False):
+                     callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False,
+                     thunk_calls=False):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
@@ -540,7 +601,8 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                                    cc=cc, directory=directory, opts=opts, direct_calls=direct_calls,
                                    hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone,
                                    callees=extra, hle_units=units, unit_calls=unit_calls, rep_fast=rep_fast,
-                                   chunk_size=chunk_size, indirect_calls=indirect_calls)
+                                   chunk_size=chunk_size, indirect_calls=indirect_calls,
+                                   thunk_calls=thunk_calls)
         yield lo, info, results
 
 
@@ -553,6 +615,8 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--abi-flags', action='store_true')
     ap.add_argument('--x87-double-slots', action='store_true')
+    ap.add_argument('--x87-vstack-cfg', action='store_true',
+                    help='reference and units with pcode2c --x87-vstack-cfg (pcode2c.Gen.x87_cfg_default)')
     ap.add_argument('--no-direct-calls', action='store_true',
                     help='module translated without --fast-direct-calls (cgamex86, uix86)')
     ap.add_argument('--cc')
@@ -576,9 +640,13 @@ def main():
     ap.add_argument('--indirect-calls', action='store_true',
                     help='with --unit-calls: candidate with --indirect-unit-calls; 20 %% of the random words '
                          'are unit starts/entries')
+    ap.add_argument('--thunk-calls', action='store_true',
+                    help='with --indirect-calls: candidate with --thunk-calls; harness thunk addresses '
+                         '(cdecl, stdcall, float return, register clobber) join the target words')
     ap.add_argument('--chunk-size', type=int, help='instructions per chunk (default: the function size)')
     args = ap.parse_args()
     fnlevel.DSLOTS = args.x87_double_slots
+    pcode2c.Gen.x87_cfg_default = args.x87_vstack_cfg
     import shutil
     cc = args.cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     dslots = ['-DCODRECOMP_X87_DOUBLE_SLOTS'] if fnlevel.DSLOTS else []
@@ -595,7 +663,8 @@ def main():
                                               if args.callees else (),
                                               unit_calls=args.unit_calls, rep_fast=args.rep_fast,
                                               chunk_size=args.chunk_size,
-                                              indirect_calls=args.indirect_calls):
+                                              indirect_calls=args.indirect_calls,
+                                              thunk_calls=args.thunk_calls):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')

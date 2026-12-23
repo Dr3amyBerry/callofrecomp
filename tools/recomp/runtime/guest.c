@@ -46,7 +46,7 @@ uint32_t PC;
 int recomp_miss;
 int recomp_depth;  // nesting of direct chunk calls (pcode2c --fast-direct-calls)
 
-#define THUNK_BASE 0xFFF00000u
+#define THUNK_BASE GUEST_THUNK_BASE
 #define THUNK_MAX 4096
 #define HEAP_BASE 0x60000000u
 #define HEAP_SIZE 0x10000000u
@@ -784,6 +784,39 @@ int guest_ui_aspect_virtual_x(int x) {
     return ui_aspect_virtual_x(&a, x);
 }
 
+static inline int thunk_pc(uint32_t pc) { return pc >= THUNK_BASE && pc < THUNK_BASE + 16 * THUNK_MAX; }
+
+// One host thunk call (PC in the thunk range): EAX = fn(ESP), the return
+// address and `pop` argument bytes (stdcall; 0 for cdecl) popped, PC = the
+// return address. The only path that runs a thunk: guest_run and
+// guest_thunk_call both use it.
+static inline void thunk_invoke(void) {
+    thunk_slot *t = &thunks[(PC - THUNK_BASE) / 16];
+    uint32_t esp = reg32(REG_ESP), ret = mem32(esp);
+    uint64_t sample = profile_begin();
+    set_reg32(REG_EAX, t->fn(esp));
+    profile_end(4096 + (unsigned)(t - thunks), sample);
+    set_reg32(REG_ESP, esp + 4 + t->pop);
+    PC = ret;
+}
+
+// fnlevel units (--thunk-calls): run the thunk at PC as guest_run would and
+// return 1, so the unit can continue at the return address without the round
+// trip through the dispatcher; 0 (nothing done) for any other PC and while
+// CODRECOMP_TRACE_FAULT records the dispatch history (the unit then leaves
+// through guest_run, which records it). A thunk that runs guest code
+// (guest_call) may leave recomp_miss set by that nested guest_run; guest_run
+// clears it before its next chunk, and units run with it 0, so it is cleared.
+// noinline: the thunk writes R/MEM through the globals, which a unit also
+// reaches through its restrict parameters; it must stay an opaque call after
+// the unit's FNL_ESCAPE even if this file is ever compiled with LTO.
+__attribute__((noinline)) int guest_thunk_call(void) {
+    if (!thunk_pc(PC) || trace_fault) return 0;
+    thunk_invoke();
+    recomp_miss = 0;
+    return 1;
+}
+
 void guest_run(void) {
 #if defined(CODRECOMP_DISPATCH_ENTRY_CACHE)
     dispatch_entry_recent entry_recent = { .owner = &code_index, .last_chunk = -1 };
@@ -816,14 +849,8 @@ void guest_run(void) {
             fault_history[slot].pc = PC; fault_history[slot].esp = reg32(REG_ESP);
             fault_history[slot].seh = seh;
         }
-        if (PC >= THUNK_BASE && PC < THUNK_BASE + 16 * THUNK_MAX) {
-            thunk_slot *t = &thunks[(PC - THUNK_BASE) / 16];
-            uint32_t esp = reg32(REG_ESP), ret = mem32(esp);
-            uint64_t sample = profile_begin();
-            set_reg32(REG_EAX, t->fn(esp));
-            profile_end(4096 + (unsigned)(t - thunks), sample);
-            set_reg32(REG_ESP, esp + 4 + t->pop);
-            PC = ret;
+        if (thunk_pc(PC)) {
+            thunk_invoke();
             continue;
         }
 #ifdef CODRECOMP_CFG14_GEOM_REGION
