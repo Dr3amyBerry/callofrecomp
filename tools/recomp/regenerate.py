@@ -203,10 +203,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-hle', dest='hle', action='store_false',
                         help='fnlevel units without the hand-written C of tools/recomp/hle/<module>.py '
                              '(the default applies it to the units it covers)')
-    parser.add_argument('--fnlevel-unit-calls', action='store_true',
-                        help='EXPERIMENT: fnlevel.py --unit-calls (modules with direct calls): a CALL to '
-                             'the start of another unit calls it directly, registers it cannot touch stay '
-                             'in locals, HLE bodies at a unit start are inlined at the call')
+    # Default since 2026-12-22 (A/B/A/B: training 17.09 -> 16.74 ms; Stalingrad -16.5 %).
+    parser.add_argument('--fnlevel-unit-calls', dest='fnlevel_unit_calls', action='store_true', default=True,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--no-fnlevel-unit-calls', dest='fnlevel_unit_calls', action='store_false',
+                        help='CALLs between fnlevel units go through the wrapper/dispatcher (pre-0.2.8)')
     parser.add_argument('--no-rep-string-fast', dest='rep_string_fast', action='store_false',
                         help='translate REP MOVS/STOS element by element (the default uses '
                              'pcode2c --rep-string-fast in all four modules)')

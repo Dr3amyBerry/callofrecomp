@@ -72,13 +72,14 @@ class RegenerateTests(unittest.TestCase):
         self.assertIn(0x5061b0, regenerate.hle_registry("codsp"))
         self.assertEqual(regenerate.hle_registry("uix86"), {})
 
-    def test_rep_string_fast_is_the_default_and_unit_calls_opt_in(self):
+    def test_rep_string_fast_and_unit_calls_are_the_default(self):
         for module, args in regenerate.DEFAULT_PCODE2C_ARGS.items():
             self.assertIn("--rep-string-fast", args, module)
         self.assertTrue(self._parse()["rep_string_fast"])
         self.assertFalse(self._parse("--no-rep-string-fast")["rep_string_fast"])
-        self.assertFalse(self._parse()["fnlevel_unit_calls"])
+        self.assertTrue(self._parse()["fnlevel_unit_calls"])
         self.assertTrue(self._parse("--fnlevel-unit-calls")["fnlevel_unit_calls"])
+        self.assertFalse(self._parse("--no-fnlevel-unit-calls")["fnlevel_unit_calls"])
 
     def test_fnlevel_patch_args(self):
         codsp = regenerate.DEFAULT_PCODE2C_ARGS["codsp"]
