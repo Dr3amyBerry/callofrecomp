@@ -147,7 +147,8 @@ def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool) -> 
 UI_ASPECT_HOOKS = ['--entry-hook=0x4cd300=codsp_ui_aspect_stretch_pic',
                    '--entry-hook=0x4cd540=codsp_ui_aspect_gradient_pic',
                    '--entry-hook=0x4cd740=codsp_ui_aspect_rotated_pic',
-                   '--entry-hook=0x4cda10=codsp_ui_aspect_quad']
+                   '--entry-hook=0x4cda10=codsp_ui_aspect_quad',
+                   '--entry-hook=0x4cdcc0=codsp_ui_aspect_text']  # zone per whole string
 # REP MOVS/STOS as one memmove/fill when ECX != 0, DF = 0 and the ranges are
 # contiguous and do not overlap forward (pcode2c Gen.rep_prefix; differential
 # tests/test_fnlevel.py RepStringTests and fnlevel_diff --rep-fast on 0x4f5940).

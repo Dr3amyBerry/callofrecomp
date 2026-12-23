@@ -677,7 +677,11 @@ int module_load(const recomp_module *m, const char *path) {
 #define CODSP_VID_WIDTH 0x015347c4u   // glConfig.vidWidth (int)
 #define CODSP_VID_HEIGHT 0x015347c8u  // glConfig.vidHeight (int)
 #define REG_EDI 0x1cu
+#define CODSP_KEY_CATCHERS 0x01439264u  // cls.keyCatchers (Key_GetCatcher)
+#define CODSP_GLYPH_LO 0x004cdc10u      // per-glyph emitter called by text (0x004cdcc0)
+#define CODSP_GLYPH_HI 0x004cdcc0u
 static int ui_aspect_enabled = -1;
+static int ui_aspect_text_zone_now = UI_ZONE_CENTRE;  // zone of the string being drawn
 
 void guest_configure_ui_aspect(int enabled) { ui_aspect_enabled = enabled != 0; }
 
@@ -688,6 +692,8 @@ static int ui_aspect_current(ui_aspect *a) {
     }
     if (!ui_aspect_enabled || !MEM || !guest_committed(CODSP_VID_WIDTH)) return 0;
     *a = ui_aspect_for((int)mem32(CODSP_VID_WIDTH), (int)mem32(CODSP_VID_HEIGHT));
+    // HUD anchoring only while playing: no UI menu (bit 2) or console (bit 1).
+    a->hud = guest_committed(CODSP_KEY_CATCHERS) && (mem32(CODSP_KEY_CATCHERS) & 3u) == 0;
     static float logged_width = -1.0f, logged_height = -1.0f;
     if (a->width != logged_width || a->height != logged_height) {
         logged_width = a->width;
@@ -713,8 +719,23 @@ void codsp_ui_aspect_stretch_pic(uint8_t *regs, uint8_t *mem) {
     if (!ui_aspect_current(&a)) return;
     uint32_t esp;
     memcpy(&esp, regs + REG_ESP, sizeof esp);
-    if (esp > UINT32_MAX - 4u || !ui_aspect_guest_span(esp + 4u, 16u)) return;
-    ui_aspect_rewrite_stretch_args(&a, mem + esp + 4u);
+    if (esp > UINT32_MAX - 4u || !ui_aspect_guest_span(esp, 20u)) return;
+    // Glyphs (called from 0x004cdc10) follow the zone chosen for their whole
+    // string, so a centred subtitle never splits across anchors.
+    uint32_t ret = mem32(esp);
+    int zone = (ret >= CODSP_GLYPH_LO && ret < CODSP_GLYPH_HI) ? ui_aspect_text_zone_now : UI_ZONE_AUTO;
+    ui_aspect_rewrite_stretch_args_z(&a, mem + esp + 4u, zone);
+}
+
+// 0x004cdcc0 (x, y, font, scale, ...): text command; x at ESP+4.
+void codsp_ui_aspect_text(uint8_t *regs, uint8_t *mem) {
+    ui_aspect a;
+    ui_aspect_text_zone_now = UI_ZONE_CENTRE;
+    if (!ui_aspect_current(&a)) return;
+    uint32_t esp;
+    memcpy(&esp, regs + REG_ESP, sizeof esp);
+    if (esp > UINT32_MAX - 8u || !ui_aspect_guest_span(esp + 4u, 4u)) return;
+    ui_aspect_text_zone_now = ui_aspect_text_zone(&a, ui_aspect_ld(mem + esp + 4u));
 }
 
 // 0x004cd540 / 0x004cd740 / 0x004cda10 read their command through EDI.

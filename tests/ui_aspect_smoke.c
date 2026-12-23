@@ -170,9 +170,34 @@ static void commands(void) {
     CHECK(!ui_aspect_rewrite_stretch_args(&a, args) && !memcmp(args0, args, sizeof args));
 }
 
+// HUD anchoring: outer-third elements keep their border distance (scaled),
+// the middle third and every menu element stay centred; strings share a zone.
+static void hud_zones(void) {
+    ui_aspect a = ui_aspect_for(2400, 1080);  // 20:9, scale 0.6
+    a.hud = 1;
+    float x = 100, w = 200;  // compass-like, left third
+    CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x - 60.0f) < 0.01f && fabsf(w - 120.0f) < 0.01f);
+    x = 2100; w = 200;       // health-like, right third: right edge 2300 -> 2400 - 100*0.6
+    CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x + w - 2340.0f) < 0.01f && fabsf(w - 120.0f) < 0.01f);
+    x = 1100; w = 200;       // crosshair-like, centre third
+    CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x + 0.5f * w - 1200.0f) < 0.01f);
+    float cx = 100, cw = 200;  // rotated compass needle keeps its size and anchors left
+    CHECK(ui_aspect_rotated(&a, &cx, &cw) && fabsf(cw - 120.0f) < 0.01f && fabsf(cx + 0.5f * cw - 120.0f) < 0.01f);
+    a.hud = 0;               // menus: centred mapping
+    x = 100; w = 200;
+    CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x - (1200.0f + (100.0f - 1200.0f) * a.scale)) < 0.01f);
+    a.hud = 1;               // strings: start in the right third -> right; near border -> left; else centre
+    CHECK(ui_aspect_text_zone(&a, 2000) == UI_ZONE_RIGHT);
+    CHECK(ui_aspect_text_zone(&a, 100) == UI_ZONE_LEFT);
+    CHECK(ui_aspect_text_zone(&a, 600) == UI_ZONE_CENTRE);
+    a.hud = 0;
+    CHECK(ui_aspect_text_zone(&a, 2000) == UI_ZONE_CENTRE);
+}
+
 int main(void) {
     transform();
     commands();
+    hud_zones();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     puts("ui_aspect_smoke: ok");
     return 0;

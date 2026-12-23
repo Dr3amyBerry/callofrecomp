@@ -30,10 +30,14 @@
 
 typedef struct {
     float width, height, centre, scale;  // scale 0: no correction
+    int hud;  // gameplay (no menu/console): outer-third elements anchor to the borders
 } ui_aspect;
 
+// Horizontal anchor of one 2D element: border-relative in the HUD, centred otherwise.
+enum { UI_ZONE_AUTO = 2, UI_ZONE_LEFT = -1, UI_ZONE_CENTRE = 0, UI_ZONE_RIGHT = 1 };
+
 static inline ui_aspect ui_aspect_for(int width, int height) {
-    ui_aspect a = {(float)width, (float)height, 0.5f * (float)width, 0.0f};
+    ui_aspect a = {(float)width, (float)height, 0.5f * (float)width, 0.0f, 0};
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return a;
     double s = (4.0 / 3.0) * (double)height / (double)width;
     if (s > 0.2 && s < 0.9999) a.scale = (float)s;
@@ -50,21 +54,44 @@ static inline int ui_aspect_full_width(const ui_aspect *a, float lo, float hi) {
     return lo <= 1.0f && hi >= a->width - 1.0f;
 }
 
-// One X coordinate: border-anchored edges stay, the rest is compressed.
-static inline float ui_aspect_edge(const ui_aspect *a, float x) {
-    if (fabsf(x) <= 1.0f || fabsf(x - a->width) <= 1.0f) return x;
+// Zone of an element from its centre: in the HUD the outer thirds keep their
+// distance to the nearest border (compass, health, ammo); menus stay centred
+// so they line up with their full-screen backgrounds.
+static inline int ui_aspect_zone(const ui_aspect *a, float centre) {
+    if (!a->hud) return UI_ZONE_CENTRE;
+    if (centre < a->width / 3.0f) return UI_ZONE_LEFT;
+    if (centre > a->width * (2.0f / 3.0f)) return UI_ZONE_RIGHT;
+    return UI_ZONE_CENTRE;
+}
+
+static inline float ui_aspect_zone_map(const ui_aspect *a, int zone, float x) {
+    if (zone == UI_ZONE_LEFT) return x * a->scale;
+    if (zone == UI_ZONE_RIGHT) return a->width - (a->width - x) * a->scale;
     return ui_aspect_map(a, x);
 }
 
+// One X coordinate: border-anchored edges stay, the rest follows the zone.
+static inline float ui_aspect_edge_z(const ui_aspect *a, int zone, float x) {
+    if (fabsf(x) <= 1.0f || fabsf(x - a->width) <= 1.0f) return x;
+    return ui_aspect_zone_map(a, zone, x);
+}
+static inline float ui_aspect_edge(const ui_aspect *a, float x) {
+    return ui_aspect_edge_z(a, UI_ZONE_CENTRE, x);
+}
+
 // Axis-aligned quad from x to x + w (w may be negative for mirrored pics).
-static inline int ui_aspect_span(const ui_aspect *a, float *x, float *w) {
+static inline int ui_aspect_span_z(const ui_aspect *a, float *x, float *w, int zone) {
     if (!ui_aspect_active(a) || !isfinite(*x) || !isfinite(*w)) return 0;
     const float x0 = *x, x1 = *x + *w;
     if (ui_aspect_full_width(a, fminf(x0, x1), fmaxf(x0, x1))) return 0;
-    const float n0 = ui_aspect_edge(a, x0), n1 = ui_aspect_edge(a, x1);
+    if (zone == UI_ZONE_AUTO) zone = ui_aspect_zone(a, 0.5f * (x0 + x1));
+    const float n0 = ui_aspect_edge_z(a, zone, x0), n1 = ui_aspect_edge_z(a, zone, x1);
     *x = n0;
     *w = n1 - n0;
     return 1;
+}
+static inline int ui_aspect_span(const ui_aspect *a, float *x, float *w) {
+    return ui_aspect_span_z(a, x, w, UI_ZONE_AUTO);
 }
 
 // Rotated pic: the back end rotates the w x h box about its centre in pixel
@@ -73,8 +100,10 @@ static inline int ui_aspect_rotated(const ui_aspect *a, float *x, float *w) {
     if (!ui_aspect_active(a) || !isfinite(*x) || !isfinite(*w)) return 0;
     const float x0 = *x, x1 = *x + *w;
     if (ui_aspect_full_width(a, fminf(x0, x1), fmaxf(x0, x1))) return 0;
-    *x = ui_aspect_map(a, x0);
+    const float c = x0 + 0.5f * *w;
+    const float nc = ui_aspect_zone_map(a, ui_aspect_zone(a, c), c);
     *w = *w * a->scale;
+    *x = nc - 0.5f * *w;
     return 1;
 }
 
@@ -102,7 +131,8 @@ static inline int ui_aspect_rewrite_quad(const ui_aspect *a, uint8_t *cmd) {
         hi = fmaxf(hi, x[k]);
     }
     if (ui_aspect_full_width(a, lo, hi)) return 0;
-    for (int k = 0; k < 4; k++) ui_aspect_st(cmd + 8 + 8 * k, ui_aspect_edge(a, x[k]));
+    const int zone = ui_aspect_zone(a, 0.5f * (lo + hi));
+    for (int k = 0; k < 4; k++) ui_aspect_st(cmd + 8 + 8 * k, ui_aspect_edge_z(a, zone, x[k]));
     return 1;
 }
 
@@ -132,5 +162,23 @@ static inline int ui_aspect_virtual_x(const ui_aspect *a, int x) {
 // Stretch pic emitter 0x004cd300(x, y, w, h, ...): args = ESP + 4.
 static inline int ui_aspect_rewrite_stretch_args(const ui_aspect *a, uint8_t *args) {
     return ui_aspect_rewrite_span(a, args, 8, 0);
+}
+// Same, with an explicit zone (text glyphs share the zone of their string).
+static inline int ui_aspect_rewrite_stretch_args_z(const ui_aspect *a, uint8_t *args, int zone) {
+    float x = ui_aspect_ld(args), w = ui_aspect_ld(args + 8);
+    if (!ui_aspect_span_z(a, &x, &w, zone)) return 0;
+    ui_aspect_st(args, x);
+    ui_aspect_st(args + 8, w);
+    return 1;
+}
+
+// Zone of a whole text string from its start X (0x004cdcc0 has no width yet):
+// right third -> right anchored (ammo), hugging the left border -> left,
+// anything else (subtitles, centred messages) -> centred.
+static inline int ui_aspect_text_zone(const ui_aspect *a, float x) {
+    if (!a->hud || !isfinite(x)) return UI_ZONE_CENTRE;
+    if (x > a->width * (2.0f / 3.0f)) return UI_ZONE_RIGHT;
+    if (x < a->width * 0.12f) return UI_ZONE_LEFT;
+    return UI_ZONE_CENTRE;
 }
 #endif
