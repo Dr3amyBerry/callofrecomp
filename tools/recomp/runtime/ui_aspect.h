@@ -173,12 +173,12 @@ static inline int ui_aspect_rewrite_stretch_args_z(const ui_aspect *a, uint8_t *
 }
 
 // Zone of a whole text string from its start X (0x004cdcc0 has no width yet):
-// right third -> right anchored (ammo), hugging the left border -> left,
+// right third -> right anchored (ammo), hugging the left border (< 5 %) -> left,
 // anything else (subtitles, centred messages) -> centred.
 static inline int ui_aspect_text_zone(const ui_aspect *a, float x) {
     if (!a->hud || !isfinite(x)) return UI_ZONE_CENTRE;
     if (x > a->width * (2.0f / 3.0f)) return UI_ZONE_RIGHT;
-    if (x < a->width * 0.12f) return UI_ZONE_LEFT;
+    if (x < a->width * 0.05f) return UI_ZONE_LEFT;  // subtitles start ~11 %: centred
     return UI_ZONE_CENTRE;
 }
 #endif

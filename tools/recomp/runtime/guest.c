@@ -719,12 +719,16 @@ void codsp_ui_aspect_stretch_pic(uint8_t *regs, uint8_t *mem) {
     if (!ui_aspect_current(&a)) return;
     uint32_t esp;
     memcpy(&esp, regs + REG_ESP, sizeof esp);
-    if (esp > UINT32_MAX - 4u || !ui_aspect_guest_span(esp, 20u)) return;
+    if (esp > UINT32_MAX - 4u || !ui_aspect_guest_span(esp, 36u)) return;
     // Glyphs (called from 0x004cdc10) follow the zone chosen for their whole
     // string, so a centred subtitle never splits across anchors.
     uint32_t ret = mem32(esp);
-    int zone = (ret >= CODSP_GLYPH_LO && ret < CODSP_GLYPH_HI) ? ui_aspect_text_zone_now : UI_ZONE_AUTO;
-    ui_aspect_rewrite_stretch_args_z(&a, mem + esp + 4u, zone);
+    uint8_t *args = mem + esp + 4u;
+    int zone = UI_ZONE_AUTO;
+    if (ret >= CODSP_GLYPH_LO && ret < CODSP_GLYPH_HI) {
+        zone = ui_aspect_text_zone_now;
+    }
+    ui_aspect_rewrite_stretch_args_z(&a, args, zone);
 }
 
 // 0x004cdcc0 (x, y, font, scale, ...): text command; x at ESP+4.
