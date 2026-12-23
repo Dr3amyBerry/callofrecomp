@@ -1,12 +1,144 @@
 #include "recomp_rt.h"
 #include "dispatch_index.h"
 #include <stdio.h>
+#include <string.h>
 static dispatch_index index_table;
 static dispatch_index other_index;
 static unsigned call_value;
 static void mark_a(void) { call_value += 3; }
 static void mark_b(void) { call_value += 5; }
 static void mark_c(void) { call_value += 7; }
+
+/* dispatch_index_find exactly as it was before FULL pages (page[] then held
+   only chunk + 1): the reference the new index must match on every PC. */
+static uint16_t old_page[1u << 20];
+static void old_build(const recomp_chunk *chunks, int count) {
+    memset(old_page, 0, sizeof old_page);
+    for (int i = 0; i < count; i++) {
+        if (chunks[i].end <= chunks[i].start) continue;
+        uint32_t end = (chunks[i].end - 1) >> 12;
+        for (uint32_t p = chunks[i].start >> 12; p <= end; p++) old_page[p] = (uint16_t)(i + 1);
+    }
+}
+static int old_find(const recomp_chunk *chunks, int count, uint32_t pc) {
+    unsigned cached = old_page[pc >> 12];
+    if (!cached) return -1;
+    int candidate = (int)cached - 1;
+    if (candidate < count && pc >= chunks[candidate].start && pc < chunks[candidate].end) return candidate;
+    if (candidate > 0 && candidate < count && pc >= chunks[candidate - 1].start
+        && pc < chunks[candidate - 1].end) return candidate - 1;
+    int lo = 0, hi = count - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (pc < chunks[mid].start) hi = mid - 1;
+        else if (pc >= chunks[mid].end) lo = mid + 1;
+        else return mid;
+    }
+    return -1;
+}
+static uint64_t rng_state = UINT64_C(0x9e3779b97f4a7c15);
+static uint32_t rng32(void) {
+    rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
+    return (uint32_t)(rng_state >> 16);
+}
+/* PCs that stress page edges and chunk edges, plus uniform ones. */
+static uint32_t probe_pc(const recomp_chunk *chunks, int count) {
+    uint32_t r = rng32();
+    if (count && (r & 3) != 0) {
+        const recomp_chunk *c = &chunks[rng32() % (unsigned)count];
+        uint32_t base;
+        switch (r >> 2 & 7) {
+        case 0: base = c->start; break;
+        case 1: base = c->end; break;
+        case 2: base = c->start & ~4095u; break;
+        case 3: base = (c->end + 4095u) & ~4095u; break;
+        case 4: base = c->end & ~4095u; break;
+        default: base = c->start + (c->end > c->start ? rng32() % (c->end - c->start) : 0); break;
+        }
+        return base + (uint32_t)((int32_t)(rng32() % 9) - 4);
+    }
+    return rng32();
+}
+/* FULL/SPLIT shortcut vs the old lookup on random sorted layouts: sparse,
+   dense (several chunks per page), page aligned, empty, huge and overlapping
+   chunks, contiguous chunks like the game's, the top of the address space
+   and the 4096-chunk limit of guest.c. */
+static int randomized_fast_pages(void) {
+    static recomp_chunk layout[4096];
+    static dispatch_index idx;
+    unsigned long long contiguous_pages = 0, contiguous_fast = 0;
+    for (int round = 0; round < 500; round++) {
+        int count = round == 0 ? 0 : round == 1 ? 4096 : (int)(rng32() % (round & 1 ? 64 : 4096)) + 1;
+        uint32_t style = round == 1 ? 6 : rng32() % 7;
+        uint64_t pc = style == 4 ? UINT64_C(0x100000000) - (uint64_t)count * 0x800u - 0x10000u
+                                 : (uint64_t)(rng32() % 0x01000000u);
+        int n = 0;
+        for (; n < count; n++) {
+            uint32_t length;
+            switch (style) {
+            case 0: length = 1 + rng32() % 0x300u; break;             /* many per page */
+            case 1: length = 0x1000u * (1 + rng32() % 6); break;      /* page multiples */
+            case 2: length = rng32() % 3 == 0 ? 0 : rng32() % 0x9000u; break; /* empty chunks */
+            case 5: length = 0x800u + rng32() % 0x6000u; break;        /* overlapping, see below */
+            case 6: length = 0x100u + rng32() % 0x8000u; break;        /* contiguous, like the game */
+            default: length = 1 + rng32() % 0x7ffu; break;
+            }
+            if (style == 1 && (pc & 4095u) && rng32() % 2) pc = (pc + 4095u) & ~UINT64_C(4095);
+            if (pc + length > UINT64_C(0xffffffff)) break;
+            layout[n] = (recomp_chunk){(uint32_t)pc, (uint32_t)(pc + length), 0};
+            /* Overlaps (starts stay sorted) never occur in guest.c, but the
+               old lookup still defines an answer and the index must match. */
+            pc += style == 5 ? 1 + rng32() % length : length;
+            if (style != 6 && rng32() % 4 == 0) pc += rng32() % (style == 1 ? 0x3000u : 0x200u);
+        }
+        count = n;
+        /* Stale split[] values from earlier rounds stay in idx on purpose. */
+        dispatch_index_build(&idx, layout, count);
+        old_build(layout, count);
+        /* Pages a runtime handles first must lose only the shortcut. */
+        uint32_t unmarked = count ? layout[rng32() % (unsigned)count].start : 0;
+        dispatch_index_unmark_full(&idx, unmarked);
+        for (int probe = 0; probe < 20000; probe++) {
+            uint32_t q = probe_pc(layout, count);
+            int reference = old_find(layout, count, q);
+            int found = dispatch_index_find(&idx, layout, count, q);
+            int fast = dispatch_index_fast(&idx, layout, q);
+            if (found != reference) {
+                fprintf(stderr, "find mismatch round %d pc %08x: %d vs old %d\n", round, q, found, reference);
+                return 30;
+            }
+            if (fast >= 0 && fast != reference) {
+                fprintf(stderr, "fast mismatch round %d pc %08x: %d vs old %d\n", round, q, fast, reference);
+                return 31;
+            }
+            if (fast >= 0 && (q >> 12) == (unmarked >> 12)) return 32;
+        }
+        /* The shortcut is not silently lost: every FULL or two-chunk page
+           (other than the unmarked one) takes it, and on such a page every
+           PC agrees with the old lookup. */
+        for (uint32_t p = 0; p < (1u << 20); p++) {
+            if (!old_page[p] || p == (unmarked >> 12)) continue;
+            int i = old_page[p] - 1;
+            uint64_t page_start = (uint64_t)p << 12, page_end = page_start + 4096;
+            int full = layout[i].start <= page_start && layout[i].end >= page_end;
+            int split = !full && i > 0 && layout[i].start > page_start && layout[i].end >= page_end
+                && layout[i - 1].start <= page_start && layout[i - 1].end >= layout[i].start;
+            if (style == 6) { contiguous_pages++; contiguous_fast += full || split; }
+            if ((full || split) != (dispatch_index_fast(&idx, layout, (uint32_t)page_start) >= 0)) {
+                fprintf(stderr, "shortcut lost/extra round %d page %05x\n", round, p);
+                return 34;
+            }
+            if (full || split)
+                for (uint32_t off = 0; off < 4096; off += 1 + rng32() % 61)
+                    if (dispatch_index_fast(&idx, layout, (uint32_t)page_start + off)
+                            != old_find(layout, count, (uint32_t)page_start + off)) return 35;
+        }
+    }
+    printf("contiguous layouts: %llu of %llu code pages take the shortcut\n",
+           contiguous_fast, contiguous_pages);
+    return 0;
+}
+
 int main(void) {
     recomp_chunk chunks[] = {{0x1000,0x1800,0},{0x1800,0x2800,0},{0x4000,0x5000,0}};
     dispatch_index_build(&index_table,chunks,3);
@@ -141,6 +273,8 @@ int main(void) {
     if(dispatch_index_find_entry(&index_table,high,1,high[2].start,&entry)!=-1)return 24;
     dispatch_index_build(&index_table,0,0);
     if(dispatch_index_find_entry(&index_table,0,0,0xfffffffeu,&entry)!=-1 || entry.last_chunk!=-1)return 19;
+    int randomized = randomized_fast_pages();
+    if (randomized) return randomized;
     puts("Dispatch index: boundaries, holes, reload, recent/entry caches and exact callback equivalence OK");
     return 0;
 }

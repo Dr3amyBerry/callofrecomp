@@ -25,14 +25,35 @@ static void module_code(void) {
     PC = mem32(esp);
 }
 
+// A chunk that covers the whole page BASE+0x2000, so guest_run reaches it by
+// its FULL-page shortcut (dispatch_index.h). BASE+0x2000 calls the small
+// chunk at BASE+0x1100 through the dispatcher and returns its EAX + 1 at
+// BASE+0x2020; BASE+0x2004 reports a PC inside the chunk that is not an
+// instruction start (recomp_miss), which must stop the run.
+static void page_code(void) {
+    uint32_t esp = reg32(REG_ESP);
+    if (PC == BASE + 0x2000) {
+        esp -= 4; wr(G(esp), 4, BASE + 0x2020); set_reg32(REG_ESP, esp);
+        PC = BASE + 0x1100;
+    } else if (PC == BASE + 0x2020) {
+        set_reg32(REG_EAX, reg32(REG_EAX) + 1);
+        set_reg32(REG_ESP, esp + 4);
+        PC = mem32(esp);
+    } else {
+        recomp_miss = 1;
+        PC = BASE + 0x2008;
+    }
+}
+
 static const recomp_chunk chunks[] = {
     {BASE + 0x1000, BASE + 0x1001, module_code},
-    {BASE + 0x1100, BASE + 0x1101, module_code}
+    {BASE + 0x1100, BASE + 0x1101, module_code},
+    {BASE + 0x2000, BASE + 0x3000, page_code}
 };
 static const recomp_import imports[] = {{0}};
 static const recomp_export exports[] = {{"fixture_export", BASE + 0x1100}, {0}};
 static const recomp_module fixture = {"lifecycle.dll", BASE, 0x4000,
-    BASE + 0x1000, chunks, 2, imports, exports};
+    BASE + 0x1000, chunks, 3, imports, exports};
 
 static int write_fixture(const char *path) {
     uint8_t pe[0x400] = {0};
@@ -94,6 +115,16 @@ int main(int argc, char **argv) {
         guest_call(BASE + 0x1100, 0, NULL);
         fprintf(stderr, "unloaded chunk still dispatched\n"); return 3;
     }
+    if (argc > 2 && !strcmp(argv[2], "stale-full-call")) {
+        CHECK(guest_call(BASE + 0x2000, 0, NULL) == 0x12345679);
+        a[0] = BASE; CHECK(call("FreeLibrary", 1, a));
+        guest_call(BASE + 0x2000, 0, NULL);
+        fprintf(stderr, "unloaded chunk still dispatched\n"); return 3;
+    }
+    if (argc > 2 && !strcmp(argv[2], "full-miss")) {
+        guest_call(BASE + 0x2004, 0, NULL);
+        fprintf(stderr, "recomp_miss inside a full page was ignored\n"); return 4;
+    }
     CHECK(call("LoadLibraryA", 1, a) == BASE && attaches == 1);
     CHECK(call("GetModuleHandleA", 1, a) == BASE); /* must not retain */
     a[0] = BASE; a[1] = symbol;
@@ -113,6 +144,7 @@ int main(int argc, char **argv) {
         CHECK(attaches == i + 2 && attach_bss == 0 && mem32(BASE + 0x3500) == 0);
         CHECK(mem32(BASE + 0x2000) == 0x5a5a5a5a);
         CHECK(guest_call(BASE + 0x1100, 0, NULL) == 0x12345678);
+        CHECK(guest_call(BASE + 0x2000, 0, NULL) == 0x12345679);
         wr(G(BSS), 4, i + 1); wr(G(BASE + 0x3500), 4, i + 1);
         a[0] = BASE; CHECK(call("FreeLibrary", 1, a));
         CHECK(detaches == i + 2 && detach_bss == i + 1 && !module_loaded_at(BASE));

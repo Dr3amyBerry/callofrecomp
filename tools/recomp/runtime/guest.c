@@ -580,6 +580,21 @@ const char *module_available_path(const char *name, const recomp_module **out) {
     return NULL;
 }
 
+// guest_run takes the FULL/SPLIT-page shortcut (dispatch_index.h) before its
+// checks for the exit PC, thunks and entry hooks; those pages never get it.
+static void code_index_rebuild(void) {
+    dispatch_index_build(&code_index, all_chunks, all_chunk_count);
+    dispatch_index_unmark_full(&code_index, GUEST_EXIT_PC);
+    for (uint32_t offset = 0; offset < 16u * THUNK_MAX; offset += 0x1000u)
+        dispatch_index_unmark_full(&code_index, THUNK_BASE + offset);
+#ifdef CODRECOMP_CFG14_GEOM_REGION
+    dispatch_index_unmark_full(&code_index, UINT32_C(0x0041c017));
+#endif
+#if defined(CODRECOMP_NATIVE_X87_REGION) || defined(CODRECOMP_HOT_X87_FASTPATH)
+    dispatch_index_unmark_full(&code_index, UINT32_C(0x005061b0));
+#endif
+}
+
 static int cmp_chunk(const void *a, const void *b) {
     uint32_t x = ((const recomp_chunk *)a)->start, y = ((const recomp_chunk *)b)->start;
     return x < y ? -1 : x > y;
@@ -605,7 +620,7 @@ int module_unload(uint32_t base) {
             for (int k = 0; k < loaded[j]->chunk_count; k++)
                 all_chunks[all_chunk_count++] = loaded[j]->chunks[k];
         qsort(all_chunks, all_chunk_count, sizeof all_chunks[0], cmp_chunk);
-        dispatch_index_build(&code_index, all_chunks, all_chunk_count);
+        code_index_rebuild();
         return 1;
     }
     return 0;
@@ -662,7 +677,7 @@ int module_load(const recomp_module *m, const char *path) {
     loaded[loaded_count++] = m;
     for (int i = 0; i < m->chunk_count; i++) all_chunks[all_chunk_count++] = m->chunks[i];
     qsort(all_chunks, all_chunk_count, sizeof all_chunks[0], cmp_chunk);
-    dispatch_index_build(&code_index, all_chunks, all_chunk_count);
+    code_index_rebuild();
     for (const recomp_import *im = m->imports; im->dll; im++) wr(G(im->iat_va), 4, resolve_import(im->dll, im->name));
     return 1;
 }
@@ -776,8 +791,26 @@ void guest_run(void) {
     /* Local to this invocation: nested guest_run calls never share hints. */
     dispatch_recent recent = { .generation = 0, .last_chunk = -1 };
 #endif
+    // trace_fault changes only in guest_init, never while guest code runs.
+    const int tracing = trace_fault;
     while (PC != GUEST_EXIT_PC) {
-        if (trace_fault) {
+        // Common path: PC in a page covered by one chunk or split between two
+        // consecutive ones (98 % of the code pages of the four modules). Same
+        // chunk as dispatch_index_find below, and that page is never the exit
+        // PC, a thunk or a hooked entry (code_index_rebuild): it skips nothing.
+        if (!tracing) {
+            const recomp_chunk *chunk = dispatch_index_fast_chunk(&code_index, all_chunks, PC);
+            if (chunk) {
+                recomp_miss = 0;
+                uint64_t sample = profile_begin();
+                chunk->fn();
+                profile_end((unsigned)(chunk - all_chunks), sample);
+                if (recomp_miss && PC >= chunk->start && PC < chunk->end)
+                    guest_fatal("no recompiled code at this address");
+                continue;
+            }
+        }
+        if (tracing) {
             uint32_t seh = mem32(TIB);
             uint32_t slot = fault_history_count++ & 63;
             fault_history[slot].pc = PC; fault_history[slot].esp = reg32(REG_ESP);

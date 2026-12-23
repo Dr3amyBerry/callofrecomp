@@ -13,3 +13,11 @@ with tempfile.TemporaryDirectory(prefix='codrecomp-lifecycle-') as directory:
     output = stale.stdout + stale.stderr
     assert 'no recompiled code at this address' in output, output
     assert 'unloaded chunk still dispatched' not in output
+    # Same for a chunk reached through the dispatcher's FULL-page shortcut,
+    # and a recomp_miss inside such a chunk still stops the run.
+    for mode in ('stale-full-call', 'full-miss'):
+        run = subprocess.run([sys.argv[1], str(fixture), mode],
+                             capture_output=True, text=True, timeout=20)
+        output = run.stdout + run.stderr
+        assert run.returncode == 5, (mode, run.returncode, output)
+        assert 'no recompiled code at this address' in output, (mode, output)
