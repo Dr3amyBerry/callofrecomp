@@ -164,15 +164,19 @@ DEFAULT_PCODE2C_ARGS = {
 }
 
 
-def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls: Path | None) -> list[str]:
-    """Options of `fnlevel.py patch` for one batch of a module translated with module_args."""
+def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls: Path | None,
+                       indirect: bool = False) -> list[str]:
+    """Options of `fnlevel.py patch` for one batch of a module translated with module_args.
+
+    indirect: --indirect-unit-calls (only with unit calls)."""
     direct = '--fast-direct-calls' in module_args
     return [*(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
             *(['--abi-flags'] if abi else []),
             *([] if hle else ['--no-hle']),
             *([] if direct else ['--no-direct-calls']),
             *([REP_STRING_FAST] if REP_STRING_FAST in module_args else []),
-            *(['--unit-calls', f'@{unit_calls}'] if unit_calls is not None and direct else [])]
+            *(['--unit-calls', f'@{unit_calls}'] if unit_calls is not None and direct else []),
+            *(['--indirect-unit-calls'] if indirect and unit_calls is not None and direct else [])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -208,6 +212,12 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument('--no-fnlevel-unit-calls', dest='fnlevel_unit_calls', action='store_false',
                         help='CALLs between fnlevel units go through the wrapper/dispatcher (pre-0.2.8)')
+    # Default since 2026-12-23 (exact: fnlevel_diff with real callees, 0 mismatches).
+    parser.add_argument('--fnlevel-indirect-calls', dest='fnlevel_indirect_calls', action='store_true',
+                        default=True, help=argparse.SUPPRESS)
+    parser.add_argument('--no-fnlevel-indirect-calls', dest='fnlevel_indirect_calls', action='store_false',
+                        help='CALLIND/BRANCHIND/tail jumps of units leave through the dispatcher (the default '
+                             'reaches other units through a per-module unit table: fnlevel.py --indirect-unit-calls)')
     parser.add_argument('--no-rep-string-fast', dest='rep_string_fast', action='store_false',
                         help='translate REP MOVS/STOS element by element (the default uses '
                              'pcode2c --rep-string-fast in all four modules)')
@@ -265,14 +275,17 @@ def main(argv: list[str] | None = None) -> int:
                     listing.write_text(','.join(batch), encoding='utf-8')
                     subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
                                     '--pe', str(binary), '--functions', f'@{listing}', '--c-dir', str(args.out),
-                                    *fnlevel_patch_args(module_args, abi, args.hle, every)],
+                                    *fnlevel_patch_args(module_args, abi, args.hle, every,
+                                                        args.fnlevel_indirect_calls)],
                                    check=True, stdout=subprocess.DEVNULL)
             hle_units = sorted(f'{lo:x}' for lo in hle_registry(module) if f'{lo:x}' in units) if args.hle else []
             print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags, '
                   f'{len(hle_units)} with HLE)', flush=True)
         report[module] = {'instructions': insns, 'expected_instructions': expected_insns,
                           'pcode_sha256': pcode_sha, 'pcode2c_args': module_args, 'fnlevel_units': units,
-                          'hle_units': hle_units, 'fnlevel_unit_calls': bool(units) and args.fnlevel_unit_calls}
+                          'hle_units': hle_units, 'fnlevel_unit_calls': bool(units) and args.fnlevel_unit_calls,
+                          'fnlevel_indirect_calls': bool(units) and args.fnlevel_unit_calls
+                          and args.fnlevel_indirect_calls and '--fast-direct-calls' in module_args}
     generated = sorted(args.out.glob('*_recomp*.c'))
     (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
     (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')

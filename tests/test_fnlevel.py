@@ -629,6 +629,64 @@ class UnitCallTests(unittest.TestCase):
         self.assertGreater(made, 5)
         self.assertGreater(deferred, 5)
 
+    def test_indirect_unit_calls_match_the_translation(self):
+        """--indirect-unit-calls: CALLIND to callees, computed jumps and tail jumps into callees."""
+        made = dict.fromkeys(('indirect_calls', 'indirect_jumps', 'tail_calls', 'chunk_tail_calls'), 0)
+        for seed, abi in [(s, False) for s in range(330, 336)] + [(s, True) for s in range(340, 344)]:
+            rng = random.Random(seed)
+            insns, count = build_module(rng, abi=abi)
+            callees = [a for a, _, _ in insns[count:]]
+            for k in rng.sample(range(count - 1), 3):  # tail jumps (direct and indirect) into a callee
+                a = insns[k][0]
+                t = rng.choice(callees)
+                insns[k] = (a, 1, [('BRANCH', None, [('m', t, 4)])] if rng.random() < 0.5 else
+                            [('COPY', u(0x84), [c(t)]), ('BRANCHIND', None, [u(0x84)])])
+            # the last callee stays chunk code: calls to it use fnl_call, jumps to it a chunk tail call
+            units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:-1]]
+            srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=abi,
+                                                          units=units, unit_calls=True, indirect_calls=True,
+                                                          unit_abi=dict.fromkeys(callees, False))
+            for key in made:
+                made[key] += info[key]
+            self.assertIn('fnl_unit_table', srcs[1].replace('fnl-unit-table', 'fnl_unit_table'))
+            run_sources(self, insns, count, srcs, n, entries, seed, abi)
+        self.assertGreater(made['indirect_calls'], 5, made)
+        self.assertGreater(made['indirect_jumps'], 5, made)
+        self.assertGreater(made['tail_calls'], 3, made)
+        self.assertGreater(made['chunk_tail_calls'], 1, made)
+
+    def test_indirect_unit_calls_off_leaves_the_output_unchanged(self):
+        insns, count = build_module(random.Random(350))
+        callees = [a for a, _, _ in insns[count:]]
+        units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]]
+        args = dict(abi_flags=True, units=units, unit_calls=True, unit_abi=dict.fromkeys(callees, False))
+        plain = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], **args)
+        off = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], indirect_calls=False, **args)
+        self.assertEqual(plain[0], off[0])
+        self.assertNotIn('fnl_icall', plain[0][1])
+
+    def test_unit_table_lookup(self):
+        units = sorted(random.Random(5).sample(range(0x401000, 0x530000), 700))
+        lines, ind = fnlevel.unit_table('m', units)
+        self.assertEqual(ind['bits'], 11)
+        size = 1 << ind['bits']
+        keys = [int(k[:-1], 16) if k != '0' else 0
+                for l in lines if l.endswith(',') and not l.startswith(' [') for k in l[:-1].split(',')]
+        self.assertEqual(len(keys), size)
+
+        def find(pc):
+            h = fnlevel.unit_hash(pc, ind['bits'])
+            while True:
+                if keys[h] == pc:
+                    return True
+                if keys[h] == 0:
+                    return False
+                h = (h + 1) % size
+        self.assertTrue(all(find(t) for t in units))
+        self.assertFalse(any(find(t + 1) for t in units if t + 1 not in units))
+        self.assertEqual(fnlevel.put_unit_table(fnlevel.put_unit_table(['a', ''], lines), lines),
+                         ['a'] + lines + [''])
+
     def test_inlined_hle_at_call_sites(self):
         # callee 0 of build_module: five flag bytes, EAX += 1, ECX ^= ESI, XMM0 lane 1 = EAX, ret
         # (its RET pops into a temporary, not into 0x284, so no HLE_RET)

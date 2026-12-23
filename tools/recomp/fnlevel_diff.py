@@ -57,8 +57,9 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
-static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits;
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, icall_hits;
 #define HLE_HIT() (hle_hits++)
+#define FNL_ICALL_HIT() (icall_hits++)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
 /* --rep-string-fast: a range is contiguous in the folded window */
 #define REP_SPAN(a, n) ((uint64_t)((uint32_t)(a) & 0xffffu) + (uint64_t)(n) <= 0x10000u)
@@ -183,7 +184,12 @@ static uint32_t word(void) {
 static const uint32_t specials[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807fffffu, 0x00400000u,
   0x00800000u, 0x80800000u, 0x7f7fffffu, 0xff7fffffu, 0x7f800000u, 0xff800000u, 0x7fc00000u,
   0xffc00000u, 0x7fc12345u, 0x7f800001u, 0xffbfffffu, 0x3f800000u, 0xbf800000u, 0x0000ffffu};
+/* code addresses (unit starts and entries): CALLIND/BRANCHIND through random memory reach them */
+static const uint32_t targets[] = {%(targets)s 0};
+#define NTARGETS %(ntargets)d
+#define TARGET_PCT %(target_pct)d
 static uint32_t word_raw(void) {
+  if (NTARGETS && rng() %% 100 < TARGET_PCT) return targets[rng() %% NTARGETS];
   unsigned r = rng() %% 100;
   if (SPECIAL_FP && rng() %% 100 < SPECIAL_FP) return specials[rng() %% (sizeof specials / sizeof specials[0])];
   if (small_mode) {  /* aligned pointers and small counts: loops terminate soon */
@@ -252,8 +258,8 @@ int main(void) {
       }
     }
   }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, mismatches);
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu icall_hits=%%lu mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, icall_hits, mismatches);
   return mismatches ? 1 : 0;
 }
 """
@@ -261,7 +267,7 @@ int main(void) {
 
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
             direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
-            hle_units=None, rep_fast=False, unit_abi=None):
+            hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -276,6 +282,8 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     does (summaries, HLE bodies of hle_units {start: HleUnit} inlined).
     rep_fast: the candidate is translated with --rep-string-fast (chunks and
     units); the reference never is. unit_abi: {start: abi_flags} overrides per unit.
+    indirect_calls (with unit_calls): `fnlevel.py --indirect-unit-calls`, the
+    unit table of all units appended to the candidate.
     """
     userops = userops or {}
     saved = pcode2c.CHUNK
@@ -299,15 +307,17 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
         hle_units = dict(hle_units or {})
         if hle_unit is not None:
             hle_units[lo] = hle_unit
-        calls = None
+        calls = table = indirect = None
         if unit_calls:
             fns = dict(units)
             calls = fnlevel.unit_callees('can', fns, fnlevel.CallSummaries(fns.__getitem__, fns), hle_units)
+            if indirect_calls:
+                table, indirect = fnlevel.unit_table('can', fns)
         info, unit_entries, infos, by_chunk = {}, [], {}, {}
         for ulo, fn in units:
             unit, ue, uinfo = fnlevel.build_unit(
                 fn, entries, chunk_of, 'can', userops, values=values, abi_flags=(unit_abi or {}).get(ulo, abi_flags),
-                direct_calls=direct_calls, unit_calls=calls, rep_fast=rep_fast,
+                direct_calls=direct_calls, unit_calls=calls, rep_fast=rep_fast, indirect=indirect,
                 hle_resume=frozenset(hle_units[ulo].entries()) if ulo in hle_units and calls is not None else ())
             if ulo in hle_units:
                 unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo])
@@ -321,6 +331,8 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
                                                      chunk_range=fnlevel.chunk_range(insns, ci))
             for ulo, hit in hits.items():
                 infos[ulo]['patched_entries'] = len(hit)
+        if table:
+            out[1] = fnlevel.put_unit_table(out[1], table)
         if len(units) > 1:
             info = dict(info, units={f'{u:x}': i for u, i in infos.items() if u != lo})
         n = (len(insns) + chunk_size - 1) // chunk_size
@@ -333,7 +345,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
 
 
 def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags, starts_at=None,
-            exclude=(), special_fp=0):
+            exclude=(), special_fp=0, targets=(), target_pct=0):
     chunks = [insns[k * chunk_size:(k + 1) * chunk_size] for k in range(n)]
     starts = [c[0][0] for c in chunks]
     ends = [c[-1][0] + c[-1][1] for c in chunks]
@@ -347,7 +359,8 @@ def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags
         entries=','.join(f'{e}u' for e in entries), nentries=len(entries),
         abi=int(abi_flags), sentinel=SENTINEL, seed=seed, trials=trials, special=int(special_fp),
         excl_lo=''.join(f'{a}u,' for a, _ in exclude), excl_hi=''.join(f'{b}u,' for _, b in exclude),
-        nexcl=len(exclude))
+        nexcl=len(exclude), targets=''.join(f'{t}u,' for t in targets), ntargets=len(targets),
+        target_pct=int(target_pct))
 
 
 def return_sites(fn_insns):
@@ -433,7 +446,8 @@ def bitwise_opts(cc):
 
 def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
-               callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None):
+               callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
+               indirect_calls=False, target_pct=20):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -447,6 +461,10 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     words are binary32 special values (default 30 with an HLE unit, else 0;
     at that rate two NaN operands meet often enough to catch a swapped
     FADD/FMUL operand order).
+
+    indirect_calls (with unit_calls): --indirect-unit-calls on the candidate;
+    target_pct percent of the random words are then unit starts or entries,
+    so indirect calls and jumps through random memory reach units.
     """
     import tempfile
     exclude = ()
@@ -478,7 +496,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           direct_calls=direct_calls, hle_unit=hle_unit, ref_optnone=ref_optnone,
                                           units=units, unit_calls=unit_calls,
                                           hle_units={t: u for t, u in hle_units.items() if t != lo},
-                                          rep_fast=rep_fast)
+                                          rep_fast=rep_fast, indirect_calls=indirect_calls)
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:
@@ -487,9 +505,11 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     if hle_unit is not None:  # HLE entries at call return sites are dispatcher entries too
         starts_at += [e for e in hle_unit.entries() if e in unit_entries and e not in starts_at]
     info['trial_starts'] = len(starts_at)
+    targets = sorted(set(fns) | set(unit_entries)) if indirect_calls else ()
     text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
                                       seed=seed, abi_flags=abi_flags, starts_at=starts_at,
-                                      exclude=exclude, special_fp=special_fp)
+                                      exclude=exclude, special_fp=special_fp, targets=targets,
+                                      target_pct=target_pct if targets else 0)
     info['excluded_reg_bytes'] = [f'{a:x}-{b:x}' for a, b in exclude]
     with tempfile.TemporaryDirectory(dir=directory) as d:
         return info, compile_and_run(cc, d, f'fn_{lo:x}', text, opts or bitwise_opts(cc), timeout)
@@ -497,7 +517,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
 
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
-                     callees=(), unit_calls=False, rep_fast=False, chunk_size=None):
+                     callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
@@ -520,7 +540,7 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                                    cc=cc, directory=directory, opts=opts, direct_calls=direct_calls,
                                    hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone,
                                    callees=extra, hle_units=units, unit_calls=unit_calls, rep_fast=rep_fast,
-                                   chunk_size=chunk_size)
+                                   chunk_size=chunk_size, indirect_calls=indirect_calls)
         yield lo, info, results
 
 
@@ -553,6 +573,9 @@ def main():
                     help='the candidate units call each other as fnlevel.py --unit-calls does')
     ap.add_argument('--rep-fast', action='store_true',
                     help='candidate translated with pcode2c --rep-string-fast (chunks and units)')
+    ap.add_argument('--indirect-calls', action='store_true',
+                    help='with --unit-calls: candidate with --indirect-unit-calls; 20 %% of the random words '
+                         'are unit starts/entries')
     ap.add_argument('--chunk-size', type=int, help='instructions per chunk (default: the function size)')
     args = ap.parse_args()
     fnlevel.DSLOTS = args.x87_double_slots
@@ -571,7 +594,8 @@ def main():
                                               callees=[int(x, 16) for x in fnlevel.read_functions(args.callees)]
                                               if args.callees else (),
                                               unit_calls=args.unit_calls, rep_fast=args.rep_fast,
-                                              chunk_size=args.chunk_size):
+                                              chunk_size=args.chunk_size,
+                                              indirect_calls=args.indirect_calls):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')

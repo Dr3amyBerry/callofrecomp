@@ -24,6 +24,11 @@ The unit is entered from the function's fast chunk at each of its dispatcher
 entries (function start, call return sites ...): `patch_fast_chunk` replaces
 those `case` lines. Any other PC keeps using the chunk translation.
 
+With --unit-calls a CALL to another unit's start calls its C function; with
+--indirect-unit-calls also CALLIND, BRANCHIND and jumps out of the unit reach
+other units (a per-module hash of unit starts, unit_table) or, for direct
+jumps, the target's chunk, instead of returning to the dispatcher.
+
 Units listed in the HLE registry (tools/recomp/hle/<ident>.py) get hand-written
 C for their verified entries in front of the translated body (hle.apply);
 `--no-hle` patches the plain translation.
@@ -144,6 +149,8 @@ class Analysis:
         self.abi = abi_flags
         self.nodes, self.succ, self.exit_kind, self.sync = [], {}, {}, {}
         self.call_target = {}
+        self.icall_ret = {}   # CALLIND node -> return site (an instruction of the unit)
+        self.jump_target = {}  # exit node of a BRANCH/CBRANCH/CALL with a known target -> target
         index = self.index
         for j, (addr, length, ops) in enumerate(body):
             nxt = addr + length
@@ -171,12 +178,15 @@ class Analysis:
                                 s.append((index[nxt], 0))
                             else:
                                 self.exit_kind[node] = kind
+                                if kind == 'jump':
+                                    self.jump_target[node] = nxt
                         else:
                             t = tgt[1]
                             if t in index:
                                 s.append((index[t], 0))
                             else:
                                 self.exit_kind[node] = kind
+                                self.jump_target[node] = t
                                 if mn == 'CALL' and t in chunk_of and nxt in index:
                                     self.sync[node] = (index[nxt], 0)
                                     self.call_target[node] = (t, nxt)
@@ -184,6 +194,8 @@ class Analysis:
                             s.append((j, i + 1))
                     elif mn in EXIT_KIND:
                         self.exit_kind[node] = EXIT_KIND[mn]
+                        if mn == 'CALLIND' and nxt in index:
+                            self.icall_ret[node] = nxt
                     else:
                         if mn == 'CALLOTHER' and ins[0][1] not in pure_ops:
                             name = (names or {}).get(ins[0][1], f'op{ins[0][1]}')
@@ -637,8 +649,73 @@ class FnGen(Gen):
                     f'return/*fnl*/;')
             self.direct_calls += 1
             return text[:-len(exit_text)] + call
+        if self.indirect:
+            converted = self._indirect_exit(node, text, flush)
+            if converted is not None:
+                return converted
         text = text.replace('goto dyn;', flush + 'return/*fnl*/;')
         return text.replace('return;', flush + 'return/*fnl*/;')
+
+    def icall_code(self):
+        """(declarations, call expression) of a call through the module's unit table."""
+        ind = self.indirect
+        return (f'extern FNL_HIDDEN int {ind["call"]}(uint8_t *restrict, uint8_t *restrict); ',
+                f'{ind["call"]}(guest_regs, guest_mem)')
+
+    def tail_code(self, t):
+        """Statements that run the unit starting at t (if any) before the unit returns, or ''."""
+        uc = self.unit_calls.get(t)
+        if uc is None:
+            if t not in self.chunk_of:
+                return ''
+            self.stats['chunk_tail_calls'] += 1  # guest code of this module outside the units
+            callee = f'{self.ident}_chunk_{self.chunk_of[t]}'
+            return (f'{{ extern void {callee}(void); FNL_ESCAPE(guest_regs, guest_mem); '
+                    f'(void)fnl_call({callee}); }} ')
+        self.stats['tail_calls'] += 1
+        name = uc['name']
+        return (f'{{ extern FNL_UNIT void {name}(uint8_t *restrict, uint8_t *restrict); '
+                f'(void)fnl_ucall({name}, guest_regs, guest_mem); }} ')
+
+    def _indirect_exit(self, node, text, flush):
+        """--indirect-unit-calls at an exit node, or None (plain exit).
+
+        Everything the plain exit writes back is written back first, so the
+        dispatcher would enter the target with this very state. CALLIND with
+        its return site in the unit: the unit starting at the target (unit
+        table) is called; PC == return site afterwards continues there with
+        every live register reloaded (the callee is unknown: nothing passes
+        through), anything else returns as the plain exit does. CALLIND
+        without a return site in the unit, and jumps to a known unit start:
+        tail call, then return with whatever PC the callee left; a jump to
+        other code of the module calls its chunk (fnl_call) the same way, so a
+        unit caller still finds PC at its return site afterwards. BRANCHIND:
+        re-enter this unit's own entry dispatch (a target that is not one of
+        its entries reaches `default:`, which tries the unit table).
+        """
+        an = self.an
+        mn = an.op(node)[0]
+        if mn in ('CALLIND', 'BRANCHIND'):
+            if text.count('goto dyn;') != 1:
+                return None
+            if mn == 'BRANCHIND':
+                self.stats['indirect_jumps'] += 1
+                return text.replace('goto dyn;', flush + 'goto fnl_entry;')
+            decl, call = self.icall_code()
+            ret = an.icall_ret.get(node)
+            if ret is None:
+                self.stats['indirect_tail_calls'] += 1
+                return text.replace('goto dyn;', f'{flush}{{ {decl}(void){call}; }} return/*fnl*/;')
+            self.stats['indirect_calls'] += 1
+            reload = load_code(an.live[(an.index[ret], 0)])
+            return text.replace('goto dyn;', f'{flush}{{ {decl}if ({call} && PC == 0x{ret:x}u) '
+                                             f'{{ {reload}goto L_{ret:x}; }} }} return/*fnl*/;')
+        t = an.jump_target.get(node)
+        if t is None or not (t in self.unit_calls or (an.exit_kind[node] == 'jump' and t in self.chunk_of)):
+            return None
+        if text.count('return;') != 1 or f'PC=0x{t:x}u; return;' not in text:
+            return None
+        return text.replace('return;', flush + self.tail_code(t) + 'return/*fnl*/;')
 
     def _unit_call(self, node, t, ret, uc):
         """A CALL to the start of another unit (or its inlined HLE body).
@@ -683,7 +760,7 @@ CONV = re.compile(r'\b(f2d|d2f)\(')
 
 def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
                name=None, static=True, direct_calls=True, unit_calls=None, hle_resume=frozenset(),
-               rep_fast=False):
+               rep_fast=False, indirect=None):
     """C lines of one function unit plus statistics.
 
     fn_insns: the function's instructions (address order); entries: the
@@ -695,6 +772,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     unit itself is then FNL_UNIT (extern, hidden) so other parts can call it.
     hle_resume: this unit's HLE entries (no register pass-through at calls
     that return there). rep_fast: pcode2c --rep-string-fast.
+    indirect (unit_table's, with unit_calls):
+    --indirect-unit-calls (FnGen._indirect_exit).
     """
     body = [(a, n, [(mn, o, list(ins)) for mn, o, ins in ops]) for a, n, ops in fn_insns]
     if not body:
@@ -703,6 +782,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     pure = frozenset(k for k, v in userops.items() if unit_callother(v))
     unit_linkage = unit_calls is not None
     unit_calls = (unit_calls or {}) if direct_calls else {}
+    if not (unit_linkage and direct_calls):
+        indirect = None
     # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
     # translated without --fast-direct-calls: cgamex86 keeps its Android hooks live)
     an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops,
@@ -715,6 +796,10 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     g.direct_calls = 0
     g.unit_calls = unit_calls
     g.stats = dict.fromkeys(('unit_calls', 'inlined_calls', 'flushes_deferred', 'reloads_skipped'), 0)
+    g.indirect = indirect
+    if indirect:
+        g.stats.update(dict.fromkeys(('indirect_calls', 'indirect_tail_calls', 'indirect_jumps', 'tail_calls',
+                                      'chunk_tail_calls'), 0))
     addrs = set(an.index)
     out = [' goto fnl_entry;']
     emit_virtual_stack_chunk(g, body, addrs, out, an.removed, set(), set(), True, values)
@@ -727,7 +812,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
                 node = (j, len(body[j][2]))
                 if an.exit_kind.get(node) != 'jump':
                     raise AssertionError(f'raw exit without end node: {line}')
-                return f'PC=0x{nxt:x}u; {flush_code(an.flush_set(node))}return/*fnl*/;'
+                tail = g.tail_code(nxt) if indirect and nxt not in an.index else ''
+                return f'PC=0x{nxt:x}u; {flush_code(an.flush_set(node))}{tail}return/*fnl*/;'
             line = RAW_EXIT.sub(sub, line)
             if 'return;' in line:
                 raise AssertionError(f'unhandled return: {line}')
@@ -748,13 +834,17 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
                 f'  switch (PC - 0x{lo:x}u < {span}u ? fnl_idx[PC - 0x{lo:x}u] : 0) {{']
     cases = [f'  case {k + 1}: goto L_{e:x};' for k, e in enumerate(unit_entries)]
     fn = name or f'{ident}_fnl_{lo:x}'
+    default = '  default: return;'
+    if indirect and g.stats['indirect_jumps']:  # BRANCHIND to a PC that is not an entry of this unit
+        decl, call = g.icall_code()
+        default = f'  default: {{ {decl}(void){call}; }} return;'
     decls = [f' {CT[c.bits]} {c.name} = 0;' for c in _sorted(an.cells)]
     decls += [f' {CT[c.bits]} {c.name} = 0;' for c in sorted(an.tmp_decl.values(), key=lambda c: c.name)]
     head = UNIT_ATTR if unit_linkage and static else FAST_BODY_ATTR if static else 'void'
     text = ([f'{head} {fn}(uint8_t *restrict guest_regs, '
              'uint8_t *restrict guest_mem) {', '#define GR(a) (guest_mem + (uint32_t)(a))']
             + decls + lines + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
-                               '  default: return;', ' } }', '}',
+                               default, ' } }', '}',
                                '#undef GR', ''])
     text = [CONV.sub(r'fnl_\1(', l.replace('R+', 'guest_regs+').replace('G(', 'GR('))
             if not l.startswith('#') else l for l in text]
@@ -773,6 +863,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
             'chunk_level_flag_writes_removed': len(pcode2c.dead_flag_writes(body)),
             'abi_flags': abi_flags}
     if unit_calls:
+        info.update(g.stats)
+    if indirect:
         info.update(g.stats)
     if rep_fast:
         info['rep_fast'] = g.rep_fast_sites
@@ -943,6 +1035,57 @@ def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True):
         out[t] = {'name': f'{ident}_fnl_{t:x}', 'summary': summaries(t) if summaries else None,
                   'inline': inline}
     return out
+
+
+UTAB_BEGIN, UTAB_END = '/*fnl-unit-table*/', '/*fnl-unit-table-end*/'
+
+
+def unit_hash(pc, bits):
+    """FNL_UHASH of fnlevel_rt.h."""
+    return ((pc * 0x9E3779B1) & 0xffffffff) >> (32 - bits)
+
+
+def unit_table(ident, units):
+    """(C lines, build_unit `indirect`) of the module's unit table (fnl_ufind)
+    and of `<ident>_fnl_icall`, the call through it that unit sites use.
+
+    Open addressing with linear probing, at most half full; slot order is
+    deterministic (units inserted in address order)."""
+    units = sorted(set(units))
+    if not units or units[0] == 0:
+        raise ValueError('a unit table needs unit starts other than 0')
+    bits = max(4, (2 * len(units) - 1).bit_length())
+    size = 1 << bits
+    keys, fns = [0] * size, [None] * size
+    for t in units:
+        h = unit_hash(t, bits)
+        while keys[h]:
+            h = (h + 1) & (size - 1)
+        keys[h], fns[h] = t, f'{ident}_fnl_{t:x}'
+    ind = {'keys': f'{ident}_fnl_ukeys', 'fns': f'{ident}_fnl_ufns', 'bits': bits, 'call': f'{ident}_fnl_icall'}
+    lines = [UTAB_BEGIN, '#include "fnlevel_rt.h"']
+    lines += [f'extern FNL_UNIT void {f}(uint8_t *restrict, uint8_t *restrict);' for f in fns if f]
+    lines.append(f'static const uint32_t {ind["keys"]}[{size}] = {{')
+    lines += [','.join(f'0x{k:x}u' if k else '0' for k in keys[i:i + 16]) + ',' for i in range(0, size, 16)]
+    lines += ['};', f'static const fnl_unit_fn {ind["fns"]}[{size}] = {{']
+    lines += [f' [{h}] = {f},' for h, f in enumerate(fns) if f]
+    lines += ['};',
+              '/* one out-of-line lookup and call for every site of the module */',
+              f'FNL_HIDDEN __attribute__((noinline)) int {ind["call"]}(uint8_t *restrict guest_regs, '
+              'uint8_t *restrict guest_mem) {',
+              f' return fnl_icall({ind["keys"]}, {ind["fns"]}, {bits}u, guest_regs, guest_mem);', '}', UTAB_END]
+    return lines, ind
+
+
+def put_unit_table(lines, table):
+    """lines with the unit table block (unit_table) replaced or appended."""
+    if UTAB_BEGIN in lines:
+        a = lines.index(UTAB_BEGIN)
+        b = lines.index(UTAB_END, a)
+        return lines[:a] + table + lines[b + 1:]
+    if lines and lines[-1] == '':
+        return lines[:-1] + table + ['']
+    return lines + table
 
 
 FAST_BODY_ATTR = 'static __attribute__((noinline)) void'
@@ -1154,6 +1297,9 @@ def main():
                             'calls its C function directly (no chunk wrapper, no dispatcher), registers '
                             'it cannot touch stay in locals, HLE bodies at its start are inlined; units '
                             'become FNL_UNIT (extern, hidden). Every batch of a module needs the same list')
+        p.add_argument('--indirect-unit-calls', action='store_true',
+                       help='with --unit-calls: CALLIND/BRANCHIND/jumps whose target starts a unit call it '
+                            'through a unit table (put in the first part) instead of leaving to the dispatcher')
         p.add_argument('--no-inline-hle', action='store_true',
                        help='with --unit-calls: call HLE units instead of inlining their body')
         p.add_argument('--rep-string-fast', action='store_true',
@@ -1174,6 +1320,7 @@ def main():
     bodies = parse_bodies(args.pcode)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
     kw = dict(values=not args.no_value_cache, abi_flags=args.abi_flags, direct_calls=not args.no_direct_calls)
+    table = None
     registry = {} if args.no_hle else hle.registry(ident)
     if args.rep_string_fast:
         kw['rep_fast'] = True
@@ -1185,8 +1332,15 @@ def main():
         summaries = CallSummaries(lambda t: function_insns(insns, funcs, t, bodies), all_units)
         kw['unit_calls'] = unit_callees(ident, all_units, summaries, registry, inline_hle=not args.no_inline_hle)
         kw['resume'] = {lo: u.entries() for lo, u in registry.items()}
+        if args.indirect_unit_calls and not args.no_direct_calls:
+            table, kw['indirect'] = unit_table(ident, all_units)
+    elif args.indirect_unit_calls:
+        raise SystemExit('--indirect-unit-calls needs --unit-calls')
+    table = table if kw.get('indirect') else None
     if args.cmd == 'emit':
         out = ['// Generated by tools/recomp/fnlevel.py. Do not commit.', '#include "recomp_rt.h"', '']
+        if table:
+            out += table
         for lo, (unit, _, info) in with_hle(units_for(insns, userops, funcs, entries, chunk_of, ident, los,
                                                      bodies, static=False, **kw), ident, registry):
             out += unit
@@ -1227,6 +1381,8 @@ def main():
         for lo, hit in hits.items():
             infos[lo].update(chunk=ci, part=p.name, patched_entries=len(hit))
             print(infos[lo])
+    if table:  # every batch writes the same table (same --unit-calls list) into the first part
+        texts[parts[0]] = put_unit_table(texts[parts[0]], table)
     out_dir = args.out_dir or args.c_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     for p, t in texts.items():

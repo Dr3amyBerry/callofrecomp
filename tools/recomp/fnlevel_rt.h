@@ -97,6 +97,47 @@ __attribute__((always_inline, unused)) static inline int fnl_ucall(fnl_unit_fn f
     return 1;
 }
 
+// Indirect unit calls (fnlevel.py --indirect-unit-calls): a CALLIND, BRANCHIND
+// or jump whose target PC starts a unit calls that unit through the module's
+// unit table, an open-addressing hash (linear probing, key 0 = empty slot)
+// generated once per module by `fnlevel.py patch` (fnlevel.unit_table).
+// PC 0 never starts a unit: its lookup ends at an empty slot whose function
+// is NULL. A PC that starts no unit returns 0 with PC unchanged, and the unit
+// leaves through the dispatcher exactly as without the table.
+#if defined(_WIN32)
+#define FNL_HIDDEN
+#else
+#define FNL_HIDDEN __attribute__((visibility("hidden")))
+#endif
+#define FNL_UHASH(pc, bits) ((uint32_t)((uint32_t)(pc) * UINT32_C(0x9E3779B1)) >> (32u - (bits)))
+__attribute__((always_inline, unused)) static inline fnl_unit_fn fnl_ufind(const uint32_t *keys,
+                                                                         const fnl_unit_fn *fns,
+                                                                         unsigned bits, uint32_t pc) {
+    const uint32_t mask = (UINT32_C(1) << bits) - 1u;
+    uint32_t h = FNL_UHASH(pc, bits);
+    for (;;) {
+        const uint32_t k = keys[h];
+        if (k == pc)
+            return fns[h];
+        if (k == 0)
+            return 0;
+        h = (h + 1u) & mask;
+    }
+}
+#ifndef FNL_ICALL_HIT
+#define FNL_ICALL_HIT() ((void)0)  // fnlevel_diff counts table hits
+#endif
+// Call the unit that starts at PC, if any (same depth bound as fnl_ucall).
+__attribute__((always_inline, unused)) static inline int fnl_icall(const uint32_t *keys, const fnl_unit_fn *fns,
+                                                                 unsigned bits, uint8_t *restrict r,
+                                                                 uint8_t *restrict m) {
+    const fnl_unit_fn fn = fnl_ufind(keys, fns, bits, PC);
+    if (!fn)
+        return 0;
+    FNL_ICALL_HIT();
+    return fnl_ucall(fn, r, m);
+}
+
 // pcode2c --rep-string-fast: [a, a + n) is one contiguous host range of guest
 // RAM (no 32-bit wrap). The differential harness folds addresses into a
 // window and defines its own.

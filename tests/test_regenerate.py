@@ -93,6 +93,14 @@ class RegenerateTests(unittest.TestCase):
                          ["--x87-double-slots", "--abi-flags", "--no-direct-calls", "--rep-string-fast"])
         plain = [a for a in codsp if a != "--rep-string-fast"]
         self.assertNotIn("--rep-string-fast", regenerate.fnlevel_patch_args(plain, True, True, None))
+        self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, units, True)[-3:],
+                         ["--unit-calls", "@u.txt", "--indirect-unit-calls"])
+        self.assertNotIn("--indirect-unit-calls", regenerate.fnlevel_patch_args(codsp, True, True, None, True))
+        self.assertNotIn("--indirect-unit-calls", regenerate.fnlevel_patch_args(cgame, True, True, units, True))
+
+    def test_fnlevel_indirect_calls_are_the_default(self):
+        self.assertTrue(self._parse()["fnlevel_indirect_calls"])
+        self.assertFalse(self._parse("--no-fnlevel-indirect-calls")["fnlevel_indirect_calls"])
 
     def test_fnlevel_batches_honour_the_exclusions(self):
         crt = set(regenerate.read_hex_list(regenerate.ABI_EXCLUDE))
