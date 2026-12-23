@@ -40,7 +40,44 @@ static uint32_t output_rate = 44100;
 static char audio_error[256];
 static uint32_t file_callbacks[4];
 
+#ifdef __ANDROID__
+#include <time.h>
+// Opt-in (CODRECOMP_AUDIO_LOCK_STATS, marker file audio_lock_stats): how long
+// the game thread waits for the device lock while the SDL audio thread mixes
+// and decodes MP3 inside the callback. That wait is off-CPU, so a CPU profile
+// never shows it. Logged every 5 s; normal play pays one predictable branch.
+static int lock_stats = -1;
+static uint64_t lock_calls, lock_waits, lock_wait_ns, lock_wait_max, lock_report;
+static uint64_t lock_clock(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+static void lock_measured(void) {
+    uint64_t start = lock_clock();
+    SDL_LockAudioDevice(device);
+    uint64_t now = lock_clock(), waited = now - start;
+    lock_calls++;
+    if (waited >= 20000) lock_waits++;  // >= 20 us: blocked, not just the futex fast path
+    lock_wait_ns += waited;
+    if (waited > lock_wait_max) lock_wait_max = waited;
+    if (!lock_report) lock_report = now;
+    if (now - lock_report < 5000000000ull) return;
+    printf("audio lock: calls=%llu blocked=%llu wait_us=%llu max_us=%llu per 5 s\n",
+        (unsigned long long)lock_calls, (unsigned long long)lock_waits,
+        (unsigned long long)(lock_wait_ns / 1000), (unsigned long long)(lock_wait_max / 1000));
+    lock_calls = lock_waits = lock_wait_ns = lock_wait_max = 0;
+    lock_report = now;
+}
+static void lock(void) {
+    if (!device) return;
+    if (lock_stats < 0) lock_stats = getenv("CODRECOMP_AUDIO_LOCK_STATS") != NULL;
+    if (lock_stats) lock_measured();
+    else SDL_LockAudioDevice(device);
+}
+#else
 static void lock(void) { if (device) SDL_LockAudioDevice(device); }
+#endif
 static void unlock(void) { if (device) SDL_UnlockAudioDevice(device); }
 static sample *lookup(uint32_t handle) {
     uint32_t i = handle - SAMPLE_BASE;
