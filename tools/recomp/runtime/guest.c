@@ -702,17 +702,18 @@ int module_load(const recomp_module *m, const char *path) {
 // pcode2c --entry-hook calls these at the entry of the CoDSP 1.5 back-end
 // 2D emitters, on every path (dispatcher, direct chunk calls, fnlevel). They
 // change only X positions/widths of 2D quads in guest memory, before the
-// emitter reads them. CODRECOMP_UI_ASPECT=0 turns the correction off.
+// emitter reads them. CODRECOMP_UI_ASPECT=0 turns the correction off; the
+// launcher's "stretched" setting (mode 2) keeps it for the gameplay HUD only.
 #define CODSP_VID_WIDTH 0x015347c4u   // glConfig.vidWidth (int)
 #define CODSP_VID_HEIGHT 0x015347c8u  // glConfig.vidHeight (int)
 #define REG_EDI 0x1cu
 #define CODSP_KEY_CATCHERS 0x01439264u  // cls.keyCatchers (Key_GetCatcher)
 #define CODSP_GLYPH_LO 0x004cdc10u      // per-glyph emitter called by text (0x004cdcc0)
 #define CODSP_GLYPH_HI 0x004cdcc0u
-static int ui_aspect_enabled = -1;
+static int ui_aspect_enabled = -1;  // 0 off, 1 menus and HUD, 2 HUD only (menus stretched)
 static int ui_aspect_text_zone_now = UI_ZONE_CENTRE;  // zone of the string being drawn
 
-void guest_configure_ui_aspect(int enabled) { ui_aspect_enabled = enabled != 0; }
+void guest_configure_ui_aspect(int mode) { ui_aspect_enabled = mode >= 0 && mode <= 2 ? mode : 1; }
 
 static int ui_aspect_current(ui_aspect *a) {
     if (ui_aspect_enabled < 0) {
@@ -723,6 +724,7 @@ static int ui_aspect_current(ui_aspect *a) {
     *a = ui_aspect_for((int)mem32(CODSP_VID_WIDTH), (int)mem32(CODSP_VID_HEIGHT));
     // HUD anchoring only while playing: no UI menu (bit 2) or console (bit 1).
     a->hud = guest_committed(CODSP_KEY_CATCHERS) && (mem32(CODSP_KEY_CATCHERS) & 3u) == 0;
+    if (ui_aspect_enabled == 2 && !a->hud) return 0;  // "stretched" setting: menus full width
     static float logged_width = -1.0f, logged_height = -1.0f;
     if (a->width != logged_width || a->height != logged_height) {
         logged_width = a->width;

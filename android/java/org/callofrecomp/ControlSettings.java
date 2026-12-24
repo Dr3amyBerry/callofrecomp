@@ -9,6 +9,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -46,6 +48,20 @@ final class ControlSettings {
     static boolean invertY(Context c) { return pad(c).getBoolean("invert_y", false); }
     static boolean showFps(Context c) {
         return c.getSharedPreferences("display", Context.MODE_PRIVATE).getBoolean("fps", false);
+    }
+
+    /** 2D mode read by the native host at start-up: profile/ui_aspect "1" = centred 4:3 (default), "0" = stretched. */
+    static boolean centredUi(Context c) {
+        java.io.File f = new java.io.File(LauncherActivity.profile(c), "ui_aspect");
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { return in.read() != '0'; }
+        catch (java.io.IOException e) { return true; }
+    }
+    static void setCentredUi(Context c, boolean centred) {
+        java.io.File dir = LauncherActivity.profile(c);
+        dir.mkdirs();
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, "ui_aspect"))) {
+            out.write(centred ? '1' : '0');
+        } catch (java.io.IOException ignored) { }
     }
 
     static Map<Integer, String> defaultMapping() {
@@ -147,6 +163,22 @@ final class ControlSettings {
             if (game != null) game.setFpsVisible(on);
         });
         box.addView(fps);
+        if (game == null) {  // read when the game starts: only offered in the launcher
+            TextView uiLabel = new TextView(activity);
+            uiLabel.setText(UiText.t("Menús", "Menus"));
+            box.addView(uiLabel);
+            RadioGroup ui = new RadioGroup(activity);
+            RadioButton centred = new RadioButton(activity), stretched = new RadioButton(activity);
+            centred.setId(View.generateViewId());
+            stretched.setId(View.generateViewId());
+            centred.setText(UiText.t("4:3 centrado (recomendado)", "Centred 4:3 (recommended)"));
+            stretched.setText(UiText.t("Menús estirados a pantalla completa", "Menus stretched to full screen"));
+            ui.addView(centred);
+            ui.addView(stretched);
+            ui.check(centredUi(activity) ? centred.getId() : stretched.getId());
+            ui.setOnCheckedChangeListener((g, id) -> setCentredUi(activity, id == centred.getId()));
+            box.addView(ui);
+        }
 
         header(box, UiText.t("Mando", "Controller"));
         TextView sensLabel = new TextView(activity);

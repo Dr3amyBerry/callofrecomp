@@ -201,7 +201,7 @@ public final class LauncherActivity extends Activity {
             .setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "CallofRecomp log")
             .putExtra(Intent.EXTRA_TEXT, logReport(60000)), UiText.t("Compartir registro", "Share log"))));
         layout.addView(row(log, saveLog, shareLog), spaced(-1, -2, 8));
-        Button settings = button("⚙  " + UiText.t("Ajustes: mando y FPS", "Settings: controller and FPS"),
+        Button settings = button("⚙  " + UiText.t("Ajustes: mando, FPS y pantalla", "Settings: controller, FPS and display"),
             PANEL, Color.WHITE, 14, false);
         settings.setOnClickListener(v -> ControlSettings.show(this, null));
         layout.addView(settings, spaced(-1, dp(48), 8));

@@ -313,7 +313,7 @@ const recomp_module *module_loaded_at(uint32_t base);
 extern uint32_t guest_main_base;
 // 2D aspect correction (runtime/ui_aspect.h): on unless disabled here or by
 // CODRECOMP_UI_ASPECT=0; touch X 0..65535 -> virtual 640-unit menu X.
-void guest_configure_ui_aspect(int enabled);
+void guest_configure_ui_aspect(int mode);  // 0 off, 1 menus+HUD, 2 HUD only
 int guest_ui_aspect_virtual_x(int x);
 extern const thunk_def kernel32_thunks[];
 extern const char *guest_command_line;

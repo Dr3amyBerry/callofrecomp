@@ -145,19 +145,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     widescreen_config display = widescreen_for_display(display_width, display_height);
     /* 2D aspect correction (runtime/ui_aspect.h): menus, text and HUD in a
      * centred 4:3 area. ON by default; a profile/ui_aspect file starting
-     * with '0' turns it off for comparisons. */
+     * with '0' (launcher setting "Estirado") stretches menus and loading
+     * screens; the gameplay HUD stays corrected either way. */
     char ui_aspect_path[4096], ui_aspect_text[2] = {0};
     int ui_aspect_on = 1;
     snprintf(ui_aspect_path, sizeof ui_aspect_path, "%s/ui_aspect", argv[2]);
     FILE *ui_aspect_file = fopen(ui_aspect_path, "rb");
     if (ui_aspect_file) {
         if (fread(ui_aspect_text, 1, 1, ui_aspect_file) == 1 && ui_aspect_text[0] == '0')
-            ui_aspect_on = 0;
+            ui_aspect_on = 2;
         fclose(ui_aspect_file);
     }
     guest_configure_ui_aspect(ui_aspect_on);
     printf("codrecomp: 2D aspect correction %s (%dx%d)\n",
-        ui_aspect_on ? "on" : "off (profile/ui_aspect)", display.width, display.height);
+        ui_aspect_on == 1 ? "on" : "HUD only, stretched menus (profile/ui_aspect)", display.width, display.height);
     char width[16], height[16], aspect[32], fov[32];
     snprintf(width, sizeof width, "%d", display.width);
     snprintf(height, sizeof height, "%d", display.height);
