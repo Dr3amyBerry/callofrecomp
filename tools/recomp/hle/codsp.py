@@ -137,8 +137,222 @@ hle_stv(guest_regs + 0x1380, r2); hle_stv(guest_regs + 0x13c0, r3);
 HLE_RET(0u);
 """, 0, '0x5070e0 tail: SSE vertex transform loop')
 
+# The x87 vertex loops of the tessellator (0x506fe0 rigid, 0x507b80 weighted)
+# call 0x5061b0 once per vertex. Their HLE runs the loop with the matrix and
+# the vertex read once into doubles and host pointers with constant offsets,
+# which is exact only when nothing the loop stores can change what it later
+# reads: a fast path guarded by run-time checks (HLE_SPAN, hle_apart), and
+# otherwise the translation (HLE_TRANSLATED). Arithmetic is that of
+# XFORM_POINT_NORMAL and of the x87 code below, operation by operation.
+
+# Matrix rows of 16 bytes at host pointer `mp`, as doubles (float loads widen exactly).
+_MATRIX = r"""
+const double m00 = hle_ldf(mp), m01 = hle_ldf(mp + 4), m02 = hle_ldf(mp + 8);
+const double m10 = hle_ldf(mp + 0x10), m11 = hle_ldf(mp + 0x14), m12 = hle_ldf(mp + 0x18);
+const double m20 = hle_ldf(mp + 0x20), m21 = hle_ldf(mp + 0x24), m22 = hle_ldf(mp + 0x28);
+const double m30 = hle_ldf(mp + 0x30), m31 = hle_ldf(mp + 0x34), m32 = hle_ldf(mp + 0x38);"""
+
+# XFORM_POINT_NORMAL's operations with P = (px, py, pz), N = (nx, ny, nz): the
+# float point (ox, oy, oz) for EDI and normal (rx, ry, rz) for ESI, stored later.
+_POINT_NORMAL = r"""
+a = py * m10; b = px * m00; a = b + a; b = m20 * pz; a = b + a; a = a + m30; ox = (float)a;
+a = py * m11; b = m21 * pz; a = b + a; b = m01 * px; a = b + a; a = a + m31; oy = (float)a;
+a = py * m12; b = m22 * pz; a = b + a; b = m02 * px; a = b + a; a = a + m32; oz = (float)a;
+a = ny * m10; b = nx * m00; a = b + a; b = nz * m20; a = b + a; rx = (float)a;
+a = m01 * nx; b = m21 * nz; a = b + a; b = ny * m11; a = b + a; ry = (float)a;
+a = m02 * nx; b = m22 * nz; a = b + a; b = m12 * ny; a = b + a; rz = (float)a;"""
+
+# Common epilogue of both loops (S = ESP after `add esp, 0x14`): pop edi, esi,
+# ebp, ebx; add esp, 8 (its flags are the last ones); ret.
+_EPILOGUE = r"""
+HLE_SET(0x0, eax); HLE_SET(0x4, ecx); HLE_SET(0x8, edx);
+HLE_SET(0x1c, hle_ld32(GR(s))); HLE_SET(0x18, hle_ld32(GR(s + 4u)));
+HLE_SET(0x14, hle_ld32(GR(s + 8u))); HLE_SET(0xc, hle_ld32(GR(s + 0xcu)));
+hle_flags_add(guest_regs, s + 0x10u, 8u);
+HLE_SET(0x10, s + 0x18u);
+HLE_RET(0u);"""
+
+# 0x506fe0 (rigid vertices), entered at 0x507063: the return site of its
+# last call (0x42b0a0). Matrix M = [[[ESP+0x30]+0xc] + [ESP+0x28] + 0x50] * 64
+# + word [ESI+6] + [[ESP+0x28]+4] + 0x30; then for EBX vertices of six floats
+# (N, P) at EBP, every 0x18 bytes: CALL 0x5061b0 with [EDI] = P*M (EDI =
+# [ESP+0x10], +12 per vertex) and [EDI+0x68000] = N*M. The fast path needs
+# the inputs (vertices, M), the outputs (both 12*EBX byte arrays) and the
+# stack slots [S-4, S+0x20) contiguous and pairwise disjoint (outputs from
+# inputs and stack, stack from inputs); then M is read once, the stack slots
+# get their final values once, and the RET of every CALL returns to 0x5070ba.
+RIGID_VERTICES_TAIL = HleFunction(0x507063, r"""
+const uint32_t e = HLE_REG(0x10), cnt = HLE_REG(0xc), ebp0 = HLE_REG(0x14), esi0 = HLE_REG(0x18);
+const uint32_t s = e + 0x14u;
+uint32_t ecx = hle_ld32(GR(e + 0x30u));
+uint32_t edx = hle_ld32(GR(ecx + 0xcu));
+uint32_t eax = hle_ld32(GR(e + 0x28u));
+ecx = hle_ld8(GR(edx + eax + 0x50u));
+edx = (uint32_t)(int32_t)(int16_t)hle_ld16(GR(esi0 + 6u));
+eax = hle_ld32(GR(eax + 4u));
+const uint32_t m = (ecx << 6) + edx + eax + 0x30u;
+if (cnt != 0u) {
+  const uint32_t edi0 = hle_ld32(GR(s + 0x10u)), ni = cnt * 0x18u, no = cnt * 0xcu;
+  if (cnt > 0x100000u || !HLE_SPAN(s - 4u, 0x24u) || !HLE_SPAN(ebp0, ni) || !HLE_SPAN(m, 0x3cu)
+      || !HLE_SPAN(edi0, no) || !HLE_SPAN(edi0 + 0x68000u, no)) { HLE_TRANSLATED(0x507063u); return; }
+  uint8_t *q1 = GR(edi0), *q2 = GR(edi0 + 0x68000u);
+  const uint8_t *const k = GR(s - 4u), *const in = GR(ebp0), *const mp = GR(m);
+  if (!hle_apart(q1, no, in, ni) || !hle_apart(q1, no, mp, 0x3cu) || !hle_apart(q1, no, k, 0x24u)
+      || !hle_apart(q2, no, in, ni) || !hle_apart(q2, no, mp, 0x3cu) || !hle_apart(q2, no, k, 0x24u)
+      || !hle_apart(k, 0x24u, in, ni) || !hle_apart(k, 0x24u, mp, 0x3cu) || !hle_apart(q1, no, q2, no)) {
+    HLE_TRANSLATED(0x507063u); return; }
+  HLE_FAST();
+  hle_st32(GR(s + 0x14u), m);
+@MATRIX@
+  const uint8_t *v = in;
+  for (uint32_t i = cnt; i; i--, v += 0x18, q1 += 0xc, q2 += 0xc) {
+    const double nx = hle_ldf(v), ny = hle_ldf(v + 4), nz = hle_ldf(v + 8);
+    const double px = hle_ldf(v + 0xc), py = hle_ldf(v + 0x10), pz = hle_ldf(v + 0x14);
+    double a, b;
+    float ox, oy, oz, rx, ry, rz;
+@POINT_NORMAL@
+    hle_stf(q1, ox); hle_stf(q1 + 4, oy); hle_stf(q1 + 8, oz);
+    hle_stf(q2, rx); hle_stf(q2 + 4, ry); hle_stf(q2 + 8, rz);
+  }
+  hle_st32(GR(s - 4u), 0x5070bau);
+  hle_st32(GR(s + 0x10u), edi0 + no);
+  hle_st32(GR(s + 0x1cu), 0u);
+  eax = 0u; ecx = ebp0 + ni - 0x18u; edx = ecx + 0xcu;
+  HLE_FPU_IP(0x506242u);
+} else {
+  hle_st32(GR(s + 0x14u), m);
+  ecx = m;
+}
+@EPILOGUE@
+""".replace('@MATRIX@', _MATRIX).replace('@POINT_NORMAL@', _POINT_NORMAL).replace('@EPILOGUE@', _EPILOGUE),
+    2, '0x506fe0 tail: rigid x87 vertex loop (0x5061b0 per vertex)')
+
+# 0x507b80 (weighted vertices), entered at 0x507c09: the return site of its
+# last call (0x42b0a0). base = [[EBX+0xc] + [ESP+0x28] + 0x50] * 64 +
+# [[ESP+0x28]+4] + 0x30; for EBP vertex records v ([ESP+0x30], then +0x20 or
+# +0x24): CALL 0x5061b0 with N = v, P = v+0x10, M = base + [v+0x1c], outputs
+# [EDI] (+12 per vertex) and [EDI+0x68000]; if k = [v+0xc] != 0, [EDI] =
+# w0*[EDI] (w0 = [v+0x20]) and for k records of 20 bytes at EBX (x, y, z,
+# matrix offset, weight w): [EDI] += ((x,y,z)*M' + row 3) * w, M' = base + offset.
+# The fast path needs, once, the outputs (both 12*EBP byte arrays) and the
+# stack slots [S-4, S+0x20) contiguous and disjoint; then, per vertex, the
+# record, M, the k weight records and their k matrices contiguous and
+# disjoint from the outputs (stack stores stay in program order, so reads of
+# the stack are exact). A vertex that fails its checks runs exactly from
+# the CALL: XFORM_POINT_NORMAL's body, then the translation from 0x507c4c.
+WEIGHTED_VERTICES_TAIL = HleFunction(0x507c09, r"""
+const uint32_t e = HLE_REG(0x10), ebx0 = HLE_REG(0xc), cnt = HLE_REG(0x14), esi0 = HLE_REG(0x18);
+const uint32_t edi0 = HLE_REG(0x1c), s = e + 0x14u, no = cnt * 0xcu;
+if (cnt != 0u && (cnt > 0x100000u || !HLE_SPAN(s - 4u, 0x24u) || !HLE_SPAN(edi0, no)
+    || !HLE_SPAN(edi0 + 0x68000u, no) || !hle_apart(GR(edi0), no, GR(s - 4u), 0x24u)
+    || !hle_apart(GR(edi0 + 0x68000u), no, GR(s - 4u), 0x24u)
+    || !hle_apart(GR(edi0), no, GR(edi0 + 0x68000u), no))) { HLE_TRANSLATED(0x507c09u); return; }
+uint32_t ecx = hle_ld32(GR(ebx0 + 0xcu));
+uint32_t eax = hle_ld32(GR(e + 0x28u));
+uint32_t edx = hle_ld8(GR(ecx + eax + 0x50u));
+eax = hle_ld32(GR(eax + 4u));
+uint32_t ebx = hle_ld32(GR(esi0 + 0x18u));
+const uint32_t base = (edx << 6) + eax + 0x30u;
+hle_st32(GR(s + 0x10u), base);
+edx = base;
+if (cnt != 0u) {
+  hle_st32(GR(s + 0x14u), cnt);
+  const uint8_t *const o1 = GR(edi0), *const o2 = GR(edi0 + 0x68000u);
+  uint8_t *q1 = GR(edi0), *q2 = GR(edi0 + 0x68000u);
+  uint32_t v = hle_ld32(GR(s + 0x1cu)), edi = edi0, left = cnt, fpu_ip = 0x506242u;
+  for (;;) {
+    const uint32_t off = hle_ld32(GR(v + 0x1cu)), mb = off + base;
+    hle_st32(GR(s - 4u), 0x507c4cu);
+    const uint8_t *const vp = GR(v), *const mp = GR(mb);
+    uint32_t k = 0u;
+    float ox, oy, oz, rx, ry, rz;
+    /* everything of the vertex is computed before anything is stored, so a
+       failed check can still hand the vertex to the exact path */
+    int ok = HLE_SPAN(v, 0x24u) && HLE_SPAN(mb, 0x3cu) && hle_apart(o1, no, vp, 0x24u)
+             && hle_apart(o2, no, vp, 0x24u) && hle_apart(o1, no, mp, 0x3cu) && hle_apart(o2, no, mp, 0x3cu);
+    if (ok) {
+@MATRIX@
+      const double nx = hle_ldf(vp), ny = hle_ldf(vp + 4), nz = hle_ldf(vp + 8);
+      const double px = hle_ldf(vp + 0x10), py = hle_ldf(vp + 0x14), pz = hle_ldf(vp + 0x18);
+      double a, b;
+@POINT_NORMAL@
+      k = hle_ld32(vp + 0xc);
+      if (k != 0u) {
+        ok = k <= 0x100000u && HLE_SPAN(ebx, k * 0x14u) && hle_apart(o1, no, GR(ebx), k * 0x14u)
+             && hle_apart(o2, no, GR(ebx), k * 0x14u);
+        const double w0 = hle_ldf(vp + 0x20);
+        ox = (float)(w0 * ox); oy = (float)(w0 * oy); oz = (float)(w0 * oz);
+        const uint8_t *wp = GR(ebx);
+        for (uint32_t j = k; ok && j; j--, wp += 0x14) {
+          const uint32_t mo = hle_ld32(wp + 0xc) + base;
+          const uint8_t *const mj = GR(mo);
+          if (!HLE_SPAN(mo, 0x3cu) || !hle_apart(o1, no, mj, 0x3cu) || !hle_apart(o2, no, mj, 0x3cu)) {
+            ok = 0; break; }
+          const double w = hle_ldf(wp + 0x10), x = hle_ldf(wp), y = hle_ldf(wp + 4), z = hle_ldf(wp + 8);
+          a = hle_ldf(mj + 0x20) * z; b = hle_ldf(mj + 0x10) * y; a = b + a; b = x * hle_ldf(mj); a = b + a;
+          a = a + hle_ldf(mj + 0x30); a = a * w; a = a + ox; ox = (float)a;
+          a = hle_ldf(mj + 4) * x; b = hle_ldf(mj + 0x24) * z; a = b + a; b = hle_ldf(mj + 0x14) * y; a = b + a;
+          a = a + hle_ldf(mj + 0x34); a = a * w; a = a + oy; oy = (float)a;
+          a = hle_ldf(mj + 8) * x; b = hle_ldf(mj + 0x28) * z; a = b + a; b = hle_ldf(mj + 0x18) * y; a = b + a;
+          a = a + hle_ldf(mj + 0x38); a = a * w; a = a + oz; oz = (float)a;
+        }
+      }
+    }
+    if (!ok) {
+      /* registers at the CALL 0x5061b0 (0x507c47), after its push */
+      HLE_SET(0x0, mb); HLE_SET(0x4, v); HLE_SET(0x8, v + 0x10u); HLE_SET(0xc, ebx);
+      HLE_SET(0x10, s - 4u); HLE_SET(0x14, cnt); HLE_SET(0x18, edi + 0x68000u); HLE_SET(0x1c, edi);
+      hle_flags_add(guest_regs, off, base);
+      {
+@XFORM@
+      }
+      if (PC == 0x507c4cu) HLE_TRANSLATED(0x507c4cu);
+      return;
+    }
+    HLE_FAST();  /* one fast vertex */
+    hle_stf(q2, rx); hle_stf(q2 + 4, ry); hle_stf(q2 + 8, rz);
+    hle_stf(q1, ox); hle_stf(q1 + 4, oy); hle_stf(q1 + 8, oz);
+    if (k == 0u) {
+      v += 0x20u; fpu_ip = 0x506242u;
+    } else {
+      ebx += k * 0x14u; v += 0x24u; fpu_ip = 0x507cefu;
+    }
+    edi += 0xcu; q1 += 0xc; q2 += 0xc;
+    hle_st32(GR(s + 0x1cu), v);
+    hle_st32(GR(s + 0x14u), --left);
+    if (!left) break;
+  }
+  eax = 0u; ecx = 0u;
+  HLE_FPU_IP(fpu_ip);
+}
+@EPILOGUE@
+""".replace('@MATRIX@', _MATRIX).replace('@POINT_NORMAL@', _POINT_NORMAL).replace('@EPILOGUE@', _EPILOGUE)
+   .replace('@XFORM@', XFORM_POINT_NORMAL.body), 3, '0x507b80 tail: weighted x87 vertex loop (0x5061b0 per vertex)',
+    # fnlevel_diff: 1..6 vertex records at 0x4000 (k = 0..2 weights, matrix
+    # offsets 0..3 * 64), weight records at 0x5000, matrices at 0x3000 + 64*b,
+    # outputs at 0x1400.. (and 0x9400.. folded); one trial in four makes a
+    # vertex or weight matrix overlap the outputs (the exact path).
+    test_setup=r"""
+const uint32_t s = esp + 0x14u, n = 1u + rng() % 6u, edi = 0x1400u + 4u * (rng() % 64u), b = rng() % 4u;
+SETR(0x14, n); SETR(0x1c, edi); SETR(0xc, 0x2000u); SETR(0x18, 0x2300u);
+st32(mem[0], 0x200cu, 0x100u); st32(mem[0], esp + 0x28u, 0x2100u); mem[0][0x2250] = (uint8_t)b;
+st32(mem[0], 0x2104u, 0x3000u - 0x30u); st32(mem[0], 0x2318u, 0x5000u); st32(mem[0], s + 0x1cu, 0x4000u);
+uint32_t v = 0x4000u, w = 0x5000u;
+for (uint32_t i = 0; i < n; i++) {
+  const uint32_t k = rng() % 3u;
+  st32(mem[0], v + 0xcu, k); st32(mem[0], v + 0x1cu, 64u * (rng() % 4u));
+  for (uint32_t j = 0; j < k; j++, w += 0x14u) st32(mem[0], w + 0xcu, 64u * (rng() % 4u));
+  v += k ? 0x24u : 0x20u;
+}
+const uint32_t alias = rng() % 8u, base = 0x3000u + 64u * b;
+if (alias == 0) st32(mem[0], 0x4000u + 0x1cu + (rng() % 2u) * 0x20u, edi + 0xcu - base);
+if (alias == 1) st32(mem[0], 0x5000u + 0xcu + (rng() % 3u) * 0x14u, edi - 8u - base);
+""")
+
 UNITS = [
     HleUnit(0x5061b0, (XFORM_POINT_NORMAL,),
             'float matrix helpers [0x5061b0, 0x506310)'),
-    HleUnit(0x5070e0, (SKIN_VERTICES_TAIL,), 'vertex transform, tail after the last call'),
+    HleUnit(0x506dd0, (RIGID_VERTICES_TAIL,), 'rigid x87 vertex loop, tail after the last call'),
+    HleUnit(0x5070e0, (SKIN_VERTICES_TAIL, WEIGHTED_VERTICES_TAIL),
+            'vertex transforms (SSE; weighted x87), tails after the last call'),
 ]

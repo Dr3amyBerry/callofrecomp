@@ -509,6 +509,25 @@ class HleTests(unittest.TestCase):
                 self.assertEqual(rc, 0, f"dslots={dslots} {opt}: {out[:3000]}")
                 self.assertGreater(stat(out, "returned"), 300, out)
 
+    def test_guarded_fast_path_hands_over_to_the_translation(self):
+        """HLE_TRANSLATED runs the translated unit from an entry; HLE_SPAN/hle_apart guard a fast path."""
+        lines = ['#include "fnlevel_rt.h"',
+                 'FNL_UNIT void can_fnl_1000(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {', '}']
+        text = '\n'.join(hle.apply(lines, [0x1000], 'can', self.unit("HLE_TRANSLATED(0x1000u); return;"))[0])
+        self.assertIn('FNL_UNIT void can_fnl_1000_translated(uint8_t *restrict guest_regs, '
+                      'uint8_t *restrict guest_mem);', text)
+        self.assertLess(text.index('#define HLE_TRANSLATED'), text.index('can_fnl_1000_hle_1000('))
+        self.assertIn('#undef HLE_TRANSLATED', text)
+        guard = ("if (!HLE_SPAN(HLE_REG(0x4), 8u) || !HLE_SPAN(HLE_REG(0x0), 4u)\n"
+                 "    || !hle_apart(GR(HLE_REG(0x4)), 8u, GR(HLE_REG(0x0)), 4u)) {\n"
+                 "  HLE_TRANSLATED(0x1000u); return; }\nHLE_FAST();\n")
+        for body in ("HLE_TRANSLATED(0x1000u); return;", guard + HLE_BODY):
+            info, results = self.check(self.unit(body), True)
+            for opt, rc, out in results:
+                self.assertEqual(rc, 0, f"{opt}: {out[:3000]}")
+                self.assertGreater(stat(out, "returned"), 300, out)
+        self.assertGreater(stat(out, "hle_fast"), 100, out)
+
     def call_module(self):
         """0x1000: call 0x3000 (a stub); 0x1001: EAX += ECX; 0x1002: ret. HLE at the return site."""
         ret = [('LOAD', r(0x284), [LOADSP, SP]), ('INT_ADD', SP, [SP, c(4)]), ('RETURN', None, [r(0x284)])]

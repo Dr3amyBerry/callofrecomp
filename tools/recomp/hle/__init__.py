@@ -29,6 +29,13 @@ pcode2c translation of the same function, on random states):
   (see `excluded_reg_bytes`);
 * RET: PC = mem32(ESP), ESP += 4 (+ imm16 for `ret n`).
 
+A body may take a fast path guarded by run-time checks (HLE_SPAN,
+hle_apart: the ranges it reads are contiguous and disjoint from the ranges
+it writes, so loads can be hoisted and stores sunk); when a check fails it
+hands the unchanged state, or the exact state at a dispatcher entry of the
+unit, to the translation with HLE_TRANSLATED(pc) (in units only, not in
+call-site copies).
+
 C emitted here is generic (it names guest registers and offsets, not game
 code) and is committed; the translated units it wraps are not.
 """
@@ -82,6 +89,21 @@ static inline hle_v4f hle_addps(hle_v4f a, hle_v4f b) {
     HLE_SET(0x284, hle_ra); HLE_SET(0x10, hle_sp + 4u + (n)); PC = hle_ra; } while (0)
 /* x87 code: the FPU last-instruction pointer the translation leaves. */
 #define HLE_FPU_IP(a) HLE_SET(0x10ac, (a))
+/* Run-time alias checks of a fast path. HLE_SPAN: guest [a, a+n) is one
+   contiguous host range (no 32-bit wrap; in fnlevel_diff, no wrap of the
+   folded window), so GR(a + k) == GR(a) + k for k < n. hle_apart: two host
+   ranges share no byte (n, m >= 1). */
+#define HLE_SPAN(a, n) (GR((uint32_t)(a) + (uint32_t)(n) - 1u) == GR(a) + ((uint32_t)(n) - 1u))
+static inline int hle_apart(const uint8_t *p, uint64_t n, const uint8_t *q, uint64_t m) {
+    return (uint64_t)((uintptr_t)q - (uintptr_t)p) + (m - 1u) >= n + m - 1u; }
+/* CF, PF, ZF, SF, OF of the 32-bit ADD a + b (p-code: AF is not modelled). */
+static inline void hle_flags_add(uint8_t *r, uint32_t a, uint32_t b) {
+    const uint32_t s = a + b;
+    r[0x200] = s < a; r[0x202] = !(__builtin_popcount(s & 0xffu) & 1); r[0x206] = s == 0;
+    r[0x207] = s >> 31; r[0x20b] = ((a ^ s) & (b ^ s)) >> 31; }
+#endif
+#ifndef HLE_FAST
+#define HLE_FAST() ((void)0)  /* fnlevel_diff counts fast-path runs */
 #endif
 #ifndef HLE_HIT
 #define HLE_HIT() ((void)0)  /* fnlevel_diff counts HLE runs */
@@ -94,6 +116,10 @@ class HleFunction:
     body: str           # C statements; may use guest_regs, guest_mem, GR, HLE_* helpers; ends with HLE_RET
     x87_depth: int      # deepest x87 stack the code builds (balanced at RET); 0 without x87
     doc: str = ''
+    # fnlevel_diff only: C run on the random state of a trial that starts at
+    # this entry (regs[0], mem[0], esp, rng(), st32(), SETR(off, v)), so that
+    # a guarded fast path sees valid structures and not only random words.
+    test_setup: str = ''
 
 
 @dataclass(frozen=True)
@@ -187,7 +213,10 @@ def apply(unit_lines, unit_entries, ident, unit):
     lines = list(unit_lines)
     lines[k] = head.replace(f' {name}(', f' {name}_translated(', 1)
     wired = [f for f in unit.functions if f.entry in set(unit_entries)]
-    fns = [PRELUDE]
+    # HLE_TRANSLATED(pc): run the translated unit from entry pc (a fast path
+    # whose run-time checks fail hands the exact state over to it).
+    fns = [PRELUDE, f'{prefix} {name}_translated(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem);',
+           f'#define HLE_TRANSLATED(pc) do {{ PC = (pc); {name}_translated(guest_regs, guest_mem); }} while (0)']
     for f in wired:
         fn = f'{name}_hle_{f.entry:x}'
         fns += _function(fn, f, 'static inline __attribute__((always_inline)) void')
@@ -195,6 +224,7 @@ def apply(unit_lines, unit_entries, ident, unit):
         mark = f'PC == 0x{f.entry:x}u)'
         lines = [pat.sub(rf'if (\1 && PC == 0x{f.entry:x}u) {{ {fn}(guest_regs, guest_mem); return; }}', l)
                  if mark in l else l for l in lines]
+    fns.append('#undef HLE_TRANSLATED')
     out = lines[:k] + fns + lines[k:] + [
         f'{prefix} {name}(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {{', ' switch (PC) {']
     out += [f'  case 0x{f.entry:x}u: {name}_hle_{f.entry:x}(guest_regs, guest_mem); return;' for f in wired]

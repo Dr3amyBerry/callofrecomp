@@ -57,8 +57,9 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
-static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, icall_hits, thunk_hits, thunk_miss;
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, icall_hits, thunk_hits, thunk_miss;
 #define HLE_HIT() (hle_hits++)
+#define HLE_FAST() (hle_fast++)
 #define FNL_ICALL_HIT() (icall_hits++)
 /* units run with recomp_miss 0: a thunk call must not leave it set (thunk_miss counts violations) */
 #define FNL_THUNK_HIT() (thunk_hits++, thunk_miss += recomp_miss != 0)
@@ -193,7 +194,10 @@ static int same(const uint8_t *x, const uint8_t *y, unsigned n, int regspace, un
     if (regspace && ABI && is_flag(z)) continue;
     if (regspace && excluded(z)) continue;
 #ifndef STRICT
-    { unsigned w = z & ~3u; if (w + 4 <= n && nan32(x + w) && nan32(y + w)) continue; }
+    { int ok = 0;  /* binary32 NaNs at any byte offset (guest floats need not be aligned) */
+      for (int w = (int)z - 3; w <= (int)z; w++)
+        if (w >= 0 && w + 4 <= (int)n && nan32(x + w) && nan32(y + w)) ok = 1;
+      if (ok) continue; }
     { int ok = 0; for (int w = (int)(z & ~3u) - 4; w <= (int)(z & ~3u); w += 4)
         if (w >= 0 && w + 8 <= (int)n && nan64(x + w) && nan64(y + w)) ok = 1;
       for (int w = (int)z - 9; w <= (int)z; w++)
@@ -263,6 +267,9 @@ int main(void) {
     st32(mem[0], esp, SENTINEL);
     memcpy(regs[0] + 0x10, &esp, 4);
     pcs[0] = (rng() %% 4) ? entries[0] : entries[rng() %% NENTRIES];
+    /* hle.HleFunction.test_setup: shape the random state of a trial that starts at that entry */
+#define SETR(o, v) do { uint32_t v_ = (v); memcpy(regs[0] + (o), &v_, 4); } while (0)
+%(setups)s
     memcpy(regs[1], regs[0], 0x2000); memcpy(mem[1], mem[0], sizeof mem[0]); pcs[1] = pcs[0];
     for (int round = 0; round < 64; round++) {
       int s0 = run(0), s1 = run(1);
@@ -300,8 +307,8 @@ int main(void) {
     }
   }
   if (thunk_miss) { fprintf(stderr, "recomp_miss left set by %%lu thunk calls\n", thunk_miss); mismatches++; }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu icall_hits=%%lu thunk_hits=%%lu mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, icall_hits, thunk_hits, mismatches);
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu hle_fast=%%lu icall_hits=%%lu thunk_hits=%%lu mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, hle_fast, icall_hits, thunk_hits, mismatches);
   return mismatches ? 1 : 0;
 }
 """
@@ -390,7 +397,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
 
 
 def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags, starts_at=None,
-            exclude=(), special_fp=0, targets=(), target_pct=0):
+            exclude=(), special_fp=0, targets=(), target_pct=0, setups=()):
     chunks = [insns[k * chunk_size:(k + 1) * chunk_size] for k in range(n)]
     starts = [c[0][0] for c in chunks]
     ends = [c[-1][0] + c[-1][1] for c in chunks]
@@ -405,7 +412,8 @@ def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags
         abi=int(abi_flags), sentinel=SENTINEL, seed=seed, trials=trials, special=int(special_fp),
         excl_lo=''.join(f'{a}u,' for a, _ in exclude), excl_hi=''.join(f'{b}u,' for _, b in exclude),
         nexcl=len(exclude), targets=''.join(f'{t}u,' for t in targets), ntargets=len(targets),
-        target_pct=int(target_pct))
+        target_pct=int(target_pct),
+        setups=''.join(f'    if (pcs[0] == 0x{e:x}u) {{ {s} }}' + chr(10) for e, s in setups))
 
 
 def return_sites(fn_insns):
@@ -501,7 +509,7 @@ def bitwise_opts(cc):
 def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
                callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
-               indirect_calls=False, target_pct=20, thunk_calls=False):
+               indirect_calls=False, target_pct=20, thunk_calls=False, hle_starts_only=False):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -521,6 +529,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     so indirect calls and jumps through random memory reach units.
     thunk_calls (with indirect_calls): --thunk-calls on the candidate; the
     harness thunk addresses (THUNK_BASE) join those target words.
+    hle_starts_only (with hle_unit): every trial starts at an HLE entry.
     """
     import tempfile
     exclude = ()
@@ -561,6 +570,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     starts_at = [lo] + [e for e in unit_entries if e != lo and e not in rets] + sorted(callees)
     if hle_unit is not None:  # HLE entries at call return sites are dispatcher entries too
         starts_at += [e for e in hle_unit.entries() if e in unit_entries and e not in starts_at]
+        if hle_starts_only:
+            starts_at = [e for e in hle_unit.entries() if e in unit_entries]
     info['trial_starts'] = len(starts_at)
     targets = sorted(set(fns) | set(unit_entries)) if indirect_calls else []
     if indirect_calls and thunk_calls:  # as often as unit targets: one per thunk kind, several times
@@ -568,6 +579,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     text = '\n'.join(srcs) + harness(mod, size, n, unit_entries, rets, trials=trials,
                                       seed=seed, abi_flags=abi_flags, starts_at=starts_at,
                                       exclude=exclude, special_fp=special_fp, targets=targets,
+                                      setups=[(f.entry, f.test_setup) for u in hle_units.values()
+                                              for f in u.functions if f.test_setup],
                                       target_pct=target_pct if targets else 0)
     info['excluded_reg_bytes'] = [f'{a:x}-{b:x}' for a, b in exclude]
     with tempfile.TemporaryDirectory(dir=directory) as d:
@@ -578,7 +591,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
                      callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False,
-                     thunk_calls=False):
+                     thunk_calls=False, hle_starts_only=False):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
@@ -602,7 +615,7 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                                    hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone,
                                    callees=extra, hle_units=units, unit_calls=unit_calls, rep_fast=rep_fast,
                                    chunk_size=chunk_size, indirect_calls=indirect_calls,
-                                   thunk_calls=thunk_calls)
+                                   thunk_calls=thunk_calls, hle_starts_only=hle_starts_only)
         yield lo, info, results
 
 
@@ -643,6 +656,8 @@ def main():
     ap.add_argument('--thunk-calls', action='store_true',
                     help='with --indirect-calls: candidate with --thunk-calls; harness thunk addresses '
                          '(cdecl, stdcall, float return, register clobber) join the target words')
+    ap.add_argument('--hle-starts', action='store_true',
+                    help='with --hle: every trial starts at an HLE entry of the function')
     ap.add_argument('--chunk-size', type=int, help='instructions per chunk (default: the function size)')
     args = ap.parse_args()
     fnlevel.DSLOTS = args.x87_double_slots
@@ -664,7 +679,8 @@ def main():
                                               unit_calls=args.unit_calls, rep_fast=args.rep_fast,
                                               chunk_size=args.chunk_size,
                                               indirect_calls=args.indirect_calls,
-                                              thunk_calls=args.thunk_calls):
+                                              thunk_calls=args.thunk_calls,
+                                              hle_starts_only=args.hle_starts):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')
