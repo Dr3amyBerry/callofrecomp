@@ -82,12 +82,18 @@ static long __stdcall fnl_veh(fnl_exc_ptrs *e) {
 #define FNL_TRAP_INIT() do { static int once; if (!once) { once = 1; AddVectoredExceptionHandler(1, fnl_veh); } } while (0)
 #define FNL_TRAP_SET() __builtin_setjmp((void **)fnl_trap_jmp)
 #define FNL_TRAP_JUMP() __builtin_longjmp((void **)fnl_trap_jmp, 1)
+/* __builtin_longjmp out of the handler does not restore XMM6-15, which Win64
+   callers keep across calls: main() must hold nothing in registers across run()
+   (a trap otherwise corrupts the next trial's return-site search, seen in
+   cgamex86 3001ef70 at -O2). */
+#define FNL_MAIN_ATTR __attribute__((optnone, noinline))
 #else
 static jmp_buf fnl_trap_jmp;
 static void fnl_fpe(int sig) { signal(sig, fnl_fpe); longjmp(fnl_trap_jmp, 1); }
 #define FNL_TRAP_INIT() signal(SIGFPE, fnl_fpe)
 #define FNL_TRAP_SET() setjmp(fnl_trap_jmp)
 #define FNL_TRAP_JUMP() longjmp(fnl_trap_jmp, 1)
+#define FNL_MAIN_ATTR
 #endif
 '''
 SENTINEL = 0xfffe0000
@@ -247,7 +253,7 @@ static uint32_t word_raw(void) {
   if (r < 95) return 0;
   return rnd32();
 }
-int main(void) {
+FNL_MAIN_ATTR int main(void) {
   int mismatches = 0, miss = 0, capped = 0, trapped = 0, rounds = 0, resumed = 0, returned = 0, left = 0, distinct = 0;
   static unsigned char seen[NRETS + 1];
   for (int t = 0; t < %(trials)d; t++) {
@@ -631,7 +637,7 @@ def main():
     ap.add_argument('--x87-vstack-cfg', action='store_true',
                     help='reference and units with pcode2c --x87-vstack-cfg (pcode2c.Gen.x87_cfg_default)')
     ap.add_argument('--no-direct-calls', action='store_true',
-                    help='module translated without --fast-direct-calls (cgamex86, uix86)')
+                    help='module translated without --fast-direct-calls (uix86)')
     ap.add_argument('--cc')
     ap.add_argument('--hle', metavar='MODULE',
                     help='check the HLE units of tools/recomp/hle/MODULE.py (e.g. codsp) against the translation')
