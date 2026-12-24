@@ -1,0 +1,97 @@
+# Ruta de dibujo GLES3 nativa (opt-in)
+
+Actualizado: 2026-12-24. Estado: **prototipo, OFF por defecto, sin medir en el teléfono.**
+
+## Regla de compatibilidad (obligatoria, también si algún día pasa a ser el defecto)
+
+**gl4es es siempre el respaldo.** Un dispositivo que hoy funciona no puede perder compatibilidad por esta ruta:
+
+1. Al arrancar, antes de cambiar nada, se comprueba: contexto OpenGL ES 3.x (`GL_VERSION`), todas las funciones GLES3 necesarias, el puente de gl4es presente y de la versión correcta, búfer de streaming creado sin error y un programa de prueba que compila y enlaza. Si algo falla, la ruta queda apagada y el juego corre **exactamente** como hoy: los punteros de gl4es no se tocan.
+2. En marcha: si un estado no está cubierto, si un shader no compila/enlaza o si el búfer se llena, **ese draw** lo dibuja gl4es. Si aparece un error GL tras un draw nativo (se comprueba en los 64 primeros y siempre en modo `verify`), o falla `glMapBufferRange`, **toda la ruta** se apaga y todo vuelve a gl4es sin reiniciar.
+3. Una línea en el log dice qué ruta está activa y por qué: `codrecomp: native_gl: path=gl4es (not requested)` / `path=gl4es (context is not OpenGL ES 3 …)` / `path=native GLES3 for supported draws, GL4ES for the rest (OpenGL ES 3.2 …, upload=persistent, ring=16 MB, position cache)` / `OFF at runtime (…)`.
+4. El contexto se sigue pidiendo igual que hoy (ES 2.0 desde SDL); la ruta solo se activa si el driver devuelve un contexto 3.x (Mali y ANGLE lo hacen). Con la ruta apagada no cambia ni un byte de lo que recibe gl4es.
+
+## Qué usa el juego de verdad (inventario)
+
+Inventario estático del código x86 de CoDSP (decompilación de Ghidra; la tabla `qgl*` se reconstruyó desde el código máquina de `QGL_Init`: `push "glXxx"` → `call GetProcAddress` → `mov [dllX],eax; mov [qglX],eax`). Script en `.local/builds/agent-gl/` (no versionado, depende de datos privados).
+
+- 118 entradas GL con algún sitio de llamada; 31 son de extensiones ATI/NV/ARB-program/VBO/fence que el puente no anuncia (`gl_guest_string` solo expone multitexture, compiled_vertex_array, env_add/combine/dot3, s3tc y cube_map), así que nunca se ejecutan.
+- **Dibujo:** `glDrawElements(GL_TRIANGLES, n, GL_UNSIGNED_SHORT, tess.indexes)` desde el iterador de etapas (0x4f60e0 `RB_StageIteratorGeneric`, 0x4f32c0 `R_DrawElements`) y variantes; `glDrawArrays` en 9 funciones (2D, decals, debug); `glBegin/glEnd` solo en depuración y en el panel lateral 2D del runtime.
+- **Arrays:** solo arrays de cliente: posición `float` 3/4 (stride 0 o 16), color `ubyte4`, texcoords `float2` por unidad (stride 0 o 0x18/0x20), normales solo con iluminación. `glLockArraysEXT(0, numVertexes)` alrededor de todas las etapas: las posiciones no cambian dentro del lock, colores y texcoords sí (gl4es asume lo mismo: `NB_LOCKVA`).
+- **Estado (GL_State 0x4cb710):** blend src ∈ {ZERO, ONE, DST_COLOR, 1-DST_COLOR, SRC_ALPHA, 1-SRC_ALPHA, DST_ALPHA, 1-DST_ALPHA, SRC_ALPHA_SATURATE}, dst ∈ {ZERO, ONE, SRC_COLOR, 1-SRC_COLOR, SRC_ALPHA, 1-SRC_ALPHA, DST_ALPHA, 1-DST_ALPHA}; alpha test GT 0 / LT 0.5 / GE 0.5; depth LEQUAL/EQUAL/ALWAYS + máscara; polygon offset; cull; modo línea (debug).
+- **TexEnv (0x4cb640, 0x4f3410):** MODULATE, REPLACE, ADD, DECAL y **COMBINE** con fuentes/operandos/escala leídos del shader del juego; 2 unidades.
+- **Niebla (0x4c8830):** fixed-function `GL_FOG` (LINEAR/EXP/EXP2 según el mapa), color negro en pasadas aditivas, `glHint(GL_FOG_HINT)`.
+- **Iluminación fixed-function (0x4cc300/0x4cc440):** luces del mapa + ambiente con `GL_LIGHTING` en modelos cuando el cvar/config lo permite; material fijo (sin `glColorMaterial`).
+- **Matrices:** `glLoadMatrixf` (proyección y modelview), identidad, `glOrtho` 2D, `glTranslated` en una textura; matriz de textura posible.
+
+Las proporciones por frame (cuántos draws van por cada combinación) no se pueden contar sin capturar en el teléfono; la propia ruta lo cuenta (ver «Estadísticas»).
+
+## Decisión: nivel de los thunks GL, híbrido con gl4es
+
+| Opción | A favor | En contra |
+| --- | --- | --- |
+| **Thunks GL, reemplazo total de gl4es** | Elimina todo gl4es | Hay que reimplementar texturas (DXT→RGBA, formatos), iluminación, inmediato, listas, lectura de píxeles…; un fallo rompe dispositivos que hoy van. Incompatible con «gl4es siempre de respaldo». |
+| Backend (iterador de etapas RB) | Llamadas más gruesas | El coste GL no está en los thunks (≈ 50 instrucciones por llamada, ≈ 0,05 ms/frame); habría que reimplementar `ComputeColors/TexCoords` fuera del x86 o enlazar con estructuras internas: más riesgo de divergencia sin ganar nada en el driver. |
+| **Thunks GL, híbrido (elegida)** | gl4es sigue recibiendo todas las llamadas y es dueño del estado, texturas y matrices; solo los draws cubiertos se dibujan en nativo. Incremental: cada draw no cubierto o cualquier error vuelve a gl4es. Equivalencia por construcción del estado (es el de gl4es). | No quita el coste de las ~1.300 llamadas de estado en gl4es (≈ 0,7 ms con el temporizador inflado); eso es la fase 2. |
+
+Números que justifican atacar el draw: perfil `gl_time` del TECNO (Stalingrado, combate): ~150 draws/frame ≈ 4,4 ms (≈ 29 µs/draw), estado ≈ 0,7 ms, punteros ≈ 0,65 ms, LockArrays ≈ 0,23 ms. simpleperf limpio: driver Mali 6,9 %, gl4es 5,3 %, `memmove` 6,3 %, ioctl 1,3 % del hilo. El draw de gl4es hace `realize_glenv` (selección de programa FPE, subida de uniforms, ~8 punteros de atributo de cliente) y el driver copia los arrays de cliente en cada draw.
+
+## Cómo funciona
+
+```
+thunk guest (gl_thunks.c) ──► p_glDrawElements = ngl_glDrawElements ──► ¿cubierto? ─sí─► GLES3 nativo
+        │                                                                 └─no─► sync ► gl4es
+        └─ resto de llamadas: NGL_SYNC() si hace falta ► gl4es (sin cambios)
+```
+
+- **Puente con gl4es** (`tools/recomp/patches/gl4es-native-bridge.patch`, solo con `--native-gl`; sin él se revierte y `libGL.so` queda idéntica): añade `gl4es_cr_native_prepare()` al final de `texture_params.c`. Devuelve el estado que gl4es usaría para ese draw: su `fpe_ReleventState` canónico (unidades 0-1), valores de uniforms tal como gl4es los sube (`floor(ref·255)`, niebla, colores de texenv, color actual), punteros a sus matrices MVP/MV/textura, los arrays de cliente y el lock; además hace el mismo `realize_textures(1)` que un draw de gl4es (bindings y parámetros de sampler). No dibuja ni cambia programa/atributos. Rechaza con motivo: lista en compilación, GL_SELECT, programa del juego, modo línea/punto, FBO, VBO del juego, unidad ≥ 2, cube/3D/rect/NPOT ajustado, o lo que gl4es emularía por renderlist.
+- **Clave y shaders** (`runtime/native_gl_shader.c`, C puro): la clave contiene solo lo que cambia el GLSL. El GLSL copia el que gl4es genera (`fpe_shader.c` + `shaderconv.c` de la revisión fijada): `#version 100`, `mediump` por defecto, `highp` en posición/texcoords/niebla, `texture2DProj`, test alfa `floor(a*255.)`, niebla por píxel con `abs(eye.z)`. Cubre MODULATE/REPLACE/ADD/DECAL/COMBINE/COMBINE4 con cualquier formato, test alfa, niebla LINEAR/EXP/EXP2, matriz de textura, color por vértice o constante. Deja a gl4es: iluminación, color secundario, planos de recorte, puntos, texgen, `GL_BLEND` de texenv (gl4es duplica su última línea; se mantiene allí), niebla por coordenada.
+- **Streaming** (`runtime/native_gl_ring.h`, C puro): un búfer de 16 MB compartido para vértices e índices, con fences por frame; nunca se escribe sobre bytes de un frame cuyo fence no ha señalado; si el frame actual llenara el anillo, ese draw va a gl4es. Subida `persistent` (EXT_buffer_storage, mapeado persistente y coherente: una sola copia), si no `map` (`glMapBufferRange` sin sincronizar) o `subdata`. Las posiciones del lock se suben una vez por lock y se reutilizan en las demás etapas; colores, texcoords e índices (rebasados a 0) se suben en cada draw.
+- **Convivencia de bindings:** la ruta usa su propio VAO (atributos e índices de gl4es en el VAO 0 quedan intactos), su programa y `GL_ARRAY_BUFFER`. Antes de que gl4es reciba cualquier llamada que pueda tocarlos, `native_gl_sync()` restaura VAO 0, el `GL_ARRAY_BUFFER` y el programa que gl4es cree activos. Lo hace `NGL_SYNC()` en cada thunk generado (excepto los wrappers de dibujo/lock y 63 llamadas de estado puras que gl4es procesa sin tocar programa/VAO/búfer) y `native_gl_frame()` antes del swap y del relleno de bandas 2D, que llama a gl4es directamente.
+- Con la ruta compilada pero sin activar, los wrappers no se instalan. Con el build normal (`--native-gl` ausente), `gl_thunks.c` y `window.c` compilan a objetos **idénticos byte a byte** a los de antes (comprobado con el NDK aarch64 `-O2`).
+
+## Verificación hecha (offline)
+
+| Prueba | Resultado |
+| --- | --- |
+| Espejo de texto frente al generador de gl4es (`tests/native_gl_mirror_check.c`): 3.000 estados aleatorios (texenv/formatos/combine/escalas/matriz/alfa/niebla), se compila el `fpe_shader.c` real de gl4es en el PC y se comparan los `main()` normalizados | 2.959 estados comparados, **0 diferencias** (41 fuera del subconjunto, rechazados con motivo) |
+| Píxeles en el PC con ANGLE (ES 3.0 sobre D3D11) y gl4es compilado para Windows con el puente (`tests/native_gl_angle_check.c`): misma secuencia de llamadas tipo iterador de etapas (lock + 3 pasadas con depth EQUAL, lightmap DST_COLOR, multitextura aditiva, alfa GE 0.5 + niebla lineal, EXP2 + ADD luminancia + polygon offset, DECAL con textura ALPHA, COMBINE ×2, matriz de textura, GL_QUADS / `glBegin` / iluminación que van a gl4es intercalados, 2D ortho con fan), cada caso en su baldosa de 64×64 | **0 píxeles distintos de 65.536** (diferencia máxima 0), 10 de 13 draws en nativo, 2 rechazos esperados (primitive, lighting) + inmediato; también 0 con `verify` (caché de posiciones comprobada contra el array del juego) |
+| Anillo con GPU simulada (latencias 0–4 frames, bloqueante o no, 20.000 pasos) | 0 solapes con frames en vuelo |
+| Mapeo estado→shader (`native_gl_shader_smoke.c`) | todos los motivos de rechazo, uniforms necesarios, detalles de precisión/fórmulas |
+| Parche del puente | aplica al `texture_params.c` fijado (LF y CRLF), solo añade líneas, ida y vuelta exacta, struct idéntico al de `native_gl_bridge.h` |
+| NDK 30 aarch64 `-O2`: `native_gl.c`, `native_gl_shader.c`, `gl_thunks.c`, `window.c` (con y sin `CODRECOMP_NATIVE_GL`) y `texture_params.c` parcheado | compila sin errores; exporta `gl4es_cr_native_prepare` |
+
+Tests: `python -m pytest tests/test_native_gl.py` (la prueba ANGLE solo con `NATIVE_GL_ANGLE_DIR` y `NATIVE_GL_GL4ES_LIB`).
+
+Diferencias visibles que no se pueden descartar offline: ninguna conocida. ANGLE no es Mali: la precisión `mediump` real (fp16) y el orden de operaciones del compilador de shaders de Mali solo se ven en el teléfono. Como el GLSL es el mismo que el de gl4es (mismas expresiones y calificadores), lo esperable es imagen igual; la pasada con depth EQUAL depende de que `gl_Position` salga igual con el mismo MVP (se usa la matriz de gl4es tal cual) y la misma expresión.
+
+## Medidas offline (CPU)
+
+ANGLE en el PC, con las llamadas pesadas del driver (draws y subidas) anuladas para medir solo las capas («driver nulo»), escena de 13 draws (malla de 625 vértices, 22 KB por draw):
+
+| | µs por escena |
+| --- | ---: |
+| gl4es | 13–20 |
+| ruta nativa (subdata) | 36–58 |
+
+Desglose por draw nativo en el PC: `prepare` 0,39 µs, clave 0,05, **copia de vértices 2,6** (22 KB), bind/uniforms/atributos 0,49, draw (anulado) 0,19.
+
+**Lectura honesta:** la capa nativa no es más barata que la de gl4es si no se cuenta el driver; lo que hace es **pasar la copia de los arrays de cliente del driver a nosotros** (una sola vez para las posiciones de cada lock) y darle al driver draws con VBO+VAO y pocos cambios de programa/uniform. El ahorro esperado está en el driver Mali (6,9 % + `memmove` 6,3 % + ioctl) y en `realize_glenv` de gl4es, y **solo se puede medir en el teléfono**. Con `subdata` habría doble copia en Mali; el modo `persistent` (por defecto si hay `GL_EXT_buffer_storage`) evita la segunda. En ANGLE `map` es patológico (copia de 16 MB por mapeo: 26 ms/escena); en Mali hay que comprobarlo.
+
+## Lo que falta
+
+1. **Medir en el TECNO** (criba rápida) y mirar las estadísticas de cobertura: si `lighting` o `texenv` dominan los rechazos, cubrirlos (la iluminación de gl4es es copiable con el mismo método del espejo).
+2. Caché de binarios de programa (`glProgramBinary`) para evitar compilar a mitad de partida (gl4es tiene su PSA).
+3. Fase 2: estado sombreado en los thunks para no pasar las llamadas de estado por gl4es cuando el draw siguiente va a ser nativo (requiere replicar el seguimiento de texturas/matrices o leerlo bajo demanda del puente).
+4. `GL_QUADS`/`GL_POLYGON` de `glDrawArrays` (decals) convirtiéndolos a triángulos como gl4es.
+5. Probar el modo `map` y el tamaño del anillo en Mali; partida larga (guardar/cargar, mapas con niebla EXP, modelos iluminados) antes de pensar en activarlo por defecto.
+
+## Compilar, activar y medir (sesión principal, teléfono)
+
+1. APK B: `python tools/recomp/build_android.py --native-gl` (resto de opciones igual que la A). Aplica el parche del puente en `build-android-deps/gl4es`; cualquier build posterior **sin** `--native-gl` lo revierte solo.
+2. Activar en el teléfono (sin activar, la APK B se comporta como la A):
+   `adb shell run-as org.callofrecomp sh -c 'echo 1 > files/profile/native_gl'`
+   (o `CODRECOMP_NATIVE_GL=1` en el entorno). Opciones en el mismo archivo, separadas por espacios: `verify` (errores GL en cada draw y control de la caché de posiciones), `map` o `subdata` (forzar modo de subida), `nocache`, `nostats`. Desactivar: borrar el archivo o escribir `0`.
+3. Comprobar en logcat la línea `native_gl: path=…` al crear el contexto y, cada 5 s, `native_gl: stats: native=… gl4es=… programs=… pos_hits=… ring_waits=… ring_fails=… fallback: <motivo>=<n>…`.
+4. Criba: `android_abab.py prepare --quick` con A = build normal y B = `--native-gl` con `profile/native_gl` presente (o la misma APK B con y sin el archivo, para aislar el efecto del parche), escena `--scene-profile .local/fixtures/tecno-stalingrad/` o `tecno-heavy`, misma calidad; capturas de las dos fases y SHA de las partidas antes/después.
+5. Si la imagen difiere: repetir con `verify` y mirar `verify_mismatch` y los errores; si la ruta se apaga sola, la línea `OFF at runtime (…)` dice por qué.
