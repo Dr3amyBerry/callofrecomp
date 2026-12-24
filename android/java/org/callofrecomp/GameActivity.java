@@ -147,23 +147,11 @@ public final class GameActivity extends SDLActivity {
         if (mLayout != null) {
             controls = new TouchControls(this);
             mLayout.addView(controls, new ViewGroup.LayoutParams(-1, -1));
-            FrameLayout overlay = new FrameLayout(this);
-            overlay.setBackgroundColor(Color.rgb(20, 23, 17)); overlay.setClickable(true);
-            LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
-            box.setGravity(Gravity.CENTER); box.setPadding(40, 30, 40, 30);
-            loadingText = new TextView(this); loadingText.setText(UiText.t("Preparando el motor…", "Starting the engine…"));
-            loadingText.setTextColor(Color.WHITE); loadingText.setTextSize(20); box.addView(loadingText);
-            ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            progress.setIndeterminate(true);
-            progress.setMax(1000);
-            loadingBar = progress;
-            int width = (int)(260 * getResources().getDisplayMetrics().density);
-            box.addView(progress, new LinearLayout.LayoutParams(width, -2));
-            loadingPercent = new TextView(this);
-            loadingPercent.setTextColor(Color.rgb(170, 200, 190)); loadingPercent.setTextSize(15);
-            loadingPercent.setGravity(Gravity.CENTER);
-            box.addView(loadingPercent, new LinearLayout.LayoutParams(width, -2));
-            overlay.addView(box, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            LoadingScreen overlay = new LoadingScreen(this);  // original artwork, symmetric
+            loadingText = overlay.title;
+            loadingText.setText(UiText.t("Preparando el motor…", "Starting the engine…"));
+            loadingBar = overlay.bar;
+            loadingPercent = overlay.percent;
             loading = overlay; mLayout.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
             loadingHandler.post(updateLoading);
             fps = new TextView(this);
