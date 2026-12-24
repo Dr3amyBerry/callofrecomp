@@ -72,7 +72,12 @@ Un PC desconocido va a la traducción actual completa, que se conserva como carr
 **3. Llamadas directas.**
 `CALL` a una función conocida se convierte en llamada C. `RET` hace `return` si la dirección coincide con la esperada; si no, pasa al dispatcher. Esto quita el ~5 % de `guest_run` y permite inlining.
 
-**4. Solo después: HLE de funciones concretas** (teselado RB, XAnim) si siguen arriba en el perfil. El **renderer GLES3 nativo queda aparcado**: GPU + driver + gl4es suman ≈ 6 % del hilo. Se reevalúa cuando la CPU baje de ~20 ms/frame y haya tiempo GPU medido.
+**4. Solo después: HLE de funciones concretas** (teselado RB, XAnim) si siguen arriba en el perfil.
+
+**Renderer nativo OpenGL ES 3 (en curso desde el 2026-12-24).** La CPU bajó a ~17,5 ms/frame y la parte gráfica ya pesa ~20 % del hilo en combate: driver Mali 6,9 %, gl4es 5,3 %, `memmove` 6,3 % y unos 150 dibujados por frame a ~29 µs cada uno, porque el juego manda los vértices desde la memoria del cliente en cada dibujado. Se estiman 2–3 ms recuperables. **Regla fija: gl4es se queda siempre como respaldo.**
+- Si el teléfono no tiene OpenGL ES 3, o le falta algo que el camino nativo necesita, el juego usa gl4es como hoy.
+- Si el camino nativo falla en ejecución (shader, error de GL, estado no soportado), vuelve a gl4es sin cerrarse ni estropear la imagen.
+- Ningún teléfono que funcione hoy puede perder compatibilidad, ni siquiera cuando el camino nativo pase a ser el predeterminado.
 
 ## 4. Cómo medir cada paso
 
