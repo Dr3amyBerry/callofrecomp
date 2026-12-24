@@ -14,14 +14,21 @@
 #define SAMPLE_MAX 256
 #define AUDIO_LIMIT (64u << 20)
 
+// PCM kinds: the frames as the game supplied them, converted to float only
+// when mixed (PCM_F32: float stereo, as MP3 decoding and SDL conversions give).
+// int16 * (1/32768) and (u8 - 128) * (1/128) are exact in float, so the mixer
+// sees the same values a converted copy would hold.
+enum { PCM_F32, PCM_S16_MONO, PCM_S16_STEREO, PCM_U8_MONO, PCM_U8_STEREO };
 typedef struct {
-    float *pcm;
+    void *pcm;
     uint32_t frames;
     int state; // 0 free, 1 reserved by buffer_ready, 2 queued
+    int kind;
 } pcm_buffer;
 typedef struct {
     int allocated, format, playing;
-    float *pcm, volume, pan;
+    void *pcm;
+    float volume, pan;
     uint32_t frames, rate, loops;
     double cursor;
     float position[3];
@@ -33,6 +40,8 @@ typedef struct {
     uint32_t decoded_frames, source_rate;
     uint64_t stream_frame;
     int is_stream;
+    int kind;        // of pcm
+    uint32_t skip;   // bytes before the first frame in pcm (a WAV stream keeps its file)
 } sample;
 static sample samples[SAMPLE_MAX];
 static SDL_AudioDeviceID device;
@@ -95,12 +104,13 @@ static void clear_pcm(sample *s) {
     free(s->compressed); s->compressed = NULL;
     s->decoded_frames = 0; s->stream_frame = 0;
     s->is_stream = 0;
-    free(s->pcm); s->pcm = NULL;
+    free(s->pcm); s->pcm = NULL; s->kind = PCM_F32; s->skip = 0;
     for (int i = 0; i < 2; i++) { free(s->buffers[i].pcm); s->buffers[i] = (pcm_buffer){0}; }
     s->frames = 0; s->cursor = 0; s->playing = 0;
     s->buffered = 0; s->active_buffer = 0; s->eof = 0;
 }
-static float *current_pcm(sample *s, uint32_t *frames) {
+static const void *current_pcm(sample *s, uint32_t *frames, int *kind) {
+    *kind = PCM_F32;
     if (s->stream) {
         while (!s->decoded_frames || s->cursor >= s->decoded_frames) {
             s->cursor -= s->decoded_frames; s->stream_frame += s->decoded_frames;
@@ -126,7 +136,7 @@ static float *current_pcm(sample *s, uint32_t *frames) {
         for (int i = 0; i < 2; i++) {
             pcm_buffer *b = &s->buffers[s->active_buffer];
             if (b->state != 2) { s->cursor = 0; if (s->eof) s->playing = 0; *frames = 0; return NULL; }
-            if (s->cursor < b->frames) { *frames = b->frames; return b->pcm; }
+            if (s->cursor < b->frames) { *frames = b->frames; *kind = b->kind; return b->pcm; }
             s->cursor -= b->frames; b->state = 0;
             s->active_buffer ^= 1;
         }
@@ -140,7 +150,21 @@ static float *current_pcm(sample *s, uint32_t *frames) {
         if (s->loops > 1) s->loops--;
         s->cursor -= s->frames;
     }
-    *frames = s->frames; return s->pcm;
+    *frames = s->frames; *kind = s->kind; return (const uint8_t *)s->pcm + s->skip;
+}
+// Frame p of a PCM block of the given kind as float left/right.
+static inline void pcm_frame(const void *pcm, int kind, uint32_t p, float *l, float *r) {
+    switch (kind) {
+    case PCM_S16_MONO: { int16_t v; memcpy(&v, (const uint8_t *)pcm + 2 * (size_t)p, 2);
+        *l = *r = (float)v * (1.0f / 32768.0f); return; }
+    case PCM_S16_STEREO: { int16_t v[2]; memcpy(v, (const uint8_t *)pcm + 4 * (size_t)p, 4);
+        *l = (float)v[0] * (1.0f / 32768.0f); *r = (float)v[1] * (1.0f / 32768.0f); return; }
+    case PCM_U8_MONO: { const uint8_t v = ((const uint8_t *)pcm)[p];
+        *l = *r = ((float)v - 128.0f) * (1.0f / 128.0f); return; }
+    case PCM_U8_STEREO: { const uint8_t *v = (const uint8_t *)pcm + 2 * (size_t)p;
+        *l = ((float)v[0] - 128.0f) * (1.0f / 128.0f); *r = ((float)v[1] - 128.0f) * (1.0f / 128.0f); return; }
+    default: { const float *f = pcm; *l = f[2 * (size_t)p]; *r = f[2 * (size_t)p + 1]; return; }
+    }
 }
 
 // Reference per-frame mixer: current_pcm() is consulted for every output frame.
@@ -149,15 +173,16 @@ static __attribute__((unused)) void mix_voice_scalar(sample *s, float *output, u
     float right = s->volume * (s->pan < 0.5f ? 2.0f * s->pan : 1.0f);
     const double step = (double)s->rate / rate;
     for (uint32_t f = 0; f < frames; f++) {
-        uint32_t count;
-        float *pcm = current_pcm(s, &count);
+        uint32_t count; int kind;
+        const void *pcm = current_pcm(s, &count, &kind);
         if (!pcm || !count || !s->playing) break;
         uint32_t p = (uint32_t)s->cursor;
-        output[2 * f] += pcm[2 * p] * left;
-        output[2 * f + 1] += pcm[2 * p + 1] * right;
+        float l, r; pcm_frame(pcm, kind, p, &l, &r);
+        output[2 * f] += l * left;
+        output[2 * f + 1] += r * right;
         s->cursor += step;
     }
-    uint32_t ignored; current_pcm(s, &ignored);
+    uint32_t ignored; int ignored_kind; current_pcm(s, &ignored, &ignored_kind);
 }
 // Opt-in CODRECOMP_AUDIO_MIX_SPAN: identical arithmetic and state, but
 // current_pcm() runs only when the cursor leaves the current span. Whenever
@@ -169,20 +194,21 @@ static __attribute__((unused)) void mix_voice_span(sample *s, float *output, uin
     const double step = (double)s->rate / rate;
     uint32_t f = 0;
     while (f < frames) {
-        uint32_t count;
-        float *pcm = current_pcm(s, &count);
+        uint32_t count; int kind;
+        const void *pcm = current_pcm(s, &count, &kind);
         if (!pcm || !count || !s->playing) break;
         double cursor = s->cursor;
         do {
             uint32_t p = (uint32_t)cursor;
-            output[2 * f] += pcm[2 * p] * left;
-            output[2 * f + 1] += pcm[2 * p + 1] * right;
+            float l, r; pcm_frame(pcm, kind, p, &l, &r);
+            output[2 * f] += l * left;
+            output[2 * f + 1] += r * right;
             cursor += step;
             f++;
         } while (f < frames && cursor < count);
         s->cursor = cursor;
     }
-    uint32_t ignored; current_pcm(s, &ignored);
+    uint32_t ignored; int ignored_kind; current_pcm(s, &ignored, &ignored_kind);
 }
 #if defined(CODRECOMP_AUDIO_MIX_SPAN)
 #define mix_voice mix_voice_span
@@ -234,8 +260,40 @@ K(shutdown) {
     return 0;
 }
 K(file_callbacks) { for (int i = 0; i < 4; i++) file_callbacks[i] = A(i); return 0; }
+static uint32_t le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+// A well-formed plain PCM WAV (format 1, 8/16 bits, 1-2 channels, the first
+// data chunk whole and a whole number of frames): the stream keeps the file
+// buffer and plays its frames as they are, which is what SDL_LoadWAV +
+// SDL_ConvertAudio to float stereo gives, without the copies. Anything else
+// takes the SDL path.
+static int plain_wav(sample *s, unsigned char **bytes, uint32_t length) {
+    const unsigned char *b = *bytes;
+    uint32_t fmt = 0, data = 0, data_size = 0, offset = 12;
+    while (length >= 8 && offset <= length - 8) {
+        uint32_t id = le32(b + offset), size = le32(b + offset + 4);
+        if ((uint64_t)size > length - offset - 8) return 0;
+        if (id == 0x20746d66u && !fmt) { if (size < 16) return 0; fmt = offset + 8; }
+        if (id == 0x61746164u) { data = offset + 8; data_size = size; break; }
+        offset += 8 + size + (size & 1);
+    }
+    if (!fmt || !data || !data_size) return 0;
+    uint32_t tag = b[fmt] | b[fmt + 1] << 8, channels = b[fmt + 2] | b[fmt + 3] << 8, rate = le32(b + fmt + 4);
+    uint32_t align = b[fmt + 12] | b[fmt + 13] << 8, bits = b[fmt + 14] | b[fmt + 15] << 8;
+    if (tag != 1 || (channels != 1 && channels != 2) || (bits != 8 && bits != 16) || align != channels * bits / 8
+            || rate < 1000 || rate > 384000 || data_size % align || (data & 1)) return 0;
+    // the data inside the RIFF extent, which lies inside the file; and the
+    // SDL path's size limit (float stereo: 8 bytes per frame)
+    if ((uint64_t)le32(b + 4) + 8 > length || (uint64_t)data + data_size > (uint64_t)le32(b + 4) + 8
+            || (uint64_t)(data_size / align) * 2 * sizeof(float) > AUDIO_LIMIT) return 0;
+    s->kind = bits == 16 ? (channels == 2 ? PCM_S16_STEREO : PCM_S16_MONO) : (channels == 2 ? PCM_U8_STEREO : PCM_U8_MONO);
+    s->pcm = *bytes; *bytes = NULL; s->skip = data;
+    s->frames = data_size / align;
+    s->source_rate = s->rate = rate;
+    s->is_stream = 1; return 1;
+}
 static int decode_stream(sample *s, unsigned char **bytes, uint32_t length) {
     if (length >= 12 && !memcmp(*bytes, "RIFF", 4) && !memcmp(*bytes + 8, "WAVE", 4)) {
+        if (plain_wav(s, bytes, length)) return 1;
         SDL_AudioSpec spec; Uint8 *pcm = NULL; Uint32 count = 0;
         if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(*bytes, (int)length), 1, &spec, &pcm, &count)) return 0;
         if (!count || count > AUDIO_LIMIT || spec.channels < 1 || spec.channels > 2
@@ -357,28 +415,15 @@ static int set_pcm(sample *s, uint32_t data, uint32_t bytes) {
     if (bytes % (channels * width) || (uint64_t)frames * 2 * sizeof(float) > AUDIO_LIMIT) {
         error("invalid or oversized PCM sample"); return 0;
     }
-    float *pcm = malloc((size_t)frames * 2 * sizeof(float));
-    if (!pcm && frames) return 0;
-    /* Straight loops per format over the (range-checked, contiguous) guest
-     * bytes: sounds are converted while the game thread waits, often in the
-     * middle of gameplay. Multiplying by 1/32768 or 1/128 (powers of two) is
-     * bit-identical to the division. Guest and host are little endian. */
-    const uint8_t *src = (const uint8_t *)G(data);
-    if (width == 2) {
-        for (uint32_t f = 0; f < frames; f++) {
-            int16_t l, r;
-            memcpy(&l, src + (size_t)f * channels * 2, 2);
-            if (channels == 2) memcpy(&r, src + (size_t)f * 4 + 2, 2); else r = l;
-            pcm[f * 2] = (float)l * (1.0f / 32768.0f);
-            pcm[f * 2 + 1] = (float)r * (1.0f / 32768.0f);
-        }
-    } else {
-        for (uint32_t f = 0; f < frames; f++) {
-            uint8_t l = src[(size_t)f * channels], r = channels == 2 ? src[(size_t)f * 2 + 1] : l;
-            pcm[f * 2] = ((float)l - 128.0f) * (1.0f / 128.0f);
-            pcm[f * 2 + 1] = ((float)r - 128.0f) * (1.0f / 128.0f);
-        }
-    }
+    /* The frames as the game gave them (a copy: the guest may reuse its
+     * buffer); the mixer converts each frame to float exactly as a converted
+     * copy would hold it. Sounds are loaded while the game thread waits, often
+     * in the middle of gameplay: this is one memcpy instead of a conversion
+     * to float stereo (4 or 8 times the bytes). */
+    void *pcm = malloc(bytes ? bytes : 1);
+    if (!pcm) return 0;
+    memcpy(pcm, G(data), bytes);
+    s->kind = width == 2 ? (channels == 2 ? PCM_S16_STEREO : PCM_S16_MONO) : (channels == 2 ? PCM_U8_STEREO : PCM_U8_MONO);
     s->pcm = pcm; s->frames = frames;
     return 1;
 }
@@ -524,7 +569,7 @@ K(load_buffer) {
             if (set_pcm(&copy, A(2), A(3))) {
                 if (!s->buffered) { free(s->pcm); s->pcm = NULL; s->frames = 0; s->cursor = 0; s->buffered = 1; s->active_buffer = (int)slot; }
                 pcm_buffer *b = &s->buffers[slot]; free(b->pcm);
-                *b = (pcm_buffer){copy.pcm, copy.frames, 2};
+                *b = (pcm_buffer){copy.pcm, copy.frames, 2, copy.kind};
                 if (s->buffers[s->active_buffer].state != 2) { s->active_buffer = (int)slot; s->cursor = 0; }
                 s->eof = 0; if (s->playing != 8) s->playing = 4; result = 1;
             }
