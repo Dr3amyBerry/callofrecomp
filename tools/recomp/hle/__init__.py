@@ -124,6 +124,9 @@ class HleFunction:
     # translation unit before the body's function (guarded by `name`); it may
     # use GR (defined around it as in the body) and the PRELUDE helpers.
     support: str = ''
+    # False: no copy at call sites (fnlevel.py --unit-calls calls the unit
+    # instead); needed when the body hands over with HLE_TRANSLATED.
+    callsite: bool = True
 
 
 @dataclass(frozen=True)
@@ -187,13 +190,15 @@ def _function(name, f, head, tail=()):
 
 
 def callsite_copy(ident, unit, f):
-    """(name, lines): HLE function f of `unit` as an inline function returning 1.
+    """(name, lines): HLE function f of `unit` as an inline function returning 1 (None: f.callsite off).
 
     fnlevel.py --unit-calls calls it where another unit CALLs f.entry (the
     unit's start) instead of calling the unit: it is the code the unit runs
     for that entry. The lines are guarded, so every unit that uses it can
     carry them and a translation unit holds one definition.
     """
+    if not f.callsite:
+        return None
     name = f'{ident}_fnl_{unit.lo:x}_hle_{f.entry:x}_cs'
     guard = f'FNL_CS_{name.upper()}'
     return name, [PRELUDE, *_support(ident, f), f'#ifndef {guard}', f'#define {guard}',

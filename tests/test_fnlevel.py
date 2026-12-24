@@ -484,7 +484,7 @@ class HleTests(unittest.TestCase):
         for lo, unit in units.items():
             self.assertEqual(lo, unit.lo)
             for f in unit.functions:
-                self.assertIn('HLE_RET(', f.body)
+                self.assertIn('HLE_RET(', f.body + f.support)  # the body or the out-of-line support it calls
                 self.assertTrue(0 <= f.x87_depth <= 8)
         self.assertEqual(hle.registry('nosuchmodule'), {})
 
