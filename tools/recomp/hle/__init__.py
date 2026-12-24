@@ -265,3 +265,5 @@ def apply(unit_lines, unit_entries, ident, unit):
     out += [f'  case 0x{f.entry:x}u: {name}_hle_{f.entry:x}(guest_regs, guest_mem); return;' for f in wired]
     out += [f'  default: {name}_translated(guest_regs, guest_mem); return;', ' }', '}', '']
     return out, [f.entry for f in wired]
+
+from . import codsp_anim  # noqa: E402,F401  (skeleton helpers; extends codsp.UNITS)
