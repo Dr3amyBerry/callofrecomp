@@ -111,7 +111,7 @@ typedef struct {
     int loc_fog_color, loc_fog_density, loc_fog_start, loc_fog_end, loc_fog_scale;
     int loc_env[2], loc_rgbscale[2], loc_alphascale[2];
     // lighting: normal matrix, scene color, material, per light
-    int loc_normal_matrix, loc_scene, loc_shininess, loc_mat_alpha;
+    int loc_normal_matrix, loc_scene, loc_shininess, loc_mat_alpha, loc_packed;
     int loc_lpos[8], loc_ldir[8], loc_lexp[8], loc_lcos[8], loc_latt[8][3], loc_lprod[8][3];
     float spot_old_cutoff[8], spot_cos[8];   // GL4ES per-program spotCosCutoff cache (same quirk)
     float lights[16 + 8 * 24];
@@ -131,7 +131,7 @@ typedef void (NGL_APIENTRY *pfn_unlock)(void);
 
 static struct {
     int enabled, verify, upload, position_cache, stats, timing;
-    int use_range, index_data, flush_explicit, uniform_cache;
+    int use_range, index_data, flush_explicit, uniform_cache, pack_lights, lock_sync;
     unsigned index_buffer;
     // "timing": per-segment thread CPU time of native draws and GLES call counts
     uint64_t seg_ns[8], calls[16], sync_ns, syncs, fence_ns, wait_ns, frames, gl4es_call_ns;
@@ -304,6 +304,7 @@ static int ngl_build_program(ngl_program *p) {
     p->loc_scene = gl.GetUniformLocation(prog, "_gl4es_FrontLightModelProduct.sceneColor");
     p->loc_shininess = gl.GetUniformLocation(prog, "_gl4es_FrontMaterial_shininess");
     p->loc_mat_alpha = gl.GetUniformLocation(prog, "_gl4es_FrontMaterial_alpha");
+    p->loc_packed = gl.GetUniformLocation(prog, "_ngl_L");
     for (int i = 0; i < 8; i++) {
         static const char *att[3] = {"constantAttenuation", "linearAttenuation", "quadraticAttenuation"};
         static const char *prod[3] = {"ambient", "diffuse", "specular"};
@@ -447,9 +448,19 @@ static void ngl_upload_uniforms(ngl_program *p, const gl4es_cr_native_state *s) 
         if (NGL_CHANGED(p->lights, v, n)) {
             memcpy(p->lights, v, (size_t)n * sizeof(float));
             gl.Uniform4fv(p->loc_scene, 1, v);
-            gl.Uniform1f(p->loc_shininess, v[4]);
-            gl.Uniform1f(p->loc_mat_alpha, v[5]);
+            if (!p->key.pack_lights) {
+                gl.Uniform1f(p->loc_shininess, v[4]);
+                gl.Uniform1f(p->loc_mat_alpha, v[5]);
+            }
             gl.UniformMatrix3fv(p->loc_normal_matrix, 1, 0, v + 6);
+            if (p->key.pack_lights) {
+                // Same per-light order as the packed GLSL layout: one call for all lights.
+                float packed[4 + 8 * 24];
+                packed[0] = v[4]; packed[1] = v[5]; packed[2] = packed[3] = 0.f;
+                memcpy(packed + 4, v + 16, (size_t)(n - 16) * sizeof(float));
+                gl.Uniform4fv(p->loc_packed, ngl_packed_light_vec4s(&p->key), packed);
+                goto lights_done;
+            }
             const float *l = v + 16;
             for (int i = 0; i < 8; i++) {
                 if (!(p->key.light_mask >> i & 1)) continue;
@@ -465,6 +476,7 @@ static void ngl_upload_uniforms(ngl_program *p, const gl4es_cr_native_state *s) 
             }
         }
     }
+lights_done:;
 #undef NGL_CHANGED
 }
 
@@ -568,6 +580,7 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
     ngl_key key;
     r = ngl_key_build(s, &key);
     if (r) return r;
+    key.pack_lights = (uint8_t)(ngl.pack_lights && key.lighting);
     // attributes (the position is always at[0])
     ngl_attr at[5];
     int nat = 0;
@@ -621,11 +634,14 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
     ngl_attr *pos = &at[0];
     const int cacheable = ngl.position_cache && s->locked && s->lock_count > 0 &&
                           lo >= s->lock_first && hi < s->lock_first + s->lock_count;
-    const int pos_first = cacheable ? s->lock_first : lo, pos_count = cacheable ? s->lock_count : n;
+    // v4: cache exactly the range the first draw of the lock uses (most locks
+    // have one draw, so copying the whole lock range was wasted); later
+    // stages hit when their index range lies inside it.
     const int hit = cacheable && ngl.poscache.valid && ngl.poscache.generation == ngl.lock_generation &&
                     ngl.poscache.frame == ngl.frame && ngl.poscache.pointer == pos->a->pointer &&
                     ngl.poscache.size == pos->a->size && ngl.poscache.stride == pos->a->stride &&
-                    ngl.poscache.first == pos_first && ngl.poscache.count == pos_count;
+                    lo >= ngl.poscache.first && hi < ngl.poscache.first + ngl.poscache.count;
+    const int pos_first = hit ? ngl.poscache.first : lo, pos_count = hit ? ngl.poscache.count : n;
     uint32_t total = 0, offs[5];
     for (int i = 0; i < nat; i++) {
         const uint32_t bytes = i == 0 ? (hit ? 0u : (uint32_t)pos_count * (uint32_t)pos->elem)
@@ -827,12 +843,12 @@ static void NGL_APIENTRY ngl_glDrawArrays(int mode, int first, int count) {
 }
 static void NGL_APIENTRY ngl_glLockArraysEXT(int first, int count) {
     ngl.lock_generation++;
-    if (native_gl_dirty) native_gl_sync();
+    if (native_gl_dirty && ngl.lock_sync) native_gl_sync();
     ngl.lock(first, count);
 }
 static void NGL_APIENTRY ngl_glUnlockArraysEXT(void) {
     ngl.lock_generation++;
-    if (native_gl_dirty) native_gl_sync();
+    if (native_gl_dirty && ngl.lock_sync) native_gl_sync();
     ngl.unlock();
 }
 
@@ -917,7 +933,10 @@ int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn p
     ngl.position_cache = strstr(config, "nocache") == NULL;
     ngl.stats = strstr(config, "nostats") == NULL;
     ngl.timing = strstr(config, "timing") != NULL;
-    ngl.use_range = strstr(config, "range") != NULL;
+    ngl.use_range = strstr(config, "norange") == NULL;   // default since v4
+    ngl.pack_lights = strstr(config, "nopack") == NULL;  // default since v4
+    // GL4ES' lock/unlock only touch its own vao fields unless its VBO modes 2/3 are on.
+    ngl.lock_sync = strstr(config, "locksync") != NULL || (getenv("LIBGL_USEVBO") && atoi(getenv("LIBGL_USEVBO")) > 1);
     ngl.index_data = strstr(config, "ibodata") != NULL;
     ngl.flush_explicit = strstr(config, "flush") != NULL;
     ngl.uniform_cache = strstr(config, "nouniformcache") == NULL;
@@ -1007,8 +1026,12 @@ int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn p
     snprintf(why, why_cap, "%s, upload=%s%s, ring=%u MB%s%s%s%s%s%s", version,
              ngl.upload == NGL_UPLOAD_PERSISTENT ? "persistent" : ngl.upload == NGL_UPLOAD_MAP ? "map" : "subdata",
              ngl.flush_explicit ? "+flush" : "", NGL_RING_BYTES >> 20, ngl.position_cache ? ", position cache" : "",
-             ngl.verify ? ", verify" : "", ngl.use_range ? ", range" : "", ngl.index_data ? ", ibodata" : "",
+             ngl.verify ? ", verify" : "", ngl.use_range ? ", range" : ", norange", ngl.index_data ? ", ibodata" : "",
              ngl.uniform_cache ? "" : ", nouniformcache", ngl.timing ? ", timing" : "");
+    {
+        size_t len = strlen(why);
+        snprintf(why + len, why_cap - len, "%s%s", ngl.pack_lights ? ", packed lights" : "", ngl.lock_sync ? ", locksync" : "");
+    }
     return 1;
 }
 

@@ -111,6 +111,16 @@ int main(void) {
           strstr(vs, "VP = _gl4es_LightSource_1.position.xyz - vertex.xyz;") &&
           strstr(vs, "ss = (nVP>0. && lVP>0.)?(_gl4es_FrontLightProduct_1.specular.xyz):vec3(0.);") &&
           (ngl_key_uniforms(&k) & (NGL_U_LIGHTS | NGL_U_MV)) == (NGL_U_LIGHTS | NGL_U_MV), "lighting covered");
+    // Packed light uniforms: same expressions, members replaced by vec4 slots.
+    k.pack_lights = 1;
+    CHECK(ngl_shader_source(&k, vs, sizeof vs, fs, sizeof fs) == 0 && !strstr(vs, "_gl4es_LightSource_") &&
+          !strstr(vs, "_gl4es_FrontLightProduct_") && !strstr(vs, "_gl4es_FrontMaterial_") &&
+          strstr(vs, "uniform highp vec4 _ngl_L[13];") &&
+          strstr(vs, "VP = normalize(_ngl_L[1].xyz);") &&
+          strstr(vs, "att = 1.0/(_ngl_L[9].y + lVP*(_ngl_L[9].z + _ngl_L[9].w * lVP));") &&
+          strstr(vs, "dd = (nVP>0.)?(nVP * _ngl_L[11].xyz):vec3(0.);") &&
+          strstr(vs, "Color.a = _ngl_L[0].y;"), "packed lights\n%s", vs);
+    CHECK(ngl_packed_light_vec4s(&k) == 13, "packed size");
     s.twosided = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "two-sided lighting");
     s.twosided = 0; s.color_material = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "color material");
     s.color_material = 0; s.light_separate = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "separate specular");

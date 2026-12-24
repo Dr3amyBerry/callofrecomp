@@ -50,7 +50,11 @@ typedef struct {
     // fixed-function lighting (GL4ES fpe_state subset)
     uint8_t lighting, light_mask, light_direction, light_cutoff180;
     uint8_t light_localviewer, light_nullexp, normalize;
-    uint8_t pad[2];
+    // Native-only layout choice (does not change any arithmetic): light,
+    // material and product uniforms packed into one highp vec4 array so a
+    // light change is one glUniform4fv instead of ~17 calls.
+    uint8_t pack_lights;
+    uint8_t pad[1];
 } ngl_key;
 
 // Translate the bridge state into a key. Returns NGL_OK or a reason.
@@ -74,4 +78,6 @@ enum { NGL_A_VERTEX = 0, NGL_A_COLOR = 1, NGL_A_TC0 = 2, NGL_A_TC1 = 3, NGL_A_NO
 int ngl_shader_source(const ngl_key *key, char *vs, size_t vs_cap, char *fs, size_t fs_cap);
 
 uint32_t ngl_key_hash(const ngl_key *key);
+// Number of vec4 in the packed light array (1 + 6 per enabled light).
+int ngl_packed_light_vec4s(const ngl_key *key);
 const char *ngl_reason_name(int reason);

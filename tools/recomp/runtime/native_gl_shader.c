@@ -251,6 +251,58 @@ static void combine_code(sbuf *b, const ngl_key *k, int i) {
     }
 }
 
+int ngl_packed_light_vec4s(const ngl_key *k) {
+    int n = 0;
+    for (int i = 0; i < 8; i++) n += (k->light_mask >> i) & 1;
+    return 1 + 6 * n;
+}
+
+// Replace every occurrence of `from` in the buffer (in place, bounded).
+static void sb_replace(sbuf *b, const char *from, const char *to) {
+    const size_t fl = strlen(from), tl = strlen(to);
+    char *p = b->p;
+    while ((p = strstr(p, from))) {
+        if (b->len - fl + tl >= b->cap) { b->overflow = 1; return; }
+        memmove(p + tl, p + fl, b->len - (size_t)(p - b->p) - fl + 1);
+        memcpy(p, to, tl);
+        b->len = b->len - fl + tl;
+        p += tl;
+    }
+}
+
+// Packed layout (same values, same highp precision as GL4ES' struct members):
+// _ngl_L[0] = (shininess, alpha, 0, 0); light slot j (enabled lights in order)
+// at b = 1 + 6j: position | spotDirection.xyz, spotExponent |
+// spotCosCutoff, constant, linear, quadratic attenuation | ambient | diffuse |
+// specular products.
+static void pack_light_names(sbuf *v, const ngl_key *k) {
+    char from[96], to[48];
+    sb_replace(v, "_gl4es_FrontMaterial_shininess", "_ngl_L[0].x");
+    sb_replace(v, "_gl4es_FrontMaterial_alpha", "_ngl_L[0].y");
+    int j = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!((k->light_mask >> i) & 1)) continue;
+        const int b = 1 + 6 * j++;
+        static const char *member[] = {"position", "spotDirection", "spotExponent", "spotCosCutoff",
+                                       "constantAttenuation", "linearAttenuation", "quadraticAttenuation"};
+        static const char *slot[] = {"%d]", "%d].xyz", "%d].w", "%d].x", "%d].y", "%d].z", "%d].w"};
+        static const int off[] = {0, 1, 1, 2, 2, 2, 2};
+        for (int m = 0; m < 7; m++) {
+            snprintf(from, sizeof from, "_gl4es_LightSource_%d.%s", i, member[m]);
+            char fmt[16];
+            snprintf(fmt, sizeof fmt, "_ngl_L[%s", slot[m]);
+            snprintf(to, sizeof to, fmt, b + off[m]);
+            sb_replace(v, from, to);
+        }
+        static const char *prod[] = {"ambient", "diffuse", "specular"};
+        for (int m = 0; m < 3; m++) {
+            snprintf(from, sizeof from, "_gl4es_FrontLightProduct_%d.%s", i, prod[m]);
+            snprintf(to, sizeof to, "_ngl_L[%d]", b + 3 + m);
+            sb_replace(v, from, to);
+        }
+    }
+}
+
 int ngl_shader_source(const ngl_key *k, char *vs, size_t vs_cap, char *fs, size_t fs_cap) {
     sbuf v = {vs, vs_cap, 0, 0}, f = {fs, fs_cap, 0, 0};
     if (!vs_cap || !fs_cap) return -1;
@@ -282,8 +334,11 @@ int ngl_shader_source(const ngl_key *k, char *vs, size_t vs_cap, char *fs, size_
                    "   highp vec3 spotDirection;\n   highp float spotExponent;\n   highp float spotCosCutoff;\n};\n");
         sb_add(&v, "struct _gl4es_LightProducts\n{\n   highp vec4 ambient;\n   highp vec4 diffuse;\n"
                    "   highp vec4 specular;\n};\n");
-        sb_add(&v, "uniform highp float _gl4es_FrontMaterial_shininess;\nuniform highp float _gl4es_FrontMaterial_alpha;\n");
-        for (int i = 0; i < 8; i++) {
+        if (k->pack_lights)
+            sb_add(&v, "uniform highp vec4 _ngl_L[%d];\n", ngl_packed_light_vec4s(k));
+        else
+            sb_add(&v, "uniform highp float _gl4es_FrontMaterial_shininess;\nuniform highp float _gl4es_FrontMaterial_alpha;\n");
+        for (int i = 0; i < 8 && !k->pack_lights; i++) {
             if (!(k->light_mask >> i & 1)) continue;
             sb_add(&v, "uniform _gl4es_FPELightSourceParameters%d _gl4es_LightSource_%d;\n", (k->light_direction >> i) & 1, i);
             sb_add(&v, "uniform _gl4es_LightProducts _gl4es_FrontLightProduct_%d;\n", i);
@@ -348,6 +403,7 @@ int ngl_shader_source(const ngl_key *k, char *vs, size_t vs_cap, char *fs, size_
     }
     if (k->fog) sb_add(&v, k->fog_dist == NGL_FPE_FOG_DIST_RADIAL ? "FogSrc = vertex.xyz;\n" : "FogSrc = vertex.z;\n");
     sb_add(&v, "}\n");
+    if (k->pack_lights && k->lighting && !v.overflow) pack_light_names(&v, k);
     // ---- fragment shader ----
     sb_add(&f, "%s", header);
     sb_add(&f, "varying vec4 Color;\n");
