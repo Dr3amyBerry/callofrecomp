@@ -89,6 +89,9 @@ def main():
     parser.add_argument("--gl-state-filter", action="store_true",
                         help="opt-in: drop provably redundant guest GL state calls before GL4ES "
                              "(enable/bind/active-texture/depth/blend/cull); default OFF")
+    parser.add_argument("--gl4es-fastpath", default="all", metavar="all|none|NAME[,NAME]",
+                        help="pixel-identical GL4ES per-draw CPU patches (tools/recomp/patches/gl4es); "
+                             "default all, 'none' reverts them in the dependency checkout")
     parser.add_argument("--gl-vk-state-capture", action="store_true",
                         help="compile opt-in GL->Vulkan typed state observer, NOT a Vulkan game backend; default OFF")
     parser.add_argument("--wsa-uncap-bench", action="store_true",
@@ -271,7 +274,8 @@ def main():
             actual = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
             if actual != revision:
                 raise SystemExit(f"{name}: expected {revision}, found {actual}; use a clean dependency directory")
-        run(sys.executable, root / 'tools/recomp/patch_gl4es.py', deps / 'gl4es')
+        run(sys.executable, root / 'tools/recomp/patch_gl4es.py', deps / 'gl4es',
+            '--fastpath', args.gl4es_fastpath)
         if args.native_x87_region:
             run(sys.executable, root / 'tools/recomp/native_x87_region.py', '--pe', args.native_x87_region,
                 '--out', root / 'recomp_out/codsp_native_x87_region.c')

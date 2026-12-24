@@ -1,0 +1,76 @@
+diff --git a/src/gl/fpe.c b/src/gl/fpe.c
+index 758761d..507d74b 100644
+--- a/src/gl/fpe.c
++++ b/src/gl/fpe.c
+@@ -33,6 +33,38 @@
+ #define DBG(a)
+ #endif
+ 
++// callofrecomp: realize_glenv offers every builtin uniform slot to GoUniform*
++// on every draw (the texsampler/texenv loops run hardext.maxtex times, up to
++// MAX_TEX = 16), and most slots are absent (location -1). GoUniform* then only
++// calls noerrorShim(); doing that inline skips the out-of-line call. All arguments
++// are still evaluated before the check (e.g. getMVPMat() keeps its side
++// effects), so behaviour is unchanged.
++static inline void fpe_GoUniformfv(program_t *glprogram, GLint location, int size, int count, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    GoUniformfv(glprogram, location, size, count, value);
++}
++static inline void fpe_GoUniformiv(program_t *glprogram, GLint location, int size, int count, const GLint *value) {
++    if(location==-1) { noerrorShim(); return; }
++    GoUniformiv(glprogram, location, size, count, value);
++}
++static inline void fpe_GoUniformMatrix2fv(program_t *glprogram, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    GoUniformMatrix2fv(glprogram, location, count, transpose, value);
++}
++static inline void fpe_GoUniformMatrix3fv(program_t *glprogram, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    GoUniformMatrix3fv(glprogram, location, count, transpose, value);
++}
++static inline void fpe_GoUniformMatrix4fv(program_t *glprogram, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    GoUniformMatrix4fv(glprogram, location, count, transpose, value);
++}
++#define GoUniformfv fpe_GoUniformfv
++#define GoUniformiv fpe_GoUniformiv
++#define GoUniformMatrix2fv fpe_GoUniformMatrix2fv
++#define GoUniformMatrix3fv fpe_GoUniformMatrix3fv
++#define GoUniformMatrix4fv fpe_GoUniformMatrix4fv
++
+ void free_scratch(scratch_t* scratch) {
+     for(int i=0; i<scratch->size; ++i)
+         free(scratch->scratch[i]);
+@@ -379,8 +411,22 @@ void APIENTRY_GL4ES fpe_oldprogram(fpe_state_t* state) {
+ }
+ 
+ // ********* Shader stuffs handling *********
++// callofrecomp: memo of the last fpe_program() result. fpe_ReleventState() is a
++// pure function of the raw fpe_state bytes, fpe entries are immutable once
++// cached, and only fpe_program() stores a non-NULL glstate->fpe. So when the
++// raw state is byte-identical to the one recorded at the end of the previous
++// call for this glstate, and glstate->fpe is still the entry chosen then (with
++// its program built), the original code would compute the same relevant state,
++// find it equal to glstate->fpe->state and do nothing else: return early.
++static glstate_t *fpe_memo_glstate = NULL;
++static fpe_fpe_t *fpe_memo_fpe = NULL;
++static fpe_state_t fpe_memo_raw;
++
+ void APIENTRY_GL4ES fpe_program(int ispoint) {
+     glstate->fpe_state->point = ispoint;
++    if(glstate->fpe && glstate->fpe->glprogram && fpe_memo_fpe==glstate->fpe && fpe_memo_glstate==glstate
++        && memcmp(&fpe_memo_raw, glstate->fpe_state, sizeof(fpe_state_t))==0)
++        return;
+     fpe_state_t state;
+     fpe_ReleventState(&state, glstate->fpe_state, 1);
+     if(glstate->fpe==NULL || memcmp(&glstate->fpe->state, &state, sizeof(fpe_state_t))) {
+@@ -451,6 +497,9 @@ void APIENTRY_GL4ES fpe_program(int ispoint) {
+         // all done
+         DBG(printf("%s FPE shader : %d(%p)\n", from_psa?"Using Precomp":"Creating", glstate->fpe->prog, glstate->fpe->glprogram);)
+     }
++    fpe_memo_glstate = glstate;
++    fpe_memo_fpe = glstate->fpe;
++    memcpy(&fpe_memo_raw, glstate->fpe_state, sizeof(fpe_state_t));
+ }
+ 
+ program_t* APIENTRY_GL4ES fpe_CustomShader(program_t* glprogram, fpe_state_t* state)

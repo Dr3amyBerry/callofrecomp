@@ -1,0 +1,46 @@
+diff --git a/src/gl/loader.h b/src/gl/loader.h
+index 065949c..8531f5b 100644
+--- a/src/gl/loader.h
++++ b/src/gl/loader.h
+@@ -141,10 +141,13 @@ EXPORT extern void *egl;
+   #define THREAD_LOCAL 
+ #endif
+ 
++// callofrecomp: the once-only `first` flags are plain statics. All GL calls run on
++// one thread here, and below Android API 29 a thread_local costs an
++// __emutls_get_address call at every LOAD_* site (several per draw).
+ #define DEFINE_RAW(lib, name) static name##_PTR lib##_##name = NULL
+ #define LOAD_RAW(lib, name, ...) \
+     { \
+-        static THREAD_LOCAL bool first = true; \
++        static bool first = true; \
+         if (first) { \
+             first = false; \
+             if (lib != NULL) { \
+@@ -156,7 +159,7 @@ EXPORT extern void *egl;
+ 
+ #define LOAD_RAW_3(lib, name, fnc1, fnc2, ...) \
+     { \
+-        static THREAD_LOCAL bool first = true; \
++        static bool first = true; \
+         if (first) { \
+             first = false; \
+             if (lib != NULL) { \
+@@ -172,7 +175,7 @@ EXPORT extern void *egl;
+ 
+ #define LOAD_RAW_SILENT(lib, name, ...) \
+     { \
+-        static THREAD_LOCAL bool first = true; \
++        static bool first = true; \
+         if (first) { \
+             first = false; \
+             if (lib != NULL) { \
+@@ -183,7 +186,7 @@ EXPORT extern void *egl;
+ 
+ #define LOAD_RAW_ALT(lib, alt, name, ...) \
+     { \
+-        static THREAD_LOCAL bool first = true; \
++        static bool first = true; \
+         if (first) { \
+             first = false; \
+             if (lib != NULL) { \

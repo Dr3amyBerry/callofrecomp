@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Apply the reviewed normalization patch to the pinned offline GL4ES checkout.
+"""Apply the reviewed patches to the pinned offline GL4ES checkout.
 
-Only the exact upstream array.c or its exact patched form is accepted.
-Other files are untouched. Revert using git apply --reverse with PATCH_FILE.
+1. Normalization patch (always): only the exact upstream array.c or its exact
+   patched form is accepted. Revert using git apply --reverse with PATCH_FILE.
+2. Per-draw CPU fast paths (patches/gl4es/*.patch, on by default): each one is
+   pixel-identical by construction and touches one file. --fastpath selects
+   them: 'all', 'none' or a comma list of names; unselected ones are reverted,
+   so switching back and forth works on the same checkout. Any file that is
+   neither upstream nor exactly patched makes the run fail before writing.
 """
 import argparse
 from pathlib import Path
@@ -11,6 +16,13 @@ import subprocess
 PINNED_REVISION = 'ec16bedd8819c475326f4f1a3063772c6d986e06'
 PATCH_FILE = Path(__file__).resolve().parent / 'patches/gl4es-array-normalization.patch'
 TARGET = 'src/gl/array.c'
+FASTPATH_DIR = Path(__file__).resolve().parent / 'patches/gl4es'
+# name -> the single file it changes (patch files are LF; CRLF checkouts are matched).
+FASTPATH_PATCHES = {
+    'loader-plain-static-once': 'src/gl/loader.h',
+    'uniform-inline-cache-compare': 'src/gl/uniform.c',
+    'fpe-uniform-guard-and-program-memo': 'src/gl/fpe.c',
+}
 
 
 def git(root, *args, check=True, input=None):
@@ -18,6 +30,12 @@ def git(root, *args, check=True, input=None):
     if check and result.returncode:
         raise RuntimeError(f'git {args[0]} failed: {result.stderr.decode(errors="replace").strip()}')
     return result
+
+
+def check_revision(root):
+    revision = git(root, 'rev-parse', 'HEAD').stdout.decode().strip()
+    if revision != PINNED_REVISION:
+        raise RuntimeError(f'GL4ES HEAD must be {PINNED_REVISION}; found {revision}')
 
 
 def optimized_source(source):
@@ -31,9 +49,7 @@ def optimized_source(source):
 
 def apply_patch(root):
     root = Path(root).resolve()
-    revision = git(root, 'rev-parse', 'HEAD').stdout.decode().strip()
-    if revision != PINNED_REVISION:
-        raise RuntimeError(f'GL4ES HEAD must be {PINNED_REVISION}; found {revision}')
+    check_revision(root)
     original = git(root, 'show', f'HEAD:{TARGET}').stdout.replace(b'\r\n', b'\n')
     expected = optimized_source(original)
     raw = (root / TARGET).read_bytes()
@@ -57,12 +73,70 @@ def apply_patch(root):
     return 'applied'
 
 
+def fastpath_names(spec):
+    if spec == 'all':
+        return list(FASTPATH_PATCHES)
+    if spec == 'none':
+        return []
+    names = [name.strip() for name in spec.split(',') if name.strip()]
+    unknown = [name for name in names if name not in FASTPATH_PATCHES]
+    if unknown:
+        raise RuntimeError(f'unknown GL4ES fast path(s): {", ".join(unknown)}; '
+                           f'known: {", ".join(FASTPATH_PATCHES)}')
+    return names
+
+
+def fastpath_bytes(root, name):
+    patch = (FASTPATH_DIR / f'{name}.patch').read_bytes().replace(b'\r\n', b'\n')
+    if b'\r\n' in (Path(root) / FASTPATH_PATCHES[name]).read_bytes():
+        patch = patch.replace(b'\n', b'\r\n')
+    return patch
+
+
+def fastpath_state(root, name):
+    """'applied' or 'clean'; anything else is a foreign edit and fails closed."""
+    patch = fastpath_bytes(root, name)
+    if not git(root, 'apply', '--reverse', '--check', '-', check=False, input=patch).returncode:
+        return 'applied'
+    if not git(root, 'apply', '--check', '-', check=False, input=patch).returncode:
+        return 'clean'
+    raise RuntimeError(f'GL4ES {FASTPATH_PATCHES[name]} is neither upstream nor patched '
+                       f'by {name}; refusing to touch it')
+
+
+def set_fastpaths(root, wanted):
+    root = Path(root).resolve()
+    check_revision(root)
+    wanted = set(wanted)
+    states = {name: fastpath_state(root, name) for name in FASTPATH_PATCHES}  # all checks first
+    actions = {}
+    for name, state in states.items():
+        patch = fastpath_bytes(root, name)
+        if name in wanted and state == 'clean':
+            git(root, 'apply', '-', input=patch)
+            actions[name] = 'applied'
+        elif name not in wanted and state == 'applied':
+            git(root, 'apply', '--reverse', '-', input=patch)
+            actions[name] = 'reverted'
+        else:
+            actions[name] = 'already applied' if state == 'applied' else 'off'
+        if fastpath_state(root, name) != ('applied' if name in wanted else 'clean'):
+            raise RuntimeError(f'GL4ES fast path {name}: postcondition failed')
+    return actions
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('checkout', type=Path)
+    parser.add_argument('--fastpath', default='all',
+                        help="per-draw CPU patches: 'all' (default), 'none' or a comma list of: "
+                             + ', '.join(FASTPATH_PATCHES))
     args = parser.parse_args()
     try:
         print(f'GL4ES normalization patch: {apply_patch(args.checkout)}')
+        for name, action in set_fastpaths(args.checkout, fastpath_names(args.fastpath)).items():
+            print(f'GL4ES fast path {name}: {action}')
     except (RuntimeError, OSError) as error:
         parser.exit(1, f'{error}\n')
 
