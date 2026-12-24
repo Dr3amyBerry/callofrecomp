@@ -10,8 +10,6 @@ Registered for the module 'gamex86' (extends gamex86.UNITS; imported by
 tools/recomp/hle/__init__.py). Verified with tools/recomp/fnlevel_diff.py
 --hle gamex86.
 """
-import os
-
 from . import HleFunction, HleUnit, gamex86
 
 # 0x2002a440 rle(src, dst, n), cdecl, returns the output length in EAX.
@@ -101,6 +99,4 @@ UNITS = [
 ]
 
 # Join the module's registry (hle.registry('gamex86') reads gamex86.UNITS).
-# DEV GATE (removed once verified): off unless CODRECOMP_HLE_SAVE_DEV=1.
-if os.environ.get('CODRECOMP_HLE_SAVE_DEV') == '1':
-    gamex86.UNITS.extend(u for u in UNITS if u.lo not in {v.lo for v in gamex86.UNITS})
+gamex86.UNITS.extend(u for u in UNITS if u.lo not in {v.lo for v in gamex86.UNITS})

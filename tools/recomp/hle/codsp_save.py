@@ -33,8 +33,6 @@ streams byte for byte).
 Registered for the module 'codsp' (extends codsp.UNITS; imported by
 tools/recomp/hle/__init__.py).
 """
-import os
-
 from . import HleFunction, HleUnit, codsp
 
 # deflate_state offsets (zlib 1.1.4, this build)
@@ -178,7 +176,9 @@ HLE_RET(0u);
 # longest_match call included.
 _DFAST = r"""
 /* 0: entry 0x498fc0, 1: 0x498fe1 (fill_window returned), 2: 0x499067 (longest_match returned),
-   3: 0x499240 (flush_pending returned). Returns 1 when a check fails (nothing written). */
+   3: 0x499240 (flush_pending returned). Returns 1 when a check fails (nothing written), 2 when the
+   function returns (ESP at the return address: the caller does HLE_RET), 0 after an emulated CALL
+   (PC = callee). */
 __attribute__((noinline)) static int hle_dfast_run(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem, int mode) {
   const uint32_t esp = HLE_REG(0x10);
   uint32_t s, L;
@@ -216,7 +216,8 @@ __attribute__((noinline)) static int hle_dfast_run(uint8_t *restrict guest_regs,
   uint8_t *const PREV = GR(prev32), *const HEAD = GR(head32), *const DB = GR(db32), *const LB = GR(lb32);
   const uint32_t E = L - 4u;   /* longest_match's return-address slot */
   hle_lm_t lmo; uint32_t f_ebx = 0, f_ebp = 0, f_edi = 0; int lm_ran = 0;
-  uint32_t bflush = 0, pc, sp, push1 = 0, push2 = 0;
+  uint32_t bflush = 0, pc = 0, sp, push1 = 0, push2 = 0;
+  int ret = 0;
   if (mode == 0) {
     hle_st32(GR(esp - 4u), ebx); hle_st32(GR(esp - 8u), ebp); hle_st32(GR(esp - 0xcu), HLE_REG(0x18));
     hle_st32(GR(esp - 0x10u), edi);
@@ -330,12 +331,11 @@ after_lm:  /* 0x49906a */
   push1 = ecx; ecx = s;
   sp = L - 8u; push2 = 0x499230u; pc = 0x49cfd0u;
   goto leave;
-ret0:  /* pop edi, esi, ebp; xor eax, eax; pop ebx; ret */
+ret0:  /* pop edi, esi, ebp; xor eax, eax; pop ebx; then the caller's HLE_RET */
   hle_dz_flags_logic(guest_regs, 0u);
   edi = hle_ld32(GR(L)); ebp = hle_ld32(GR(L + 8u)); ebx = hle_ld32(GR(L + 0xcu)); eax = 0u;
   HLE_SET(0x18, hle_ld32(GR(L + 4u)));
-  pc = hle_ld32(GR(L + 0x10u)); sp = L + 0x14u;
-  HLE_SET(0x284, pc);
+  sp = L + 0x10u; ret = 2;
   goto done;
 leave:   /* the frame of the last longest_match call, then the exit's pushes (x86 order) */
   if (lm_ran) { hle_lm_frame(guest_mem, E, f_ebx, f_ebp, f_edi, &lmo); hle_st32(GR(E), 0x499067u); HLE_SET(0x284, 0x499067u); }
@@ -347,8 +347,8 @@ done:
   hle_st32(S + 0x68, match_start); hle_st32(S + 0x6c, lookahead); hle_st32(S + 0x1698, last_lit);
   HLE_SET(0x0, eax); HLE_SET(0x4, ecx); HLE_SET(0x8, edx); HLE_SET(0xc, ebx);
   HLE_SET(0x14, ebp); HLE_SET(0x1c, edi); HLE_SET(0x10, sp);
-  PC = pc;
-  return 0;
+  if (!ret) PC = pc;
+  return ret;
 }
 """
 
@@ -421,7 +421,9 @@ def _setup(extra):
 
 def _dfast(mode, entry):
     return HleFunction(entry, f"""
-if (hle_dfast_run(guest_regs, guest_mem, {mode})) {{ HLE_TRANSLATED(0x{entry:x}u); return; }}
+const int r = hle_dfast_run(guest_regs, guest_mem, {mode});
+if (r == 1) {{ HLE_TRANSLATED(0x{entry:x}u); return; }}
+if (r == 2) HLE_RET(0u);
 """, 0, f'0x{entry:x} zlib deflate_fast ({("entry", "after fill_window", "after longest_match", "after flush_pending")[mode]})',
         callsite=False, support=_CORE + _DFAST if mode == 0 else '',
         test_setup=_setup((r"""
@@ -582,6 +584,4 @@ UNITS = [
 ]
 
 # Join the module's registry (hle.registry('codsp') reads codsp.UNITS).
-# DEV GATE (removed once verified): off unless CODRECOMP_HLE_SAVE_DEV=1.
-if os.environ.get('CODRECOMP_HLE_SAVE_DEV') == '1':
-    codsp.UNITS.extend(u for u in UNITS if u.lo not in {v.lo for v in codsp.UNITS})
+codsp.UNITS.extend(u for u in UNITS if u.lo not in {v.lo for v in codsp.UNITS})
