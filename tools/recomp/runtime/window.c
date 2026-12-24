@@ -573,6 +573,8 @@ K(SwapBuffers) {
         mouse_buttons &= ~1u; post(0x0202, mouse_buttons, pending_menu_position);
     }
     {   /* Always-on, cheap: frames per second x10 for the optional on-screen counter. */
+        extern void guest_debug_force_cheats(void);
+        guest_debug_force_cheats();  // test aid; no-op unless profile/force_cheats
         static Uint64 fps_start; static unsigned fps_frames;
         Uint64 fps_now = SDL_GetPerformanceCounter(), fps_freq = SDL_GetPerformanceFrequency();
         if (!fps_start) fps_start = fps_now;

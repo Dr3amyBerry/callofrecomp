@@ -111,6 +111,20 @@ void guest_commit(uint32_t addr, uint32_t size) {
 
 int guest_committed(uint32_t addr) { return committed[addr >> 12]; }
 
+/* Test aid only (CODRECOMP_FORCE_CHEATS=1, set when profile/force_cheats
+ * exists): CoD 1.5 SP rejects cheat commands even with sv_cheats 1 at start.
+ * gamex86 CheatsOk (0x20016bf0) reads its vmCvar copy of sv_cheats at
+ * 0x2029762c, refreshed from the engine only when the cvar changes, so writing
+ * 1 there once per frame lets `give` work for visual checks (scopes, HUD).
+ * Never active in normal play. */
+#define GAMEX86_CHEATS_INTEGER 0x2029762cu
+void guest_debug_force_cheats(void) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *v = getenv("CODRECOMP_FORCE_CHEATS"); enabled = v && v[0] == '1'; }
+    if (!enabled || !MEM || !guest_committed(GAMEX86_CHEATS_INTEGER)) return;
+    if (mem32(GAMEX86_CHEATS_INTEGER) != 1u) wr(G(GAMEX86_CHEATS_INTEGER), 4, 1u);
+}
+
 static uint32_t heap_top = HEAP_BASE;
 typedef struct heap_block {
     uint32_t base, span, size;
