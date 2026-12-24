@@ -127,6 +127,9 @@ __attribute__((always_inline, unused)) static inline fnl_unit_fn fnl_ufind(const
 #ifndef FNL_ICALL_HIT
 #define FNL_ICALL_HIT() ((void)0)  // fnlevel_diff counts table hits
 #endif
+#ifndef FNL_SWITCH_HIT
+#define FNL_SWITCH_HIT() ((void)0)  // fnlevel_diff counts switch jumps that stay in the unit
+#endif
 // Call the unit that starts at PC, if any (same depth bound as fnl_ucall).
 __attribute__((always_inline, unused)) static inline int fnl_icall(const uint32_t *keys, const fnl_unit_fn *fns,
                                                                  unsigned bits, uint8_t *restrict r,

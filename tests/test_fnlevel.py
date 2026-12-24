@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/recomp"))
@@ -242,6 +243,29 @@ class StaticTests(unittest.TestCase):
         self.assertIn("rc_18=(uint32_t)rd(guest_regs+0x18,4);", call.split("goto L_1001;")[0])
         self.assertEqual(entries, [0x1000, 0x1001])
 
+    def switch_unit(self, tables):
+        # 0x1000: EAX = 1, ECX = 5; jmp [eax*4 + 0x5000] (MSVC switch shape); cases 0x1001 (EDX = ECX) and 0x1002
+        jmp = [('INT_MULT', u(0x100), [r(0x0), c(4)]), ('INT_ADD', u(0x110), [c(0x5000), u(0x100)]),
+               ('LOAD', u(0x120), [LOADSP, u(0x110)]), ('BRANCHIND', None, [u(0x120)])]
+        insns = [(0x1000, 1, [('COPY', r(0x0), [c(1)]), ('COPY', r(0x4), [c(5)])] + jmp),
+                 (0x1001, 1, [('COPY', r(0x8), [r(0x4)])]), (0x1002, 1, ret_ops())]
+        return fnlevel.build_unit(insns, {0x1000, 0x1001, 0x1002}, {}, 't', {}, jump_tables=tables)
+
+    def test_switch_goes_straight_to_case_entries(self):
+        unit, entries, info = self.switch_unit({0x1000: [0x1001, 0x1002, 0x7777]})
+        text = "\n".join(unit)
+        self.assertEqual((info["switch_sites"], info["switch_cases"]), (1, 2))  # 0x7777 is no entry
+        site = text[text.index("PC=(uint32_t)ut_120_4;"):]
+        site = site[:site.index("\n")]
+        # written back first, then the cases without any reload; other targets leave
+        self.assertLess(site.index("wr(guest_regs+0x4,4,(u128)rc_4);"), site.index("switch (PC - 0x1000u < 3u"))
+        self.assertIn("case 2: FNL_SWITCH_HIT(); goto L_1001; case 3: FNL_SWITCH_HIT(); goto L_1002; "
+                      "default: return; }", site)
+        self.assertNotIn("rd(guest_regs", site)
+        plain = "\n".join(self.switch_unit(None)[0])
+        self.assertNotIn("FNL_SWITCH_HIT", plain)
+        self.assertNotIn("switch_sites", self.switch_unit(None)[2])
+
     def test_wide_sse_group_is_split_in_lanes(self):
         insns = [(0x1000, 1, [('LOAD', r(0x1200, 16), [LOADSP, r(0x0)]),
                               ('FLOAT_MULT', r(0x1204), [r(0x1204), r(0x1200)]),
@@ -473,6 +497,20 @@ class HleTests(unittest.TestCase):
         self.assertIn(hle.GR_DEF, text)   # fnlevel_diff masks guest addresses through this line
         _, none = hle.apply(lines, [0x1006], 'can', self.unit())
         self.assertEqual(none, [])        # an entry the unit is never entered at is not wired
+
+    def test_fallback_in_units_and_call_site_copies(self):
+        f = hle.HleFunction(0x1000, 'if (HLE_REG(0x0)) HLE_FALLBACK();\n' + HLE_BODY, 2, 'test')
+        lines = ['#include "fnlevel_rt.h"',
+                 'static __attribute__((noinline)) void can_fnl_1000(uint8_t *restrict guest_regs, '
+                 'uint8_t *restrict guest_mem) {', ' body;', '}']
+        out, _ = hle.apply(lines, [0x1000], 'can', hle.HleUnit(0x1000, (f,)))
+        self.assertIn('#define HLE_FALLBACK() do { HLE_TRANSLATED(0x1000u); return; } while (0)', '\n'.join(out))
+        name, cs = hle.callsite_copy('can', hle.HleUnit(0x1000, (f,)), f)
+        # a call-site copy hands the entry state back as an exhausted call depth does
+        self.assertIn('#define HLE_FALLBACK() do { PC = 0x1000u; return 0; } while (0)', '\n'.join(cs))
+        bad = hle.HleFunction(0x1000, 'HLE_TRANSLATED(0x1000u); return;\n' + HLE_BODY, 2, 'test')
+        with self.assertRaises(ValueError):
+            hle.callsite_copy('can', hle.HleUnit(0x1000, (bad,)), bad)
 
     def test_excluded_bytes_are_only_the_slots_left_empty(self):
         self.assertEqual(hle.excluded_reg_bytes(self.unit()), [(0x1160, 0x1168), (0x1170, 0x1178)])
@@ -822,6 +860,48 @@ def rep_module(rng, count=24):
     return insns, count
 
 
+def switch_module():
+    """0x1000: ECX &= 1, EAX = 0x11111111, call 0x2000 (EAX = 0x2222); 0x1001: jmp [ecx*4 + 0x5000];
+    case 0x1002: [0x40] = EAX, ret; case 0x1004: EDX = EAX, ret. A harness PE holds the table."""
+    jmp = [('INT_MULT', u(0x100), [r(0x4), c(4)]), ('INT_ADD', u(0x110), [c(0x5000), u(0x100)]),
+           ('LOAD', u(0x120), [LOADSP, u(0x110)]), ('BRANCHIND', None, [u(0x120)])]
+    insns = [(0x1000, 1, [('INT_AND', r(0x4), [r(0x4), c(1)]), ('COPY', r(0x0), [c(0x11111111)])]
+              + push_ret(0x1001) + [('CALL', None, [('m', 0x2000, 4)])]),
+             (0x1001, 1, jmp),
+             (0x1002, 1, [('STORE', None, [LOADSP, c(0x40), r(0x0)])]), (0x1003, 1, ret_ops()),
+             (0x1004, 1, [('COPY', r(0x8), [r(0x0)])]), (0x1005, 1, ret_ops()),
+             (0x2000, 1, [('COPY', r(0x0), [c(0x2222)])] + ret_ops())]
+    table = bytes.fromhex('02100000' '04100000')
+
+    def rva_to_offset(rva):
+        a = (rva + fnlevel_diff.PE.image_base) & 0xffffffff
+        if 0x5000 <= a < 0x5008:
+            return a - 0x5000
+        raise ValueError(rva)
+    pe = SimpleNamespace(**vars(fnlevel_diff.PE), data=table, rva_to_offset=rva_to_offset)
+    return insns, pe
+
+
+class SwitchDispatchTests(unittest.TestCase):
+    def test_cases_see_the_registers_a_callee_wrote(self):
+        # EAX is read only by the cases: the call must reload it because the cases are successors
+        insns, pe = switch_module()
+        srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, 6, [0x1000], pe=pe)
+        self.assertEqual((info["switch_sites"], info["switch_cases"]), (1, 2))
+        resume = srcs[1][srcs[1].index("fnl_call(can_chunk_1)"):]
+        self.assertIn("rc_0=(uint32_t)rd(guest_regs+0x0,4);", resume.split("goto L_1001;")[0])
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        text = "\n".join(srcs) + fnlevel_diff.harness(insns, 6, n, entries, [0x1001], trials=300, seed=4,
+                                                      abi_flags=False, tables={0x5000: [0x1002, 0x1004]})
+        with tempfile.TemporaryDirectory() as d:
+            results = fnlevel_diff.compile_and_run(cc, d, "sw", text, fnlevel_diff.bitwise_opts(cc))
+        for opt, rc, out in results:
+            self.assertEqual(rc, 0, f"{opt}: {out[:3000]}")
+            self.assertGreater(stat(out, "switch_hits"), 100, out)
+
+
 class RepStringTests(unittest.TestCase):
     def test_shapes(self):
         for kind in ('movs', 'stos'):
@@ -900,6 +980,24 @@ class RealFunctionTests(unittest.TestCase):
 
     def test_hot_functions_abi_flags(self):
         self.check(True)
+
+    def test_switch_dispatch(self):
+        """0x463880 (script interpreter, 15 switches) with its jump tables from the binary."""
+        cc = find_cc()
+        exe = ROOT / ".local/private/Call of Duty Deluxe Edition/CoDSP.exe"
+        if not cc or not exe.exists():
+            self.skipTest("C compiler or CoDSP.exe not available")
+        saved = fnlevel.DSLOTS
+        fnlevel.DSLOTS = True
+        try:
+            for lo, info, results in fnlevel_diff.verify_functions(PCODE, [0x463880], trials=150, seed=7,
+                                                                  abi_flags=True, cc=cc, pe=exe):
+                self.assertEqual(info["switch_sites"], 15)
+                for opt, rc, out in results:
+                    self.assertEqual(rc, 0, f"{lo:x} {opt}: {out[:3000]}")
+                    self.assertGreater(stat(out, "switch_hits"), 1000, f"{lo:x} {opt}: {out}")
+        finally:
+            fnlevel.DSLOTS = saved
 
     def test_hle_units(self):
         """Hand-written units against the unoptimized translation (see fnlevel_diff --ref-optnone)."""

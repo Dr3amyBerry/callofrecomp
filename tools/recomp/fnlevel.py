@@ -31,6 +31,12 @@ jumps, the target's chunk, instead of returning to the dispatcher; with
 --thunk-calls those CALLIND/BRANCHIND also run host thunks (imports) in place
 through the runtime's guest_thunk_call and continue in the unit.
 
+A switch (`jmp [reg*4 + table]`, its table read from the PE) whose cases are
+entries of the unit writes back its dirty registers and jumps straight to the
+case's entry label, without the entry dispatch's reload of every register
+live at some entry: the cases are liveness successors of the BRANCHIND. Any
+other target leaves as before (--no-switch-dispatch: always leave).
+
 Units listed in the HLE registry (tools/recomp/hle/<ident>.py) get hand-written
 C for their verified entries in front of the translated body (hle.apply);
 `--no-hle` patches the plain translation.
@@ -144,7 +150,7 @@ class Analysis:
     """Op-level CFG of one function plus flag and register-cell dataflow."""
 
     def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset(), names=None,
-                 unit_calls=None, hle_resume=frozenset()):
+                 unit_calls=None, hle_resume=frozenset(), branch_targets=None):
         self.body = body
         self.index = {a: j for j, (a, _, _) in enumerate(body)}
         self.end_of = {a + n: j for j, (a, n, _) in enumerate(body)}
@@ -153,6 +159,14 @@ class Analysis:
         self.call_target = {}
         self.icall_ret = {}   # CALLIND node -> return site (an instruction of the unit)
         self.jump_target = {}  # exit node of a BRANCH/CBRANCH/CALL with a known target -> target
+        # BRANCHIND node of a switch -> case targets that are unit entries
+        # (build_unit: jump_tables). The node writes back its dirty cells
+        # (flush_set) and then jumps to the case's entry label without
+        # reloading: each case is a successor for liveness (a cell live at the
+        # case is live here, so its local holds the current value) but
+        # carries nothing dirty (_dirty), exactly the state the entry
+        # dispatch would give it. Any other target leaves as before.
+        self.branch_targets = {}
         index = self.index
         for j, (addr, length, ops) in enumerate(body):
             nxt = addr + length
@@ -198,6 +212,10 @@ class Analysis:
                         self.exit_kind[node] = EXIT_KIND[mn]
                         if mn == 'CALLIND' and nxt in index:
                             self.icall_ret[node] = nxt
+                        if mn == 'BRANCHIND' and (branch_targets or {}).get(addr):
+                            targets = tuple(branch_targets[addr])
+                            self.branch_targets[node] = targets
+                            s.extend((index[t], 0) for t in targets)
                     else:
                         if mn == 'CALLOTHER' and ins[0][1] not in pure_ops:
                             name = (names or {}).get(ins[0][1], f'op{ins[0][1]}')
@@ -377,6 +395,8 @@ class Analysis:
             changed = False
             for n in self.nodes:
                 out = dirty[n] | rw[n][1]
+                if n in self.branch_targets:
+                    out = set()  # a switch writes back before it jumps to a case
                 for s in self.succ[n]:
                     if not out <= dirty[s]:
                         dirty[s] |= out
@@ -635,6 +655,10 @@ class FnGen(Gen):
                 raise AssertionError(f'unexpected exit in {node}: {text}')
             return text
         flush = flush_code(an.flush_set(node))
+        if node in an.branch_targets:
+            converted = self._switch_exit(node, text, flush)
+            if converted is not None:
+                return converted
         if node in an.sync:
             t, ret = an.call_target[node]
             exit_text = f'PC=0x{t:x}u; return;'
@@ -657,6 +681,34 @@ class FnGen(Gen):
                 return converted
         text = text.replace('goto dyn;', flush + 'return/*fnl*/;')
         return text.replace('return;', flush + 'return/*fnl*/;')
+
+    def _switch_exit(self, node, text, flush):
+        """A switch's BRANCHIND whose cases are entries of this unit, or None.
+
+        PC is set to the loaded target and the dirty cells are written back
+        as for any exit; a case target then goes to its entry label (the one
+        the entry dispatch uses) directly, without the entry dispatch's
+        reload: the cases are liveness successors of this node (Analysis), so
+        every cell live there already holds its current value, and nothing
+        is dirty, as after the entry dispatch. Any other target leaves
+        exactly as the plain BRANCHIND does (re-entering the unit's entry
+        dispatch with --indirect-unit-calls, else returning to the
+        dispatcher). Measured alternatives: keeping the cells dirty across
+        the switch spreads them over every handler's exits (slower), and a
+        per-case reload of the live cells grows the code (slower).
+        """
+        if text.count('goto dyn;') != 1:
+            return None
+        if self.indirect:
+            self.stats['indirect_jumps'] += 1
+            leave = 'goto fnl_entry;'
+        else:
+            leave = 'return/*fnl*/;'
+        k = self.entry_number
+        targets = self.an.branch_targets[node]
+        cases = ' '.join(f'case {k[t]}: FNL_SWITCH_HIT(); goto L_{t:x};' for t in targets)
+        self.switch_cases += len(targets)
+        return text.replace('goto dyn;', f'{flush}switch ({self.entry_index}) {{ {cases} default: {leave} }}')
 
     def icall_code(self):
         """(declarations, call expression) of a call through the module's unit table.
@@ -769,7 +821,7 @@ CONV = re.compile(r'\b(f2d|d2f)\(')
 
 def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
                name=None, static=True, direct_calls=True, unit_calls=None, hle_resume=frozenset(),
-               rep_fast=False, indirect=None):
+               rep_fast=False, indirect=None, jump_tables=None):
     """C lines of one function unit plus statistics.
 
     fn_insns: the function's instructions (address order); entries: the
@@ -783,6 +835,9 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     that return there). rep_fast: pcode2c --rep-string-fast.
     indirect (unit_table's, with unit_calls):
     --indirect-unit-calls (FnGen._indirect_exit).
+    jump_tables ({switch `jmp` address: case targets}, pcode2c.jump_tables):
+    a switch BRANCHIND of the function goes straight to the entry labels of
+    the cases that are unit entries (FnGen._switch_exit).
     """
     body = [(a, n, [(mn, o, list(ins)) for mn, o, ins in ops]) for a, n, ops in fn_insns]
     if not body:
@@ -795,9 +850,19 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
         indirect = None
     # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
     # translated without --fast-direct-calls: uix86)
+    addrs = {a for a, _, _ in body}
+    unit_entries = sorted({lo} | (set(entries) & addrs))
+    entry_set = set(unit_entries)
+    branch_targets = {}
+    for a, _, ops in body:
+        cases = (jump_tables or {}).get(a)
+        if cases and ops and ops[-1][0] == 'BRANCHIND':
+            known = sorted(set(cases) & entry_set)
+            if known:
+                branch_targets[a] = known
     an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops,
                   unit_calls={t: uc.get('summary') for t, uc in unit_calls.items()},
-                  hle_resume=frozenset(hle_resume))
+                  hle_resume=frozenset(hle_resume), branch_targets=branch_targets)
     g = FnGen(userops, an, ident)
     g.dslots = DSLOTS
     g.rep_fast = rep_fast
@@ -806,10 +871,17 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     g.unit_calls = unit_calls
     g.stats = dict.fromkeys(('unit_calls', 'inlined_calls', 'flushes_deferred', 'reloads_skipped'), 0)
     g.indirect = indirect
+    # Entry dispatch through a dense byte/halfword index (a jump table)
+    # instead of a compare tree over sparse 32-bit PCs; switch BRANCHINDs
+    # (_switch_exit) use the same index.
+    span = unit_entries[-1] - lo + 1
+    g.entry_number = {e: k + 1 for k, e in enumerate(unit_entries)}
+    g.entry_index = f'PC - 0x{lo:x}u < {span}u ? fnl_idx[PC - 0x{lo:x}u] : 0'
+    g.switch_cases = 0
     if indirect:
         g.stats.update(dict.fromkeys(('indirect_calls', 'indirect_tail_calls', 'indirect_jumps', 'tail_calls',
                                       'chunk_tail_calls', 'thunk_sites'), 0))
-    addrs = set(an.index)
+    assert addrs == set(an.index)
     out = [' goto fnl_entry;']
     emit_virtual_stack_chunk(g, body, addrs, out, an.removed, set(), set(), True, values)
     lines = []
@@ -827,20 +899,15 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
             if 'return;' in line:
                 raise AssertionError(f'unhandled return: {line}')
         lines.append(line.replace('return/*fnl*/;', 'return;'))
-    unit_entries = sorted({lo} | (set(entries) & addrs))
     # One shared load of every register live at some entry: loading a cell
     # that is not live is harmless (it equals guest_regs and is not dirty).
     live_at_entry = set().union(*(an.live[(an.index[e], 0)] for e in unit_entries))
-    # Entry dispatch through a dense byte/halfword index (a jump table)
-    # instead of a compare tree over sparse 32-bit PCs.
-    span = unit_entries[-1] - lo + 1
     ctype = 'uint8_t' if len(unit_entries) < 255 else 'uint16_t'
     index = [0] * span
     for k, e in enumerate(unit_entries):
         index[e - lo] = k + 1
     table = ','.join(map(str, index))
-    dispatch = [f' {{ static const {ctype} fnl_idx[{span}] = {{{table}}};',
-                f'  switch (PC - 0x{lo:x}u < {span}u ? fnl_idx[PC - 0x{lo:x}u] : 0) {{']
+    dispatch = [' {', f'  switch ({g.entry_index}) {{']
     cases = [f'  case {k + 1}: goto L_{e:x};' for k, e in enumerate(unit_entries)]
     fn = name or f'{ident}_fnl_{lo:x}'
     default = '  default: return;'
@@ -852,7 +919,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     head = UNIT_ATTR if unit_linkage and static else FAST_BODY_ATTR if static else 'void'
     text = ([f'{head} {fn}(uint8_t *restrict guest_regs, '
              'uint8_t *restrict guest_mem) {', '#define GR(a) (guest_mem + (uint32_t)(a))']
-            + decls + lines + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
+            + decls + [f' static const {ctype} fnl_idx[{span}] = {{{table}}};'] + lines
+            + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
                                default, ' } }', '}',
                                '#undef GR', ''])
     text = [CONV.sub(r'fnl_\1(', l.replace('R+', 'guest_regs+').replace('G(', 'GR('))
@@ -877,6 +945,9 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
         info.update(g.stats)
     if rep_fast:
         info['rep_fast'] = g.rep_fast_sites
+    if branch_targets:
+        info['switch_sites'] = len(branch_targets)
+        info['switch_cases'] = g.switch_cases
     return text, unit_entries, info
 
 
@@ -1323,6 +1394,9 @@ def main():
                        help='with --unit-calls: call HLE units instead of inlining their body')
         p.add_argument('--rep-string-fast', action='store_true',
                        help='match parts translated with pcode2c --rep-string-fast')
+        p.add_argument('--no-switch-dispatch', action='store_true',
+                       help='a switch BRANCHIND (jump table read from the PE) leaves like any other indirect '
+                            'jump instead of going straight to the case entries of the unit')
     sub.choices['emit'].add_argument('-o', '--out', type=Path, required=True,
                                      help='C file with the units as extern functions (measurement)')
     pp = sub.choices['patch']
@@ -1344,6 +1418,9 @@ def main():
     registry = {} if args.no_hle else hle.registry(ident)
     if args.rep_string_fast:
         kw['rep_fast'] = True
+    if not args.no_switch_dispatch:
+        from pe_inspect import PEFile
+        kw['jump_tables'] = {a: t for a, t in pcode2c.jump_tables(insns, PEFile(args.pe)).items() if t}
     if args.unit_calls:
         all_units = [int(x, 16) for x in read_functions(args.unit_calls)]
         missing = sorted(set(los) - set(all_units))

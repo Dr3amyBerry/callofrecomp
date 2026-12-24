@@ -57,10 +57,11 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
-static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, icall_hits, thunk_hits, thunk_miss;
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, icall_hits, thunk_hits, thunk_miss, switch_hits;
 #define HLE_HIT() (hle_hits++)
 #define HLE_FAST() (hle_fast++)
 #define FNL_ICALL_HIT() (icall_hits++)
+#define FNL_SWITCH_HIT() (switch_hits++)
 /* units run with recomp_miss 0: a thunk call must not leave it set (thunk_miss counts violations) */
 #define FNL_THUNK_HIT() (thunk_hits++, thunk_miss += recomp_miss != 0)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
@@ -273,6 +274,9 @@ FNL_MAIN_ATTR int main(void) {
     st32(mem[0], esp, SENTINEL);
     memcpy(regs[0] + 0x10, &esp, 4);
     pcs[0] = (rng() %% 4) ? entries[0] : entries[rng() %% NENTRIES];
+    /* --pe: the function's switch tables (pcode2c.jump_tables) in the folded window, 3 trials in 4 */
+    if (rng() %% 4) {
+%(jt_init)s    }
     /* hle.HleFunction.test_setup: shape the random state of a trial that starts at that entry */
 #define SETR(o, v) do { uint32_t v_ = (v); memcpy(regs[0] + (o), &v_, 4); } while (0)
 %(setups)s
@@ -313,8 +317,8 @@ FNL_MAIN_ATTR int main(void) {
     }
   }
   if (thunk_miss) { fprintf(stderr, "recomp_miss left set by %%lu thunk calls\n", thunk_miss); mismatches++; }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu hle_fast=%%lu icall_hits=%%lu thunk_hits=%%lu mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, hle_fast, icall_hits, thunk_hits, mismatches);
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu hle_fast=%%lu icall_hits=%%lu thunk_hits=%%lu switch_hits=%%lu mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, hle_fast, icall_hits, thunk_hits, switch_hits, mismatches);
   return mismatches ? 1 : 0;
 }
 """
@@ -322,7 +326,8 @@ FNL_MAIN_ATTR int main(void) {
 
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
             direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
-            hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False, thunk_calls=False):
+            hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False, thunk_calls=False,
+            pe=None, switch_dispatch=True):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -341,15 +346,21 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     unit table of all units appended to the candidate. thunk_calls (with
     indirect_calls): `fnlevel.py --thunk-calls`, units run the harness thunks
     in place.
+    pe: a harness PE with the module's image bytes (harness_pe): both sides
+    get the switch cases of its jump tables as entries, as in a real build,
+    and the candidate units go straight to them (fnlevel.build_unit
+    jump_tables) unless switch_dispatch is False.
     """
     userops = userops or {}
+    pe = pe or PE
+    tables = {a: t for a, t in pcode2c.jump_tables(insns, pe).items() if t}
     saved = pcode2c.CHUNK
     pcode2c.CHUNK = chunk_size
     try:
         out = []
         for ident in ('ref', 'can'):
             parts, _, unsupported = pcode2c.generate(
-                insns, userops, PE, 'T.exe', ident, parts=1, x87_virtual_stack=True,
+                insns, userops, pe, 'T.exe', ident, parts=1, x87_virtual_stack=True,
                 x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
                 fast_direct_calls=direct_calls, x87_double_slots=fnlevel.DSLOTS,
                 rep_string_fast=rep_fast and ident == 'can')
@@ -358,7 +369,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
                 raise ValueError(f'unsupported ops {unsupported}')
             out.append(parts[0].split('\n'))
         chunk_of = {a: i // chunk_size for i, (a, _, _) in enumerate(insns)}
-        entries = pcode2c.entry_points(insns, function_entries, [PE.image_base + PE.entry_rva], pe=PE)
+        entries = pcode2c.entry_points(insns, function_entries, [pe.image_base + pe.entry_rva], pe=pe)
         if units is None:
             units = [(lo, [x for x in insns if chunk_of[x[0]] == chunk_of[lo]])]
         hle_units = dict(hle_units or {})
@@ -375,6 +386,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             unit, ue, uinfo = fnlevel.build_unit(
                 fn, entries, chunk_of, 'can', userops, values=values, abi_flags=(unit_abi or {}).get(ulo, abi_flags),
                 direct_calls=direct_calls, unit_calls=calls, rep_fast=rep_fast, indirect=indirect,
+                jump_tables=tables if switch_dispatch else None,
                 hle_resume=frozenset(hle_units[ulo].entries()) if ulo in hle_units and calls is not None else ())
             if ulo in hle_units:
                 unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo])
@@ -403,7 +415,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
 
 
 def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags, starts_at=None,
-            exclude=(), special_fp=0, targets=(), target_pct=0, setups=()):
+            exclude=(), special_fp=0, targets=(), target_pct=0, setups=(), tables=None):
     chunks = [insns[k * chunk_size:(k + 1) * chunk_size] for k in range(n)]
     starts = [c[0][0] for c in chunks]
     ends = [c[-1][0] + c[-1][1] for c in chunks]
@@ -419,7 +431,26 @@ def harness(insns, chunk_size, n, unit_entries, rets, *, trials, seed, abi_flags
         excl_lo=''.join(f'{a}u,' for a, _ in exclude), excl_hi=''.join(f'{b}u,' for _, b in exclude),
         nexcl=len(exclude), targets=''.join(f'{t}u,' for t in targets), ntargets=len(targets),
         target_pct=int(target_pct),
-        setups=''.join(f'    if (pcs[0] == 0x{e:x}u) {{ {s} }}' + chr(10) for e, s in setups))
+        setups=''.join(f'    if (pcs[0] == 0x{e:x}u) {{ {s} }}' + chr(10) for e, s in setups),
+        jt_init=''.join(f'      {{ static const uint32_t t[] = {{{",".join(f"{v}u" for v in ts)}}}; '
+                        f'for (unsigned k = 0; k < {len(ts)}u; k++) st32(mem[0], 0x{a:x}u + 4u * k, t[k]); }}' + chr(10)
+                        for a, ts in sorted((tables or {}).items())))
+
+
+def table_contents(insns, pe):
+    """{table address: case targets} of the switches of `insns` (pcode2c.jump_tables)."""
+    tables = pcode2c.jump_tables(insns, pe)
+    return {pcode2c.jump_table_address(ops): tables[a] for a, _, ops in insns if tables.get(a)}
+
+
+def harness_pe(path):
+    """The harness PE (no imports or exports, entry at the image base) with the
+    image bytes of the module at `path`, so pcode2c.jump_tables reads its switch tables."""
+    from pe_inspect import PEFile
+    real = PEFile(Path(path))
+    return SimpleNamespace(imports=lambda: [], exports=lambda: [], image_base=real.image_base,
+                           size_of_image=PE.size_of_image, entry_rva=0, data=real.data,
+                           rva_to_offset=real.rva_to_offset)
 
 
 def return_sites(fn_insns):
@@ -515,7 +546,8 @@ def bitwise_opts(cc):
 def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, cc, directory=None,
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
                callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
-               indirect_calls=False, target_pct=20, thunk_calls=False, hle_starts_only=False):
+               indirect_calls=False, target_pct=20, thunk_calls=False, hle_starts_only=False,
+               pe=None, switch_dispatch=True):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -536,6 +568,9 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
     thunk_calls (with indirect_calls): --thunk-calls on the candidate; the
     harness thunk addresses (THUNK_BASE) join those target words.
     hle_starts_only (with hle_unit): every trial starts at an HLE entry.
+    pe (harness_pe): switch tables of the real module (see sources); 3
+    trials in 4 also hold the tables in the folded window, so the loaded
+    targets are real cases.
     """
     import tempfile
     exclude = ()
@@ -568,7 +603,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           units=units, unit_calls=unit_calls,
                                           hle_units={t: u for t, u in hle_units.items() if t != lo},
                                           rep_fast=rep_fast, indirect_calls=indirect_calls,
-                                          thunk_calls=thunk_calls)
+                                          thunk_calls=thunk_calls, pe=pe, switch_dispatch=switch_dispatch)
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:
@@ -587,7 +622,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                       exclude=exclude, special_fp=special_fp, targets=targets,
                                       setups=[(f.entry, f.test_setup) for u in hle_units.values()
                                               for f in u.functions if f.test_setup],
-                                      target_pct=target_pct if targets else 0)
+                                      target_pct=target_pct if targets else 0,
+                                      tables=table_contents(mod, pe) if pe is not None else None)
     info['excluded_reg_bytes'] = [f'{a:x}-{b:x}' for a, b in exclude]
     with tempfile.TemporaryDirectory(dir=directory) as d:
         opts = opts or bitwise_opts(cc)
@@ -597,11 +633,12 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
                      callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False,
-                     thunk_calls=False, hle_starts_only=False):
+                     thunk_calls=False, hle_starts_only=False, pe=None, switch_dispatch=True):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
     `hle_module` supplies the HLE units of whichever functions have one.
+    pe: path of the module's binary (switch tables, verify_one).
     """
     import shutil
     cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
@@ -609,6 +646,7 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
     insns, userops, funcs = pcode2c.parse(Path(pcode))
     bodies = fnlevel.parse_bodies(pcode)
     units = hle.registry(hle_module) if hle_module else {}
+    hpe = harness_pe(pe) if pe else None
     if hle_module and not units:
         raise ValueError(f'no HLE registry for {hle_module}')
     for lo in los:
@@ -621,7 +659,8 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                                    hle_unit=units.get(lo), special_fp=special_fp, ref_optnone=ref_optnone,
                                    callees=extra, hle_units=units, unit_calls=unit_calls, rep_fast=rep_fast,
                                    chunk_size=chunk_size, indirect_calls=indirect_calls,
-                                   thunk_calls=thunk_calls, hle_starts_only=hle_starts_only)
+                                   thunk_calls=thunk_calls, hle_starts_only=hle_starts_only,
+                                   pe=hpe, switch_dispatch=switch_dispatch)
         yield lo, info, results
 
 
@@ -665,6 +704,12 @@ def main():
     ap.add_argument('--hle-starts', action='store_true',
                     help='with --hle: every trial starts at an HLE entry of the function')
     ap.add_argument('--chunk-size', type=int, help='instructions per chunk (default: the function size)')
+    ap.add_argument('--pe', type=Path,
+                    help="the module's binary: its switch tables give both sides their case entries and the "
+                         'candidate units go straight to them (fnlevel.py switch dispatch); 3 trials in 4 hold '
+                         'the tables in the folded window')
+    ap.add_argument('--no-switch-dispatch', action='store_true',
+                    help='with --pe: case entries on both sides, candidate units without the switch dispatch')
     args = ap.parse_args()
     fnlevel.DSLOTS = args.x87_double_slots
     pcode2c.Gen.x87_cfg_default = args.x87_vstack_cfg
@@ -686,7 +731,8 @@ def main():
                                               chunk_size=args.chunk_size,
                                               indirect_calls=args.indirect_calls,
                                               thunk_calls=args.thunk_calls,
-                                              hle_starts_only=args.hle_starts):
+                                              hle_starts_only=args.hle_starts,
+                                              pe=args.pe, switch_dispatch=not args.no_switch_dispatch):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')
