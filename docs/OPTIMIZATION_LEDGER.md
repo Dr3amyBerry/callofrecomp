@@ -65,6 +65,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 | `--x87-normal-f2d` (p1/p8) | opt-in | +3,31 % FPS histórico; sin fidelidad binary80 completa |
 | `--arm64-x87-conv-fast`, `--arm64-bind-local`, `--arm64-code-layout` / `--arm64-symbol-order`, `--audio-mix-span` | opt-in, sin medir | Solo oráculos y pruebas de plumbing |
 | `--gl-state-filter`, `pcode2c --module-flag-liveness` | en curso, sin verificar | Tests sintéticos |
+| `memmove` de libc (5,8–6,8 % del hilo): atribución y `--memcpy-stats` | **inconcluso: sin recorte exacto offline** | Cadenas dwarf del perfil `glcost` del TECNO (2026-12-24, `tools/recomp/memmove_callers.py`): 4,47 % del hilo; **64,6 % lo llama el driver Mali dentro de `glDrawElements`** (copia de arrays de cliente; 33,8 % vía `t_glDrawRangeElements` de 0x4f70f0/0x4f6380, vértices intercalados de stride 0x18; 30,7 % vía `t_glDrawElements` de 0x4f32c0/0x4f60e0), **26,4 % el `rep movsd` de 0x4f5940** (ComputeTexCoords copia `tess.texCoords` a `svars` con `setArraysOnce`/tcMod: semántica del juego), 2,5 % 0x480820 (ya HLE), resto < 1,5 % (k_ReadFile, audio, uniforms de gl4es). gl4es no copia arrays y los VBO ya probados (modos 2/3, ruta nativa) empatan. `--memcpy-stats` (OFF; `c1be7df`): wrappers por sitio en libmain + estimación por draw de bytes de cliente (usados, obsoletos, intercalados, posiciones repetidas en el lock); sin la define libmain y libGL no cambian. Pendiente: una pasada en el teléfono para ver si el driver copia intercalados/obsoletos dos veces |
 
 ## Cerrados: no reactivar sin una hipótesis nueva
 
@@ -82,7 +83,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 
 ## Diagnóstico (no optimizan)
 
-`--cpu-profile`, `--gl-profile`, `--gl-time-profile`, `--gl-vk-state-capture`, `--wsa-uncap-bench`.
+`--cpu-profile`, `--gl-profile`, `--gl-time-profile`, `--gl-vk-state-capture`, `--wsa-uncap-bench`, `--memcpy-stats`.
 
 ## Para añadir una fila
 
