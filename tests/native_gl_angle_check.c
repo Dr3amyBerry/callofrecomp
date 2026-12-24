@@ -6,7 +6,9 @@
 // locked client arrays, multi-pass depth EQUAL, lightmap/multitexture
 // blending, alpha test, fog, texenv modes incl. COMBINE with RGB_SCALE,
 // texture matrix, 2D ortho, polygon offset, and draws the native path must
-// leave to GL4ES: GL_QUADS, glBegin/glEnd, lighting) is rendered:
+// covers by mirroring GL4ES' conversions (GL_QUADS, GL_POLYGON) and
+// fixed-function lighting (directional, positional with attenuation, spot,
+// local viewer, specular), plus glBegin/glEnd which stays on GL4ES) is rendered:
 //   A) GL4ES only (as the APK does today);
 //   B) through the native path wrappers (native_gl.c, NGL_HOST_TEST), with
 //      GL4ES (patched with gl4es-native-bridge) as fallback;
@@ -118,7 +120,9 @@ uint64_t native_gl_test_reason(int r);
     X(void, DrawElements, (unsigned, int, unsigned, const void *)) X(void, DrawArrays, (unsigned, int, int)) \
     X(void, Begin, (unsigned)) X(void, End, (void)) X(void, Vertex3f, (float, float, float)) \
     X(void, TexCoord2f, (float, float)) X(void, Lightfv, (unsigned, unsigned, const float *)) \
-    X(void, Normal3f, (float, float, float)) \
+    X(void, Normal3f, (float, float, float)) X(void, Lightf, (unsigned, unsigned, float)) \
+    X(void, LightModelfv, (unsigned, const float *)) X(void, LightModeli, (unsigned, int)) \
+    X(void, Materialfv, (unsigned, unsigned, const float *)) X(void, Materialf, (unsigned, unsigned, float)) \
     X(void, ReadPixels, (int, int, int, int, unsigned, unsigned, void *)) X(void, Finish, (void))
 #define DECL(ret, name, args) static ret (*gl##name) args;
 GLFUNCS(DECL)
@@ -321,12 +325,31 @@ static void scene(void) {
     glTexCoord2f(0, 1); glVertex3f(0, 0.6f, 0);
     SYNC(); glEnd(); scene_draws++;
     next_tile();
-    glEnable(0x0B50); glEnable(0x4000);  // lighting: GL4ES
+    glEnable(0x0B50); glEnable(0x4000);  // lighting, as CoD sets it up (GL_State + R_SetupLights)
     const float lpos[4] = {0.3f, 0.5f, 1.f, 0}, ldif[4] = {0.9f, 0.7f, 0.5f, 1};
+    const float amb[4] = {0.25f, 0.2f, 0.3f, 1}, mat_ad[4] = {0.8f, 0.8f, 0.7f, 0.9f}, mat_sp[4] = {0.3f, 0.3f, 0.3f, 1};
+    const float mat_em[4] = {0.05f, 0, 0.02f, 1};
+    glLightModelfv(0x0B53, amb);
+    glMaterialfv(0x0404, 0x1602, mat_ad); glMaterialfv(0x0404, 0x1202, mat_sp); glMaterialfv(0x0404, 0x1600, mat_em);
+    glMaterialf(0x0404, 0x1601, 0.f);
     glLightfv(0x4000, 0x1203, lpos); glLightfv(0x4000, 0x1201, ldif);
     glEnableClientState(0x8075); glNormalPointer(0x1406, 16, xyz3s);
     modelview(-0.2f, -3.8f);
     DRAW_E();
+    // positional light with attenuation, a spot light, local viewer and shininess
+    next_tile();
+    const float p1[4] = {0.5f, 0.2f, 0.8f, 1}, d1[4] = {0.6f, 0.9f, 0.4f, 1}, s1[4] = {1, 1, 1, 1};
+    const float p2[4] = {-0.4f, 0.6f, 0.5f, 1}, d2[4] = {0.9f, 0.3f, 0.2f, 1}, dir2[3] = {0.4f, -0.6f, -0.7f};
+    glEnable(0x4001); glLightfv(0x4001, 0x1203, p1); glLightfv(0x4001, 0x1201, d1); glLightfv(0x4001, 0x1202, s1);
+    glLightf(0x4001, 0x1207, 0.5f); glLightf(0x4001, 0x1208, 0.4f); glLightf(0x4001, 0x1209, 0.2f);
+    glEnable(0x4002); glLightfv(0x4002, 0x1203, p2); glLightfv(0x4002, 0x1201, d2);
+    glLightfv(0x4002, 0x1204, dir2); glLightf(0x4002, 0x1206, 40.f); glLightf(0x4002, 0x1205, 3.f);
+    glLightModeli(0x0B51, 1);
+    glMaterialf(0x0404, 0x1601, 12.f);
+    modelview(0.3f, -3.6f);
+    DRAW_E();
+    glLightModeli(0x0B51, 0);
+    glDisable(0x4001); glDisable(0x4002);
     glDisableClientState(0x8075); glDisable(0x0B50); glDisable(0x4000);
     next_tile();
     DRAW_E();  // native again right after a GL4ES draw
@@ -341,6 +364,14 @@ static void scene(void) {
     glColor4f(1, 1, 1, 0.8f);
     glBindTexture(0x0DE1, 1);
     glDrawArrays(6, 0, 4); scene_draws++;
+    static float quad2[8][4] = {{140, 10, 0, 1}, {250, 20, 0, 1}, {240, 80, 0, 1}, {150, 70, 0, 1},
+                                {140, 90, 0, 1}, {200, 90, 0, 1}, {200, 120, 0, 1}, {140, 125, 0, 1}};
+    static float quad2st[8][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    glVertexPointer(4, 0x1406, 0, quad2); glTexCoordPointer(2, 0x1406, 0, quad2st);
+    glDrawArrays(7, 0, 8); scene_draws++;   // GL_QUADS (decals)
+    glVertexPointer(4, 0x1406, 0, quad2[4]);
+    glColor4f(0.6f, 1, 0.6f, 1);
+    glDrawArrays(9, 0, 4); scene_draws++;   // GL_POLYGON
     glDisable(0x0BE2); glDisable(0x0DE1);
     SYNC();
 }
@@ -446,7 +477,7 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof name, "%s_gl4es.ppm", argv[3]); write_ppm(name, a);
         snprintf(name, sizeof name, "%s_native.ppm", argv[3]); write_ppm(name, b);
     }
-    int ok = diff_px == 0 && natives >= 9;
+    int ok = diff_px == 0 && natives >= 14;
     // CPU per scene: both paths, same calls (GPU waits excluded by glFinish outside the timer)
     double t_native = 0, t_gl4es = 0;
     null_driver = 1;

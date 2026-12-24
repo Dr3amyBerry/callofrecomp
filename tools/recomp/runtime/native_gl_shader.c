@@ -7,7 +7,16 @@
 
 int ngl_key_build(const gl4es_cr_native_state *s, ngl_key *k) {
     memset(k, 0, sizeof *k);
-    if (s->lighting) return NGL_R_LIGHTING;
+    if (s->lighting) {
+        if (s->twosided || s->color_material || s->light_separate) return NGL_R_LIGHTING;
+        k->lighting = 1;
+        k->light_mask = (uint8_t)s->light_mask;
+        k->light_direction = (uint8_t)(s->light_direction & s->light_mask);
+        k->light_cutoff180 = (uint8_t)(s->light_cutoff180 & s->light_mask);
+        k->light_localviewer = s->light_localviewer ? 1 : 0;
+        k->light_nullexp = s->light_nullexp ? 1 : 0;
+        k->normalize = s->normalize ? 1 : 0;
+    }
     if (s->colorsum) return NGL_R_SECONDARY;
     if (s->planes) return NGL_R_CLIP_PLANE;
     if (s->point) return NGL_R_POINT;
@@ -56,7 +65,8 @@ int ngl_key_build(const gl4es_cr_native_state *s, ngl_key *k) {
                 }
         }
     }
-    k->color_array = s->color_array.enabled ? 1 : 0;
+    // With lighting (no color material) GL4ES never reads gl_Color.
+    k->color_array = (s->color_array.enabled && !k->lighting) ? 1 : 0;
     if (s->alpha_test) {
         if (s->alpha_func > 7) return NGL_R_TEXENV;
         k->alpha_test = 1;
@@ -74,10 +84,17 @@ int ngl_key_build(const gl4es_cr_native_state *s, ngl_key *k) {
     return NGL_OK;
 }
 
+// GL4ES needs the eye-space vertex for fog, positional lights and a local viewer.
+static int need_vertex(const ngl_key *k) {
+    return k->fog || (k->lighting && (k->light_direction || (k->light_localviewer && k->light_mask)));
+}
+
 unsigned ngl_key_uniforms(const ngl_key *k) {
     unsigned u = NGL_U_MVP;
-    if (k->fog) u |= NGL_U_MV | NGL_U_FOG;
-    if (!k->color_array) u |= NGL_U_COLOR;
+    if (need_vertex(k)) u |= NGL_U_MV;
+    if (k->fog) u |= NGL_U_FOG;
+    if (k->lighting) u |= NGL_U_LIGHTS;
+    else if (!k->color_array) u |= NGL_U_COLOR;
     if (k->alpha_test && k->alpha_func > NGL_FPE_NEVER) u |= NGL_U_ALPHAREF;
     for (int i = 0; i < 2; i++) {
         if (!k->tex[i]) continue;
@@ -245,12 +262,33 @@ int ngl_shader_source(const ngl_key *k, char *vs, size_t vs_cap, char *fs, size_
     // ---- vertex shader ----
     sb_add(&v, "%s", header);
     sb_add(&v, "attribute highp vec4 _gl4es_Vertex;\n");
-    if (k->color_array) sb_add(&v, "attribute lowp vec4 _gl4es_Color;\n");
+    if (k->lighting) sb_add(&v, "attribute highp vec3 _gl4es_Normal;\n");
+    else if (k->color_array) sb_add(&v, "attribute lowp vec4 _gl4es_Color;\n");
     else sb_add(&v, "uniform lowp vec4 _gl4es_Color;\n");  // GL4ES: current value of the same attribute
     for (int i = 0; i < 2; i++)
         if (k->tex[i]) sb_add(&v, "attribute highp vec4 _gl4es_MultiTexCoord%d;\n", i);
     sb_add(&v, "uniform highp mat4 _gl4es_ModelViewProjectionMatrix;\n");
     if (u & NGL_U_MV) sb_add(&v, "uniform highp mat4 _gl4es_ModelViewMatrix;\n");
+    if (k->lighting) {
+        // GL4ES declarations (fpe_shader.c + shaderconv.c), same precisions.
+        sb_add(&v, "uniform highp mat3 _gl4es_NormalMatrix;\n");
+        sb_add(&v, "struct _gl4es_LightModelProducts {\n   vec4 sceneColor;\n};\n"
+                   "uniform _gl4es_LightModelProducts _gl4es_FrontLightModelProduct;\n");
+        sb_add(&v, "struct _gl4es_FPELightSourceParameters1\n{\n   highp vec4 specular;\n   highp vec4 position;\n"
+                   "   highp vec3 spotDirection;\n   highp float spotExponent;\n   highp float spotCosCutoff;\n"
+                   "   highp float constantAttenuation;\n   highp float linearAttenuation;\n"
+                   "   highp float quadraticAttenuation;\n};\n");
+        sb_add(&v, "struct _gl4es_FPELightSourceParameters0\n{\n   highp vec4 specular;\n   highp vec4 position;\n"
+                   "   highp vec3 spotDirection;\n   highp float spotExponent;\n   highp float spotCosCutoff;\n};\n");
+        sb_add(&v, "struct _gl4es_LightProducts\n{\n   highp vec4 ambient;\n   highp vec4 diffuse;\n"
+                   "   highp vec4 specular;\n};\n");
+        sb_add(&v, "uniform highp float _gl4es_FrontMaterial_shininess;\nuniform highp float _gl4es_FrontMaterial_alpha;\n");
+        for (int i = 0; i < 8; i++) {
+            if (!(k->light_mask >> i & 1)) continue;
+            sb_add(&v, "uniform _gl4es_FPELightSourceParameters%d _gl4es_LightSource_%d;\n", (k->light_direction >> i) & 1, i);
+            sb_add(&v, "uniform _gl4es_LightProducts _gl4es_FrontLightProduct_%d;\n", i);
+        }
+    }
     sb_add(&v, "varying vec4 Color;\n");
     if (k->fog) sb_add(&v, "varying %s %s FogSrc;\n", fogp, k->fog_dist == NGL_FPE_FOG_DIST_RADIAL ? "vec3" : "float");
     for (int i = 0; i < 2; i++) {
@@ -259,9 +297,47 @@ int ngl_shader_source(const ngl_key *k, char *vs, size_t vs_cap, char *fs, size_
         if (k->texmat[i]) sb_add(&v, "uniform highp mat4 _gl4es_TextureMatrix_%d;\n", i);
     }
     sb_add(&v, "\nvoid main() {\n");
-    if (k->fog) sb_add(&v, "vec4 vertex = _gl4es_ModelViewMatrix * _gl4es_Vertex;\n");
+    if (need_vertex(k)) sb_add(&v, "vec4 vertex = _gl4es_ModelViewMatrix * _gl4es_Vertex;\n");
+    if (k->lighting)
+        sb_add(&v, k->normalize ? "vec3 normal = normalize(_gl4es_NormalMatrix * _gl4es_Normal);\n"
+                                : "vec3 normal = _gl4es_NormalMatrix * _gl4es_Normal;\n");
     sb_add(&v, "gl_Position = _gl4es_ModelViewProjectionMatrix * _gl4es_Vertex;\n");
-    sb_add(&v, "Color = _gl4es_Color;\n");
+    if (!k->lighting) sb_add(&v, "Color = _gl4es_Color;\n");
+    else {  // GL4ES fpe_VertexShader, lighting without color material / two-sided / separate specular
+        sb_add(&v, "Color = _gl4es_FrontLightModelProduct.sceneColor;\n");
+        sb_add(&v, "highp float att;\nhighp float spot;\nhighp vec3 VP;\nhighp float lVP;\nhighp float nVP;\n"
+                   "highp vec3 aa,dd,ss;\nhighp vec3 hi;\n");
+        for (int i = 0; i < 8; i++) {
+            if (!(k->light_mask >> i & 1)) continue;
+            if (!((k->light_direction >> i) & 1)) {
+                sb_add(&v, "att = 1.0;\n");
+                sb_add(&v, "VP = normalize(_gl4es_LightSource_%d.position.xyz);\n", i);
+            } else {
+                sb_add(&v, "VP = _gl4es_LightSource_%d.position.xyz - vertex.xyz;\n", i);
+                sb_add(&v, "lVP = length(VP);\n");
+                sb_add(&v, "att = 1.0/(_gl4es_LightSource_%d.constantAttenuation + lVP*(_gl4es_LightSource_%d.linearAttenuation + _gl4es_LightSource_%d.quadraticAttenuation * lVP));\n", i, i, i);
+                sb_add(&v, "VP = normalize(VP);\n");
+            }
+            if ((k->light_cutoff180 >> i) & 1) {
+                sb_add(&v, "spot = max(dot(-VP, _gl4es_LightSource_%d.spotDirection), 0.);\n", i);
+                sb_add(&v, "if(spot<_gl4es_LightSource_%d.spotCosCutoff) spot=0.0; else spot=pow(spot, _gl4es_LightSource_%d.spotExponent);\n", i, i);
+                sb_add(&v, "att *= spot;\n");
+            }
+            sb_add(&v, "aa = _gl4es_FrontLightProduct_%d.ambient.xyz;\n", i);
+            sb_add(&v, "nVP = dot(normal, VP);\n");
+            sb_add(&v, "dd = (nVP>0.)?(nVP * _gl4es_FrontLightProduct_%d.diffuse.xyz):vec3(0.);\n", i);
+            sb_add(&v, k->light_localviewer ? "hi = normalize(VP + normalize(-vertex.xyz));\n"
+                                            : "hi = normalize(VP + vec3(0., 0., 1.));\n");
+            sb_add(&v, "lVP = dot(normal, hi);\n");
+            if (k->light_nullexp)
+                sb_add(&v, "ss = (nVP>0. && lVP>0.)?(pow(lVP, _gl4es_FrontMaterial_shininess)*_gl4es_FrontLightProduct_%d.specular.xyz):vec3(0.);\n", i);
+            else
+                sb_add(&v, "ss = (nVP>0. && lVP>0.)?(_gl4es_FrontLightProduct_%d.specular.xyz):vec3(0.);\n", i);
+            sb_add(&v, "Color.rgb += att*(aa+dd+ss);\n");
+        }
+        sb_add(&v, "Color.a = _gl4es_FrontMaterial_alpha;\n");
+        sb_add(&v, "Color.rgb = clamp(Color.rgb, 0., 1.);\n");
+    }
     if (k->texmat[0] || k->texmat[1]) sb_add(&v, "vec4 tmp_tex;\n");
     for (int i = 0; i < 2; i++) {
         if (!k->tex[i]) continue;
@@ -384,6 +460,8 @@ const char *ngl_reason_name(int r) {
     case NGL_R_BUFFER_OBJECT: return "vbo";
     case NGL_R_TEXTURE_UNIT: return "tex_unit";
     case NGL_R_FBO: return "fbo";
+    case NGL_R_TEX_TARGET: return "tex_target";
+    case NGL_R_TEX_ADJUST: return "tex_adjust";
     case NGL_R_PRIMITIVE: return "primitive";
     case NGL_R_INDEX_TYPE: return "index_type";
     case NGL_R_LIGHTING: return "lighting";

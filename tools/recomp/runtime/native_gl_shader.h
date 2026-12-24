@@ -16,7 +16,7 @@
 enum {
     NGL_R_PRIMITIVE = 32,     // not GL_TRIANGLES / _STRIP / _FAN
     NGL_R_INDEX_TYPE,         // indices not GL_UNSIGNED_SHORT
-    NGL_R_LIGHTING,           // fixed-function lighting (not mirrored yet)
+    NGL_R_LIGHTING,           // lighting variant not mirrored (two-sided, color material, separate specular)
     NGL_R_SECONDARY,          // GL_COLOR_SUM / secondary color source
     NGL_R_CLIP_PLANE,
     NGL_R_POINT,
@@ -47,7 +47,10 @@ typedef struct {
     uint8_t alpha_test;
     uint8_t fog, fog_mode, fog_dist;
     uint8_t highp;
-    uint8_t pad[3];
+    // fixed-function lighting (GL4ES fpe_state subset)
+    uint8_t lighting, light_mask, light_direction, light_cutoff180;
+    uint8_t light_localviewer, light_nullexp, normalize;
+    uint8_t pad[2];
 } ngl_key;
 
 // Translate the bridge state into a key. Returns NGL_OK or a reason.
@@ -59,12 +62,12 @@ enum {
     NGL_U_COLOR = 1u << 4, NGL_U_ALPHAREF = 1u << 5, NGL_U_FOG = 1u << 6,
     NGL_U_ENV0 = 1u << 7, NGL_U_ENV1 = 1u << 8, NGL_U_RGBSCALE0 = 1u << 9,
     NGL_U_RGBSCALE1 = 1u << 10, NGL_U_ALPHASCALE0 = 1u << 11, NGL_U_ALPHASCALE1 = 1u << 12,
-    NGL_U_SAMPLER0 = 1u << 13, NGL_U_SAMPLER1 = 1u << 14,
+    NGL_U_SAMPLER0 = 1u << 13, NGL_U_SAMPLER1 = 1u << 14, NGL_U_LIGHTS = 1u << 15,
 };
 unsigned ngl_key_uniforms(const ngl_key *key);
 
 // Attribute locations bound before linking.
-enum { NGL_A_VERTEX = 0, NGL_A_COLOR = 1, NGL_A_TC0 = 2, NGL_A_TC1 = 3 };
+enum { NGL_A_VERTEX = 0, NGL_A_COLOR = 1, NGL_A_TC0 = 2, NGL_A_TC1 = 3, NGL_A_NORMAL = 4 };
 
 // Writes both shaders. Returns 0 on success, -1 if a buffer is too small or
 // the key is outside the supported subset.

@@ -10,7 +10,7 @@
 #pragma once
 #include <stdint.h>
 
-#define GL4ES_CR_BRIDGE_VERSION 1
+#define GL4ES_CR_BRIDGE_VERSION 2
 
 // Canonical values copied from GL4ES fpe.h (stable upstream enums).
 enum {
@@ -46,8 +46,10 @@ enum {
     NGL_R_POLYGON_MODE = 6,     // GL_LINE / GL_POINT polygon mode
     NGL_R_INTERCEPT = 7,        // GL4ES would emulate the draw (renderlist path)
     NGL_R_BUFFER_OBJECT = 8,    // guest VBO bound for an array or the indices
-    NGL_R_TEXTURE_UNIT = 9,     // texture unit >= 2, cube/3D/rect/stream or NPOT adjust
+    NGL_R_TEXTURE_UNIT = 9,     // texture enabled on unit >= 2
     NGL_R_FBO = 10,             // GL4ES FBO emulation active
+    NGL_R_TEX_TARGET = 11,      // 1D/3D/rect/cube/stream texture (not plain 2D)
+    NGL_R_TEX_ADJUST = 12,      // GL4ES NPOT texture-coordinate adjustment
     NGL_R_COUNT_BRIDGE = 16,
 };
 
@@ -78,6 +80,15 @@ typedef struct {
     int locked, lock_first, lock_count;
     // GLES objects GL4ES believes are current; native_gl restores them.
     unsigned program, array_buffer;
+    // Fixed-function lighting (filled only when lighting is on): canonical
+    // flags from fpe_ReleventState and the values GL4ES uploads (products
+    // material.front x light, scene color, normal matrix).
+    int light_mask, light_direction, light_cutoff180, light_localviewer, light_nullexp;
+    int twosided, color_material, light_separate, normalize;
+    float light_position[8][4], light_spot_direction[8][3], light_spot_exponent[8], light_spot_cutoff[8];
+    float light_attenuation[8][3], light_product[8][3][4];
+    float scene_color[4], shininess, material_alpha;
+    const float *normal_matrix;
 } gl4es_cr_native_state;
 
 // mode: guest primitive. Returns NGL_OK or an NGL_R_* reason.

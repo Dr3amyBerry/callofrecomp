@@ -103,7 +103,17 @@ int main(void) {
     CHECK((ngl_key_uniforms(&k) & (NGL_U_TM0 | NGL_U_SAMPLER1)) == (NGL_U_TM0 | NGL_U_SAMPLER1), "uniforms texmat");
 
     // Everything the prototype leaves to GL4ES.
-    s = base(); s.lighting = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "lighting");
+    // Lighting as CoD uses it (no color material, one-sided, no separate specular).
+    s = base(); s.lighting = 1; s.light_mask = 0x3; s.light_direction = 0x2; s.light_nullexp = 0;
+    CHECK(gen(&s, &k) == 0 && k.lighting && !k.color_array && strstr(vs, "attribute highp vec3 _gl4es_Normal;") &&
+          strstr(vs, "Color = _gl4es_FrontLightModelProduct.sceneColor;") &&
+          strstr(vs, "VP = normalize(_gl4es_LightSource_0.position.xyz);") &&
+          strstr(vs, "VP = _gl4es_LightSource_1.position.xyz - vertex.xyz;") &&
+          strstr(vs, "ss = (nVP>0. && lVP>0.)?(_gl4es_FrontLightProduct_1.specular.xyz):vec3(0.);") &&
+          (ngl_key_uniforms(&k) & (NGL_U_LIGHTS | NGL_U_MV)) == (NGL_U_LIGHTS | NGL_U_MV), "lighting covered");
+    s.twosided = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "two-sided lighting");
+    s.twosided = 0; s.color_material = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "color material");
+    s.color_material = 0; s.light_separate = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_LIGHTING, "separate specular");
     s = base(); s.colorsum = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_SECONDARY, "color sum");
     s = base(); s.planes = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_CLIP_PLANE, "clip plane");
     s = base(); s.point = 1; CHECK(ngl_key_build(&s, &k) == NGL_R_POINT, "points");

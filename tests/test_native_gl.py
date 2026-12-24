@@ -80,10 +80,10 @@ class NativeGlHostTests(unittest.TestCase):
         run = build_and_run(
             self, [ROOT / 'tests/native_gl_mirror_check.c', RUNTIME / 'native_gl_shader.c',
                    src / 'fpe_shader.c', src / 'string_utils.c'],
-            args=('3000',), includes=(GL4ES / 'include', GL4ES / 'src', src), std='gnu11')
+            args=('6000',), includes=(GL4ES / 'include', GL4ES / 'src', src), std='gnu11')
         self.assertEqual(run.returncode, 0, run.stdout[-4000:] + run.stderr[-2000:])
         compared = int(re.search(r'compared=(\d+)', run.stdout).group(1))
-        self.assertGreater(compared, 2500)
+        self.assertGreater(compared, 5500)
         self.assertIn('failures=0', run.stdout)
 
 
@@ -155,8 +155,8 @@ class NativeGlBridgePatch(unittest.TestCase):
         patch = PATCH.read_text()
         added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
         self.assertEqual(bridge_struct(header), bridge_struct(added))
-        self.assertIn('#define GL4ES_CR_BRIDGE_VERSION 1', header)
-        self.assertIn('#define GL4ES_CR_BRIDGE_VERSION 1', added)
+        self.assertIn('#define GL4ES_CR_BRIDGE_VERSION 2', header)
+        self.assertIn('#define GL4ES_CR_BRIDGE_VERSION 2', added)
         # the patch only appends: no line of upstream is removed
         self.assertFalse([l for l in patch.splitlines() if l.startswith('-') and not l.startswith('---')])
 

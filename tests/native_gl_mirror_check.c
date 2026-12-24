@@ -69,6 +69,9 @@ static void gl4es_names(char *s, size_t cap) {
     replace_all(s, cap, "gl_MultiTexCoord0", "_gl4es_MultiTexCoord0");
     replace_all(s, cap, "gl_MultiTexCoord1", "_gl4es_MultiTexCoord1");
     replace_all(s, cap, "gl_Fog.", "_gl4es_Fog_");
+    replace_all(s, cap, "gl_FrontLightModelProduct", "_gl4es_FrontLightModelProduct");
+    replace_all(s, cap, "gl_NormalMatrix", "_gl4es_NormalMatrix");
+    replace_all(s, cap, "gl_Normal", "_gl4es_Normal");
 }
 
 static fpe_state_t to_fpe(const gl4es_cr_native_state *b) {
@@ -96,6 +99,13 @@ static fpe_state_t to_fpe(const gl4es_cr_native_state *b) {
     st.fog = b->fog;
     st.fogmode = b->fog_mode;
     st.fogdist = b->fog_dist;
+    st.lighting = b->lighting;
+    st.light = (uint8_t)b->light_mask;
+    st.light_direction = (uint8_t)b->light_direction;
+    st.light_cutoff180 = (uint8_t)b->light_cutoff180;
+    st.light_localviewer = b->light_localviewer;
+    st.cm_front_nullexp = b->light_nullexp;
+    st.normalize = b->normalize;
     return st;
 }
 
@@ -135,6 +145,15 @@ static void random_state(gl4es_cr_native_state *b) {
     b->color_array.enabled = rnd(2);
     if (rnd(2)) { b->alpha_test = 1; b->alpha_func = rnd(8); }
     if (rnd(2)) { b->fog = 1; b->fog_mode = rnd(3); b->fog_dist = rnd(3); }
+    if (rnd(2)) {
+        b->lighting = 1;
+        b->light_mask = rnd(4) ? (1 << rnd(8)) | (rnd(2) ? rnd(256) : 0) : 0;
+        b->light_direction = rnd(256) & b->light_mask;
+        b->light_cutoff180 = (rnd(3) ? 0 : rnd(256)) & b->light_mask;
+        b->light_localviewer = rnd(3) == 0;
+        b->light_nullexp = rnd(2);
+        b->normalize = rnd(2);
+    }
 }
 
 // GL4ES drops the combine fields it does not use (fpe_ReleventState); do the
