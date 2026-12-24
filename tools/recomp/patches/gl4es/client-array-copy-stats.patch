@@ -1,0 +1,88 @@
+diff --git a/src/gl/drawing.c b/src/gl/drawing.c
+index 498ecc5..dba01fd 100644
+--- a/src/gl/drawing.c
++++ b/src/gl/drawing.c
+@@ -9,6 +9,72 @@
+ #include "list.h"
+ #include "loader.h"
+ #include "render.h"
++#ifdef CODRECOMP_MEMCPY_STATS
++// callofrecomp, instrumentation build only (build_android.py --memcpy-stats):
++// bytes the GLES driver has to copy out of client-side arrays for each draw
++// (the driver's memmove is invisible to our wrappers). Index range from the
++// indices, then per GLES attribute that is enabled with no VBO:
++// (max-min)*stride + element size, split into attributes the program reads and
++// stale ones it does not. Without the define this file compiles as upstream.
++// [0] draws [1] vertices in index ranges [2] bytes of used client attributes
++// [3] bytes of enabled-but-unused attributes [4] index bytes [5] position bytes
++// repeated from the previous draw of the same lock [6] draws with client arrays
++// [7] draws under a lock [8] bytes of attributes interleaved with an earlier one
++// of the same draw (same stride, less than a stride apart: copied twice if the
++// driver copies per attribute)
++#include "program.h"
++__attribute__((visibility("default"))) unsigned long long gl4es_cr_copy_stats[9];
++static const void *cr_last_pos;
++static int cr_last_min = -1, cr_last_max = -1, cr_last_locked;
++static void cr_copy_stats_draw(GLint first, GLsizei count, const GLushort *sindices, const GLuint *iindices) {
++    GLsizei imin, imax;
++    if (count <= 0) return;
++    if (sindices) getminmax_indices_us(sindices, &imax, &imin, count);
++    else if (iindices) getminmax_indices_ui(iindices, &imax, &imin, count);
++    else { imin = first; imax = first + count - 1; }
++    const program_t *prog = glstate->gleshard->glprogram;
++    unsigned long long used = 0, stale = 0, repeat = 0, interleaved = 0;
++    const void *pos = NULL;
++    const char *seen_ptr[MAX_VATTRIB];
++    unsigned long long seen_stride[MAX_VATTRIB];
++    int seen = 0;
++    for (int i = 0; i < hardext.maxvattrib && i < MAX_VATTRIB; i++) {
++        const vertexattrib_t *v = &glstate->gleshard->vertexattrib[i];
++        if (!v->enabled || v->real_buffer) continue;
++        int size = (v->size == GL_BGRA) ? 4 : v->size;
++        unsigned long long elem = (unsigned long long)size * gl_sizeof(v->type);
++        unsigned long long stride = v->stride ? (unsigned long long)v->stride : elem;
++        unsigned long long bytes = (unsigned long long)(imax - imin) * stride + elem;
++        if (prog && prog->va_size[i]) used += bytes; else stale += bytes;
++        const char *p = (const char *)v->pointer;
++        for (int j = 0; j < seen; j++)
++            if (seen_stride[j] == stride && (p >= seen_ptr[j] ? (unsigned long long)(p - seen_ptr[j])
++                                                             : (unsigned long long)(seen_ptr[j] - p)) < stride) {
++                interleaved += bytes;
++                break;
++            }
++        seen_ptr[seen] = p; seen_stride[seen++] = stride;
++        if (i == ATT_VERTEX) {
++            pos = v->pointer;
++            if (glstate->vao->locked && cr_last_locked && pos == cr_last_pos
++                && imin == cr_last_min && imax == cr_last_max)
++                repeat = bytes;
++        }
++    }
++    gl4es_cr_copy_stats[0]++;
++    gl4es_cr_copy_stats[1] += (unsigned long long)(imax - imin + 1);
++    gl4es_cr_copy_stats[2] += used;
++    gl4es_cr_copy_stats[3] += stale;
++    gl4es_cr_copy_stats[4] += sindices ? 2ull * count : iindices ? 4ull * count : 0;
++    gl4es_cr_copy_stats[5] += repeat;
++    gl4es_cr_copy_stats[6] += (used + stale) != 0;
++    gl4es_cr_copy_stats[7] += glstate->vao->locked != 0;
++    gl4es_cr_copy_stats[8] += interleaved;
++    cr_last_pos = pos; cr_last_min = imin; cr_last_max = imax;
++    cr_last_locked = glstate->vao->locked != 0;
++}
++#endif
++#line 12
+ 
+ //#define DEBUG
+ #ifdef DEBUG
+@@ -428,6 +494,10 @@ if(count>500000) return;
+                 gles_glDrawArrays(mode, first, count);
+             else
+                 gles_glDrawElements(mode, count, (sindices)?GL_UNSIGNED_SHORT:GL_UNSIGNED_INT, (sindices?((void*)sindices):((void*)iindices)));
++#ifdef CODRECOMP_MEMCPY_STATS
++            cr_copy_stats_draw(first, count, sindices, iindices);
++#endif
++#line 431
+         } else {
+             if(!iindices && !sindices)
+                 fpe_glDrawArraysInstanced(mode, first, count,instancecount);

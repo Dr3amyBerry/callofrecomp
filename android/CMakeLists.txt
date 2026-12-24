@@ -23,6 +23,8 @@ list(REMOVE_ITEM RUNTIME "${ROOT}/tools/recomp/runtime/native_x87_bridge.c")
 # Opt-in native GLES3 draw path (CODRECOMP_NATIVE_GL below); absent from normal APKs.
 list(REMOVE_ITEM RUNTIME "${ROOT}/tools/recomp/runtime/native_gl.c"
   "${ROOT}/tools/recomp/runtime/native_gl_shader.c")
+# Opt-in memcpy/memmove accounting (CODRECOMP_MEMCPY_STATS below); absent from normal APKs.
+list(REMOVE_ITEM RUNTIME "${ROOT}/tools/recomp/runtime/memcpy_stats.c")
 set(GENERATED)
 foreach(module codsp uix86 cgamex86 gamex86)
   file(GLOB sources "${RECOMP_SOURCE_DIR}/${module}_recomp*.c")
@@ -234,6 +236,22 @@ if(CODRECOMP_NATIVE_GL)
     set_property(SOURCE "${ROOT}/tools/recomp/runtime/${source}" APPEND
       PROPERTY COMPILE_DEFINITIONS CODRECOMP_NATIVE_GL)
   endforeach()
+endif()
+
+# Opt-in memcpy/memmove accounting by call site (runtime/memcpy_stats.c) plus the
+# GL4ES estimate of client-array bytes the GLES driver copies per draw
+# (patches/gl4es/client-array-copy-stats.patch). Logged with profile/frame_stats.
+# For attribution only: every libc copy from libmain goes through a wrapper.
+option(CODRECOMP_MEMCPY_STATS "Count memcpy/memmove calls, bytes and time per call site" OFF)
+if(CODRECOMP_MEMCPY_STATS)
+  target_sources(main PRIVATE "${ROOT}/tools/recomp/runtime/memcpy_stats.c")
+  foreach(source window.c memcpy_stats.c)
+    set_property(SOURCE "${ROOT}/tools/recomp/runtime/${source}" APPEND
+      PROPERTY COMPILE_DEFINITIONS CODRECOMP_MEMCPY_STATS)
+  endforeach()
+  target_link_options(main PRIVATE
+    "-Wl,--wrap=memcpy,--wrap=memmove,--wrap=__memcpy_chk,--wrap=__memmove_chk")
+  target_compile_definitions(GL PRIVATE CODRECOMP_MEMCPY_STATS)
 endif()
 
 # Opt-in redundant guest GL state-call filter (tools/recomp/runtime/gl_state_filter.h).

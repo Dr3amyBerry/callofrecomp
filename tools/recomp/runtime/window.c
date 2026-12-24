@@ -16,6 +16,7 @@
 #include "native_gl.h"
 #include "frame_pacing.h"
 #include "loading_status.h"
+#include "memcpy_stats.h"  /* opt-in --memcpy-stats; no-op otherwise */
 
 static loading_status load_status = {.phase = ATOMIC_VAR_INIT(1)};
 extern void guest_ui_aspect_fill_bars(void);
@@ -652,6 +653,7 @@ K(SwapBuffers) {
     if (win) loading_status_frame(&load_status);
     gl_perf_frame(SDL_GetTicks64());
     gl_time_frame(SDL_GetTicks64());
+    memcpy_stats_frame(SDL_GetTicks64());
     gl_vk_capture_frame(SDL_GetTicks64());
     if (pending_menu_click) {
         pending_menu_click = 0;

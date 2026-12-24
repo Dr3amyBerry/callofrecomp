@@ -120,6 +120,9 @@ def main():
                         help="compile optional guest OpenGL call counters")
     parser.add_argument("--gl-time-profile", action="store_true",
                         help="compile opt-in CPU timing for GL4ES/GLES entry points")
+    parser.add_argument("--memcpy-stats", action="store_true",
+                        help="compile opt-in memcpy/memmove accounting per call site (libmain wrappers) "
+                             "and the GL4ES client-array copy estimate; logged with profile/frame_stats")
     parser.add_argument("--gl-state-filter", action="store_true",
                         help="opt-in: drop provably redundant guest GL state calls before GL4ES "
                              "(enable/bind/active-texture/depth/blend/cull); default OFF")
@@ -324,6 +327,7 @@ def main():
             f"-DCODRECOMP_CPU_PROFILING={'ON' if args.cpu_profile else 'OFF'}",
             f"-DCODRECOMP_GL_PROFILING={'ON' if args.gl_profile else 'OFF'}",
             f"-DCODRECOMP_GL_TIMING={'ON' if args.gl_time_profile else 'OFF'}",
+            f"-DCODRECOMP_MEMCPY_STATS={'ON' if args.memcpy_stats else 'OFF'}",
             f"-DCODRECOMP_GL_VK_STATE_CAPTURE={'ON' if args.gl_vk_state_capture else 'OFF'}",
             f"-DCODRECOMP_GL_STATE_FILTER={'ON' if args.gl_state_filter else 'OFF'}",
             f"-DCODRECOMP_NATIVE_GL={'ON' if args.native_gl else 'OFF'}",

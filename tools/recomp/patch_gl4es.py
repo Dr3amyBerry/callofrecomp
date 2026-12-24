@@ -25,6 +25,10 @@ FASTPATH_PATCHES = {
     # Not a per-draw path: persists compiled FPE programs (atomic write, host
     # flush entry point) and exports counters for the hitch log.
     'psa-persist-and-counters': 'src/gl/fpe_cache.c',
+    # Instrumentation only: counts the client-array bytes the GLES driver copies
+    # per draw, compiled in only with CODRECOMP_MEMCPY_STATS (--memcpy-stats);
+    # without it drawing.c builds to the same object as upstream (#line kept).
+    'client-array-copy-stats': 'src/gl/drawing.c',
 }
 
 

@@ -141,6 +141,28 @@ class FastPathPatchTests(unittest.TestCase):
         # The cached pointers themselves were always plain statics.
         self.assertIn('#define DEFINE_RAW(lib, name) static name##_PTR lib##_##name = NULL', loader)
 
+    def test_copy_stats_compiles_away_without_its_define(self):
+        # Instrumentation only: without CODRECOMP_MEMCPY_STATS the preprocessed
+        # drawing.c must be upstream's, line numbers included (WARN_NULL uses
+        # __LINE__), so the normal libGL.so does not change.
+        patched = self.patched_sources()['src/gl/drawing.c']
+        upstream = self.originals['src/gl/drawing.c'].decode()
+        kept, skipping, line = [], False, 0
+        for text in patched.split('\n'):
+            if text.startswith('#ifdef CODRECOMP_MEMCPY_STATS'):
+                skipping = True
+                continue
+            if skipping:
+                skipping = text != '#endif'
+                continue
+            m = re.fullmatch(r'#line (\d+)', text)
+            if m:
+                self.assertEqual(int(m[1]), len(kept) + 1)
+                continue
+            kept.append(text)
+        self.assertEqual('\n'.join(kept), upstream)
+        self.assertEqual(patched.count('cr_copy_stats_draw('), 2)
+
     def test_inline_uniform_guard_matches_go_uniform_prologue(self):
         # fpe_GoUniform*(loc == -1) does noerrorShim() inline; upstream GoUniform*
         # does exactly that and nothing else before returning.
