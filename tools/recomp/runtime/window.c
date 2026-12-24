@@ -7,6 +7,7 @@
 #include <strings.h>
 #ifdef __ANDROID__
 #include <gl4esinit.h>
+#include <sys/resource.h>
 #include <time.h>
 #endif
 
@@ -588,6 +589,58 @@ K(SwapBuffers) {
         }
     }
     if (stats) {
+        /* Hitch log: every frame slower than 40 ms (a visible freeze at 60 Hz)
+         * gets one line saying where the time went. game = from the previous
+         * swap to this frame's end (game logic + GL submission), pace = host
+         * limiter, swap = presentation; cpu = this thread's CPU time (much
+         * lower than ms: the thread waited); majflt/minflt = page faults
+         * (majflt reads storage); ivcsw = preempted, vcsw = blocked/yielded;
+         * open/readkb = files the game opened and bytes it read. */
+        extern uint64_t files_opened, files_read_bytes, files_biggest_size;
+        extern char files_biggest_name[160];
+        static Uint64 hitch_previous_end, hitch_start;
+        static uint64_t hitch_cpu, hitch_open, hitch_read;
+        static long hitch_maj, hitch_min, hitch_vcsw, hitch_ivcsw;
+        static unsigned hitch_count;
+        static double hitch_worst;
+        Uint64 hitch_now = SDL_GetPerformanceCounter(), hitch_freq = SDL_GetPerformanceFrequency();
+        uint64_t hitch_cpu_now = 0;
+        long maj = 0, min = 0, vcsw = 0, ivcsw = 0;
+#ifdef __ANDROID__
+        struct timespec hitch_ts;
+        if (!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &hitch_ts))
+            hitch_cpu_now = (uint64_t)hitch_ts.tv_sec * 1000000000ull + hitch_ts.tv_nsec;
+        struct rusage usage;
+        if (!getrusage(RUSAGE_THREAD, &usage)) {
+            maj = usage.ru_majflt; min = usage.ru_minflt;
+            vcsw = usage.ru_nvcsw; ivcsw = usage.ru_nivcsw;
+        }
+#endif
+        if (!hitch_start) hitch_start = hitch_now;
+        if (hitch_previous_end) {
+            double ms = (double)(hitch_now - hitch_previous_end) * 1000 / hitch_freq;
+            if (ms > 40.0) {
+                double game = entry_tick >= hitch_previous_end
+                    ? (double)(entry_tick - hitch_previous_end) * 1000 / hitch_freq : 0;
+                double pace = swap_tick >= entry_tick ? (double)(swap_tick - entry_tick) * 1000 / hitch_freq : 0;
+                double swap = swap_tick && end_tick >= swap_tick ? (double)(end_tick - swap_tick) * 1000 / hitch_freq : 0;
+                printf("hitch: t=%.2f ms=%.1f game=%.1f pace=%.1f swap=%.1f cpu=%.1f majflt=%ld minflt=%ld "
+                       "vcsw=%ld ivcsw=%ld open=%llu readkb=%llu biggest=%s:%llukb\n",
+                    (double)(hitch_now - hitch_start) / hitch_freq, ms, game, pace, swap,
+                    hitch_cpu && hitch_cpu_now >= hitch_cpu ? (double)(hitch_cpu_now - hitch_cpu) / 1e6 : 0.0,
+                    maj - hitch_maj, min - hitch_min, vcsw - hitch_vcsw, ivcsw - hitch_ivcsw,
+                    (unsigned long long)(files_opened - hitch_open),
+                    (unsigned long long)((files_read_bytes - hitch_read) / 1024),
+                    files_opened != hitch_open ? files_biggest_name : "-",
+                    (unsigned long long)(files_opened != hitch_open ? files_biggest_size / 1024 : 0));
+                hitch_count++;
+                if (ms > hitch_worst) hitch_worst = ms;
+            }
+        }
+        hitch_previous_end = SDL_GetPerformanceCounter();
+        files_biggest_size = 0; files_biggest_name[0] = 0;
+        hitch_cpu = hitch_cpu_now; hitch_open = files_opened; hitch_read = files_read_bytes;
+        hitch_maj = maj; hitch_min = min; hitch_vcsw = vcsw; hitch_ivcsw = ivcsw;
         static Uint64 previous, start;
         static uint32_t frames;
         static double sum, minimum = 1e30, maximum, cpu_sum, swap_sum, pace_sum;
@@ -611,9 +664,10 @@ K(SwapBuffers) {
             if (ms < minimum) minimum = ms;
             if (ms > maximum) maximum = ms;
             if (now - start >= frequency) {
-                printf("frame stats: fps=%.1f ms avg=%.2f min=%.2f max=%.2f cpu=%.2f swap=%.2f pace=%.2f\n",
+                printf("frame stats: fps=%.1f ms avg=%.2f min=%.2f max=%.2f cpu=%.2f swap=%.2f pace=%.2f hitches=%u worst=%.1f\n",
                     frames * 1000 / sum, sum / frames, minimum, maximum,
-                    cpu_sum / frames, swap_sum / frames, pace_sum / frames);
+                    cpu_sum / frames, swap_sum / frames, pace_sum / frames, hitch_count, hitch_worst);
+                hitch_count = 0; hitch_worst = 0;
                 fflush(stdout);
                 frames = 0; sum = maximum = cpu_sum = swap_sum = pace_sum = 0;
                 minimum = 1e30; start = now;

@@ -100,6 +100,13 @@ static handle *get(uint32_t h) { return h > 0 && h < 256 ? &handles[h] : NULL; }
 #define HBASE 0x1000u  // guest-visible handle = HBASE + index
 
 #define K(name) static uint32_t k_##name(uint32_t esp)
+
+/* Per-frame I/O counters for the frame-stats hitch log (window.c): files the
+ * game opened and bytes it read. Plain increments on the game thread. */
+uint64_t files_opened, files_read_bytes;
+/* Largest file opened since the hitch log last looked (name for the log line). */
+char files_biggest_name[160];
+uint64_t files_biggest_size;
 #define A(i) ARG(esp, i)
 #define S(i) ((const char *)G(A(i)))
 
@@ -137,6 +144,11 @@ K(CreateFileA) {
     if (!f) return INVALID;
     uint32_t h = new_handle();
     handles[h].f = f;
+    files_opened++;
+    if (!(access & 0x40000000u) && (uint64_t)st.st_size >= files_biggest_size) {  // st valid for reads
+        files_biggest_size = (uint64_t)st.st_size;
+        snprintf(files_biggest_name, sizeof files_biggest_name, "%s", S(0));
+    }
 #ifndef _WIN32
     /* Immutable read-only PK3 files: demand-paged by the OS, not copied into RAM.
      * This avoids stdio seek/refill work and FUSE reads for each tiny ZIP access.
@@ -164,6 +176,7 @@ K(ReadFile) {
         if (n) memcpy(G(A(1)), h->mapped + h->position, n);
         h->position += n;
     } else n = fread(G(A(1)), 1, A(2), h->f);
+    files_read_bytes += n;
     if (A(3)) wr(G(A(3)), 4, (uint32_t)n);
     return 1;
 }
