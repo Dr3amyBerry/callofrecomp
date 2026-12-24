@@ -38,7 +38,7 @@ enum {
     NGL_GL_COMPILE_STATUS = 0x8B81, NGL_GL_LINK_STATUS = 0x8B82, NGL_GL_INFO_LOG_LENGTH = 0x8B84,
     NGL_GL_MAP_WRITE_BIT = 0x0002, NGL_GL_MAP_INVALIDATE_RANGE_BIT = 0x0004,
     NGL_GL_MAP_UNSYNCHRONIZED_BIT = 0x0020, NGL_GL_MAP_PERSISTENT_BIT = 0x0040,
-    NGL_GL_MAP_COHERENT_BIT = 0x0080,
+    NGL_GL_MAP_COHERENT_BIT = 0x0080, NGL_GL_MAP_FLUSH_EXPLICIT_BIT = 0x0010,
     NGL_GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, NGL_GL_SYNC_FLUSH_COMMANDS_BIT = 0x0001,
     NGL_GL_ALREADY_SIGNALED = 0x911A, NGL_GL_CONDITION_SATISFIED = 0x911C,
 };
@@ -81,6 +81,8 @@ enum {
     X(void, DisableVertexAttribArray, (unsigned)) \
     X(void, DrawElements, (GLenum_, int, GLenum_, const void *)) \
     X(void, DrawArrays, (GLenum_, int, int)) \
+    X(void, DrawRangeElements, (GLenum_, unsigned, unsigned, int, GLenum_, const void *)) \
+    X(void, FlushMappedBufferRange, (GLenum_, intptr_t, intptr_t)) \
     X(void *, FenceSync, (GLenum_, unsigned)) \
     X(GLenum_, ClientWaitSync, (void *, unsigned, uint64_t)) \
     X(void, DeleteSync, (void *))
@@ -129,6 +131,10 @@ typedef void (NGL_APIENTRY *pfn_unlock)(void);
 
 static struct {
     int enabled, verify, upload, position_cache, stats, timing;
+    int use_range, index_data, flush_explicit, uniform_cache;
+    unsigned index_buffer;
+    // "timing": per-segment thread CPU time of native draws and GLES call counts
+    uint64_t seg_ns[8], calls[16], sync_ns, syncs, fence_ns, wait_ns, frames, gl4es_call_ns;
     uint64_t native_ns, gl4es_ns, timed_native, timed_gl4es;
     gl4es_cr_native_prepare_fn prepare;
     // GL4ES originals of the wrapped entry points.
@@ -163,6 +169,50 @@ static struct {
 
 int native_gl_dirty;
 
+// Thread CPU clock for the opt-in "timing" breakdown.
+static uint64_t ngl_now_ns(void) {
+#if defined(_WIN32)
+    return 0;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+enum { NGL_SEG_PREPARE, NGL_SEG_PROGRAM, NGL_SEG_COPY, NGL_SEG_UNIFORMS, NGL_SEG_ATTRIBS, NGL_SEG_DRAW, NGL_SEG_COUNT };
+enum { NGL_C_UNIFORM, NGL_C_ATTRIB_PTR, NGL_C_ATTRIB_ENABLE, NGL_C_USE_PROGRAM, NGL_C_BIND_VAO, NGL_C_BIND_BUFFER,
+       NGL_C_DRAW, NGL_C_UPLOAD, NGL_C_COUNT };
+#define NGL_MARK(seg) do { if (ngl.timing) { const uint64_t now_ = ngl_now_ns(); ngl.seg_ns[seg] += now_ - tmark; tmark = now_; } } while (0)
+
+static ngl_pfn_Uniform1i real_Uniform1i; static ngl_pfn_Uniform1f real_Uniform1f;
+static ngl_pfn_Uniform4fv real_Uniform4fv; static ngl_pfn_Uniform3fv real_Uniform3fv;
+static ngl_pfn_UniformMatrix4fv real_UniformMatrix4fv; static ngl_pfn_UniformMatrix3fv real_UniformMatrix3fv;
+static ngl_pfn_VertexAttribPointer real_VertexAttribPointer;
+static ngl_pfn_EnableVertexAttribArray real_EnableVertexAttribArray;
+static ngl_pfn_DisableVertexAttribArray real_DisableVertexAttribArray;
+static ngl_pfn_UseProgram real_UseProgram; static ngl_pfn_BindVertexArray real_BindVertexArray;
+static ngl_pfn_BindBuffer real_BindBuffer;
+static void NGL_APIENTRY c_Uniform1i(int l, int v) { ngl.calls[NGL_C_UNIFORM]++; real_Uniform1i(l, v); }
+static void NGL_APIENTRY c_Uniform1f(int l, float v) { ngl.calls[NGL_C_UNIFORM]++; real_Uniform1f(l, v); }
+static void NGL_APIENTRY c_Uniform4fv(int l, int n, const float *v) { ngl.calls[NGL_C_UNIFORM]++; real_Uniform4fv(l, n, v); }
+static void NGL_APIENTRY c_Uniform3fv(int l, int n, const float *v) { ngl.calls[NGL_C_UNIFORM]++; real_Uniform3fv(l, n, v); }
+static void NGL_APIENTRY c_UniformMatrix4fv(int l, int n, unsigned char t, const float *v) { ngl.calls[NGL_C_UNIFORM]++; real_UniformMatrix4fv(l, n, t, v); }
+static void NGL_APIENTRY c_UniformMatrix3fv(int l, int n, unsigned char t, const float *v) { ngl.calls[NGL_C_UNIFORM]++; real_UniformMatrix3fv(l, n, t, v); }
+static void NGL_APIENTRY c_VertexAttribPointer(unsigned i, int s, GLenum_ t, unsigned char n, int st, const void *p) { ngl.calls[NGL_C_ATTRIB_PTR]++; real_VertexAttribPointer(i, s, t, n, st, p); }
+static void NGL_APIENTRY c_EnableVertexAttribArray(unsigned i) { ngl.calls[NGL_C_ATTRIB_ENABLE]++; real_EnableVertexAttribArray(i); }
+static void NGL_APIENTRY c_DisableVertexAttribArray(unsigned i) { ngl.calls[NGL_C_ATTRIB_ENABLE]++; real_DisableVertexAttribArray(i); }
+static void NGL_APIENTRY c_UseProgram(unsigned p) { ngl.calls[NGL_C_USE_PROGRAM]++; real_UseProgram(p); }
+static void NGL_APIENTRY c_BindVertexArray(unsigned v) { ngl.calls[NGL_C_BIND_VAO]++; real_BindVertexArray(v); }
+static void NGL_APIENTRY c_BindBuffer(GLenum_ t, unsigned b) { ngl.calls[NGL_C_BIND_BUFFER]++; real_BindBuffer(t, b); }
+static void ngl_install_counters(void) {
+#define NGL_WRAPC(name) real_##name = gl.name; gl.name = c_##name;
+    NGL_WRAPC(Uniform1i) NGL_WRAPC(Uniform1f) NGL_WRAPC(Uniform4fv) NGL_WRAPC(Uniform3fv)
+    NGL_WRAPC(UniformMatrix4fv) NGL_WRAPC(UniformMatrix3fv) NGL_WRAPC(VertexAttribPointer)
+    NGL_WRAPC(EnableVertexAttribArray) NGL_WRAPC(DisableVertexAttribArray) NGL_WRAPC(UseProgram)
+    NGL_WRAPC(BindVertexArray) NGL_WRAPC(BindBuffer)
+#undef NGL_WRAPC
+}
+
 static void ngl_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -176,8 +226,10 @@ static void ngl_log(const char *fmt, ...) {
 static int ngl_poll(void *ctx, uint64_t fence, int wait) {
     (void)ctx;
     void *sync = (void *)(uintptr_t)fence;
+    const uint64_t t0 = ngl.timing ? ngl_now_ns() : 0;
     GLenum_ r = gl.ClientWaitSync(sync, wait ? NGL_GL_SYNC_FLUSH_COMMANDS_BIT : 0,
                                   wait ? 1000000000ull : 0);
+    if (ngl.timing) ngl.wait_ns += ngl_now_ns() - t0;
     return r == NGL_GL_ALREADY_SIGNALED || r == NGL_GL_CONDITION_SATISFIED;
 }
 static void ngl_release(void *ctx, uint64_t fence) {
@@ -317,7 +369,7 @@ static ngl_program *ngl_program_for(const ngl_key *key) {
 }
 
 static void ngl_upload_uniforms(ngl_program *p, const gl4es_cr_native_state *s) {
-    const int force = p->fresh;
+    const int force = p->fresh || !ngl.uniform_cache;
     p->fresh = 0;
 #define NGL_CHANGED(dst, src, n) (force || memcmp((dst), (src), (n) * sizeof(float)))
     if (NGL_CHANGED(p->mvp, s->mvp, 16)) {
@@ -448,11 +500,13 @@ static void ngl_copy_attr(uint8_t *dst, const ngl_attr *at, int first, int n) {
 
 void native_gl_sync(void) {
     if (!native_gl_dirty) return;
+    const uint64_t t0 = ngl.timing ? ngl_now_ns() : 0;
     gl.BindVertexArray(0);
     gl.BindBuffer(NGL_GL_ARRAY_BUFFER, ngl.gl4es_array_buffer);
     gl.UseProgram(ngl.gl4es_program);
     ngl.current = NULL;
     native_gl_dirty = 0;
+    if (ngl.timing) { ngl.sync_ns += ngl_now_ns() - t0; ngl.syncs++; }
 }
 
 static void ngl_enter(const gl4es_cr_native_state *s) {
@@ -470,6 +524,7 @@ static void ngl_enter(const gl4es_cr_native_state *s) {
 // the draw to GL4ES (the caller restores GL4ES bindings first).
 static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
     if (!ngl.enabled) return NGL_R_DISABLED;
+    uint64_t tmark = ngl.timing ? ngl_now_ns() : 0;
     const int guest_mode = mode;
     switch (mode) {  // GL4ES adjust_vertices + mode mapping
     case NGL_GL_TRIANGLES: count -= count % 3; break;
@@ -538,10 +593,12 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
             at[nat++] = (ngl_attr){nm, NGL_A_NORMAL, 12, nm->stride ? nm->stride : 12, 0, 0};
         }
     }
+    NGL_MARK(NGL_SEG_PREPARE);
     // From here on GLES bindings change: GL4ES gets them back in native_gl_sync.
     ngl_enter(s);
     ngl_program *p = ngl_program_for(&key);
     if (!p || p->failed) return NGL_R_SHADER;
+    NGL_MARK(NGL_SEG_PROGRAM);
     // vertex range
     int lo, hi;
     if (indices) {
@@ -577,7 +634,8 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
         total += (bytes + 15u) & ~15u;
     }
     const uint32_t index_off = total;
-    if (indices) total += ((uint32_t)count * 2u + 15u) & ~15u;
+    const int ring_indices = indices && !ngl.index_data;
+    if (ring_indices) total += ((uint32_t)count * 2u + 15u) & ~15u;
     if (!total) total = 16;
     const uint32_t base = ngl_ring_alloc(&ngl.ring, total, 64);
     if (base == UINT32_MAX) return NGL_R_RING;
@@ -631,18 +689,36 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
         ngl_copy_attr(dst + offs[i], &at[i], lo, n);
         at[i].offset = base + offs[i];
     }
+    static uint16_t *cpu_ix;
+    static int cpu_ix_cap;
     if (indices) {
-        uint16_t *ix = (uint16_t *)(dst + index_off);
+        uint16_t *ix;
+        if (ring_indices) ix = (uint16_t *)(dst + index_off);
+        else {
+            if (cpu_ix_cap < count) {
+                free(cpu_ix);
+                cpu_ix_cap = count * 2;
+                cpu_ix = (uint16_t *)malloc((size_t)cpu_ix_cap * sizeof *cpu_ix);
+                if (!cpu_ix) { cpu_ix_cap = 0; return NGL_R_RING; }
+            }
+            ix = cpu_ix;
+        }
         const unsigned b = (unsigned)lo;
         for (int i = 0; i < count; i++) ix[i] = (uint16_t)(indices[i] - b);
     }
     if (ngl.upload == NGL_UPLOAD_MAP) gl.UnmapBuffer(NGL_GL_ARRAY_BUFFER);
     else if (ngl.upload == NGL_UPLOAD_SUBDATA) gl.BufferSubData(NGL_GL_ARRAY_BUFFER, base, total, dst);
+    else if (ngl.flush_explicit) gl.FlushMappedBufferRange(NGL_GL_ARRAY_BUFFER, base, total);
+    if (indices && !ring_indices)  // "ibodata": orphaned element buffer per draw
+        gl.BufferData(NGL_GL_ELEMENT_ARRAY_BUFFER, (intptr_t)count * 2, cpu_ix, NGL_GL_STREAM_DRAW);
+    if (ngl.timing) ngl.calls[NGL_C_UPLOAD]++;
+    NGL_MARK(NGL_SEG_COPY);
     if (ngl.current != p) {
         gl.UseProgram(p->program);
         ngl.current = p;
     }
     ngl_upload_uniforms(p, s);
+    NGL_MARK(NGL_SEG_UNIFORMS);
     unsigned want = 0;
     for (int i = 0; i < nat; i++) {
         const int norm = at[i].a->type == NGL_GL_UNSIGNED_BYTE;
@@ -666,8 +742,14 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
     ngl.vao_attribs = want;
     const int check = ngl.verify || ngl.checked_draws < NGL_CHECKED_DRAWS;
     if (check) while (gl.GetError()) {}
-    if (indices) gl.DrawElements((GLenum_)mode, count, NGL_GL_UNSIGNED_SHORT, (const void *)(uintptr_t)(base + index_off));
+    NGL_MARK(NGL_SEG_ATTRIBS);
+    const void *ix_ptr = (const void *)(uintptr_t)(ring_indices ? base + index_off : 0);
+    if (indices && ngl.use_range)  // explicit range: the driver need not scan the indices
+        gl.DrawRangeElements((GLenum_)mode, 0, (unsigned)(n - 1), count, NGL_GL_UNSIGNED_SHORT, ix_ptr);
+    else if (indices) gl.DrawElements((GLenum_)mode, count, NGL_GL_UNSIGNED_SHORT, ix_ptr);
     else gl.DrawArrays((GLenum_)mode, 0, count);
+    if (ngl.timing) ngl.calls[NGL_C_DRAW]++;
+    NGL_MARK(NGL_SEG_DRAW);
     ngl.used_this_frame = 1;
     if (check) {
         ngl.checked_draws++;
@@ -681,16 +763,6 @@ static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
     return NGL_OK;
 }
 
-// Opt-in ("timing"): thread CPU time per draw on each path, for the phone A/B.
-static uint64_t ngl_now_ns(void) {
-#if defined(_WIN32)
-    return 0;
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#endif
-}
 
 static void ngl_count(int reason) {
     if (reason == NGL_OK) ngl.native_draws++;
@@ -710,8 +782,9 @@ static void NGL_APIENTRY ngl_glDrawElements(int mode, int count, int type, void 
         return;
     }
     if (native_gl_dirty) native_gl_sync();
+    const uint64_t t1 = ngl.timing ? ngl_now_ns() : 0;
     ngl.draw_elements(mode, count, type, indices);
-    if (ngl.timing) { ngl.gl4es_ns += ngl_now_ns() - t0; ngl.timed_gl4es++; }
+    if (ngl.timing) { const uint64_t t2 = ngl_now_ns(); ngl.gl4es_ns += t2 - t0; ngl.gl4es_call_ns += t2 - t1; ngl.timed_gl4es++; }
 }
 static void NGL_APIENTRY ngl_glDrawRangeElementsEXT(int mode, int start, int end, int count, int type, void *indices) {
     const uint64_t t0 = ngl.timing ? ngl_now_ns() : 0;
@@ -722,8 +795,9 @@ static void NGL_APIENTRY ngl_glDrawRangeElementsEXT(int mode, int start, int end
         return;
     }
     if (native_gl_dirty) native_gl_sync();
+    const uint64_t t1 = ngl.timing ? ngl_now_ns() : 0;
     ngl.draw_range_ext(mode, start, end, count, type, indices);
-    if (ngl.timing) { ngl.gl4es_ns += ngl_now_ns() - t0; ngl.timed_gl4es++; }
+    if (ngl.timing) { const uint64_t t2 = ngl_now_ns(); ngl.gl4es_ns += t2 - t0; ngl.gl4es_call_ns += t2 - t1; ngl.timed_gl4es++; }
 }
 static void NGL_APIENTRY ngl_glDrawRangeElements(int mode, int start, int end, int count, int type, void *indices) {
     const uint64_t t0 = ngl.timing ? ngl_now_ns() : 0;
@@ -734,8 +808,9 @@ static void NGL_APIENTRY ngl_glDrawRangeElements(int mode, int start, int end, i
         return;
     }
     if (native_gl_dirty) native_gl_sync();
+    const uint64_t t1 = ngl.timing ? ngl_now_ns() : 0;
     ngl.draw_range(mode, start, end, count, type, indices);
-    if (ngl.timing) { ngl.gl4es_ns += ngl_now_ns() - t0; ngl.timed_gl4es++; }
+    if (ngl.timing) { const uint64_t t2 = ngl_now_ns(); ngl.gl4es_ns += t2 - t0; ngl.gl4es_call_ns += t2 - t1; ngl.timed_gl4es++; }
 }
 static void NGL_APIENTRY ngl_glDrawArrays(int mode, int first, int count) {
     const uint64_t t0 = ngl.timing ? ngl_now_ns() : 0;
@@ -746,8 +821,9 @@ static void NGL_APIENTRY ngl_glDrawArrays(int mode, int first, int count) {
         return;
     }
     if (native_gl_dirty) native_gl_sync();
+    const uint64_t t1 = ngl.timing ? ngl_now_ns() : 0;
     ngl.draw_arrays(mode, first, count);
-    if (ngl.timing) { ngl.gl4es_ns += ngl_now_ns() - t0; ngl.timed_gl4es++; }
+    if (ngl.timing) { const uint64_t t2 = ngl_now_ns(); ngl.gl4es_ns += t2 - t0; ngl.gl4es_call_ns += t2 - t1; ngl.timed_gl4es++; }
 }
 static void NGL_APIENTRY ngl_glLockArraysEXT(int first, int count) {
     ngl.lock_generation++;
@@ -764,11 +840,14 @@ void native_gl_frame(uint64_t now_ms) {
     if (!ngl.enabled && !native_gl_dirty) return;
     if (native_gl_dirty) native_gl_sync();
     if (ngl.used_this_frame) {
+        const uint64_t t0 = ngl.timing ? ngl_now_ns() : 0;
         void *sync = gl.FenceSync(NGL_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (sync && !ngl_ring_frame_end(&ngl.ring, (uint64_t)(uintptr_t)sync)) gl.DeleteSync(sync);
         ngl.used_this_frame = 0;
+        if (ngl.timing) ngl.fence_ns += ngl_now_ns() - t0;
     }
     ngl.frame++;
+    ngl.frames++;
     ngl.poscache.valid = 0;
     if (!ngl.stats) return;
     if (!ngl.stats_start_ms) { ngl.stats_start_ms = now_ms; return; }
@@ -785,13 +864,31 @@ void native_gl_frame(uint64_t now_ms) {
             (unsigned long long)ngl.compiles, (unsigned long long)ngl.pos_hits,
             (unsigned long long)ngl.ring.waits, (unsigned long long)ngl.ring.fails,
             (double)ngl.ring.bytes / 1048576.0, (unsigned long long)ngl.verify_mismatch, reasons);
-    if (ngl.timing)
-        ngl_log("timing: native %.2f us/draw (%llu), gl4es %.2f us/draw (%llu, incl. the native attempt)",
-                ngl.timed_native ? (double)ngl.native_ns / 1000.0 / (double)ngl.timed_native : 0.0,
-                (unsigned long long)ngl.timed_native,
-                ngl.timed_gl4es ? (double)ngl.gl4es_ns / 1000.0 / (double)ngl.timed_gl4es : 0.0,
-                (unsigned long long)ngl.timed_gl4es);
+    if (ngl.timing) {
+        const double nd = ngl.timed_native ? (double)ngl.timed_native : 1.0, fr = ngl.frames ? (double)ngl.frames : 1.0;
+        const double gd = ngl.timed_gl4es ? (double)ngl.timed_gl4es : 1.0;
+#define US(x) ((double)(x) / 1000.0)
+        ngl_log("timing: native %.2f us/draw (%llu) = prepare %.2f + program %.2f + copy %.2f + uniforms %.2f"
+                " + attribs %.2f + draw %.2f; gl4es %.2f us/draw (%llu; its own call %.2f)",
+                US(ngl.native_ns) / nd, (unsigned long long)ngl.timed_native,
+                US(ngl.seg_ns[NGL_SEG_PREPARE]) / nd, US(ngl.seg_ns[NGL_SEG_PROGRAM]) / nd,
+                US(ngl.seg_ns[NGL_SEG_COPY]) / nd, US(ngl.seg_ns[NGL_SEG_UNIFORMS]) / nd,
+                US(ngl.seg_ns[NGL_SEG_ATTRIBS]) / nd, US(ngl.seg_ns[NGL_SEG_DRAW]) / nd,
+                US(ngl.gl4es_ns) / gd, (unsigned long long)ngl.timed_gl4es, US(ngl.gl4es_call_ns) / gd);
+        ngl_log("timing calls/draw: uniform %.2f attrib_ptr %.2f attrib_enable %.2f use_program %.3f bind_vao %.3f"
+                " bind_buffer %.3f; per frame: native draws %.1f, native %.3f ms, syncs %.2f (%.1f us),"
+                " fence %.1f us, fence waits %.1f us, frames %llu",
+                (double)ngl.calls[NGL_C_UNIFORM] / nd, (double)ngl.calls[NGL_C_ATTRIB_PTR] / nd,
+                (double)ngl.calls[NGL_C_ATTRIB_ENABLE] / nd, (double)ngl.calls[NGL_C_USE_PROGRAM] / nd,
+                (double)ngl.calls[NGL_C_BIND_VAO] / nd, (double)ngl.calls[NGL_C_BIND_BUFFER] / nd,
+                nd / fr, US(ngl.native_ns) / 1000.0 / fr, (double)ngl.syncs / fr, US(ngl.sync_ns) / fr,
+                US(ngl.fence_ns) / fr, US(ngl.wait_ns) / fr, (unsigned long long)ngl.frames);
+#undef US
+    }
     ngl.native_ns = ngl.gl4es_ns = ngl.timed_native = ngl.timed_gl4es = 0;
+    memset(ngl.seg_ns, 0, sizeof ngl.seg_ns);
+    memset(ngl.calls, 0, sizeof ngl.calls);
+    ngl.sync_ns = ngl.syncs = ngl.fence_ns = ngl.wait_ns = ngl.frames = ngl.gl4es_call_ns = 0;
     ngl.native_draws = ngl.fallback_draws = ngl.pos_hits = 0;
     memset(ngl.reasons, 0, sizeof ngl.reasons);
     ngl.ring.waits = ngl.ring.fails = ngl.ring.bytes = 0;
@@ -808,7 +905,8 @@ static int ngl_has_ext(const char *exts, const char *name) {
 }
 
 // Decide and set up the native path. config: NULL/"" = off; otherwise words:
-// "1"/"on", "verify", "persistent"/"map"/"subdata", "nocache", "nostats".
+// "1"/"on", "verify", "persistent"/"map"/"subdata", "flush", "range", "ibodata",
+// "nouniformcache", "nocache", "nostats", "timing" (see the guide).
 // Returns 1 when enabled; why receives the reason in every case.
 int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn prepare,
                     const char *config, char *why, size_t why_cap) {
@@ -819,8 +917,12 @@ int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn p
     ngl.position_cache = strstr(config, "nocache") == NULL;
     ngl.stats = strstr(config, "nostats") == NULL;
     ngl.timing = strstr(config, "timing") != NULL;
-    ngl.upload = strstr(config, "subdata") ? NGL_UPLOAD_SUBDATA : strstr(config, "map") ? NGL_UPLOAD_MAP
-                                                                                         : NGL_UPLOAD_PERSISTENT;
+    ngl.use_range = strstr(config, "range") != NULL;
+    ngl.index_data = strstr(config, "ibodata") != NULL;
+    ngl.flush_explicit = strstr(config, "flush") != NULL;
+    ngl.uniform_cache = strstr(config, "nouniformcache") == NULL;
+    ngl.upload = strstr(config, "subdata") ? NGL_UPLOAD_SUBDATA : strstr(config, " map") || !strncmp(config, "map", 3)
+                     ? NGL_UPLOAD_MAP : NGL_UPLOAD_PERSISTENT;
     if (!prepare) { snprintf(why, why_cap, "GL4ES lacks the native bridge (build without --native-gl patch)"); return 0; }
     ngl.prepare = prepare;
     {   // bridge version probe: a NULL-safe call with a wrong version must fail closed
@@ -860,11 +962,12 @@ int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn p
     gl.BindBuffer(NGL_GL_ARRAY_BUFFER, ngl.buffer);
     gl.BindBuffer(NGL_GL_ELEMENT_ARRAY_BUFFER, ngl.buffer);  // VAO state: indices share the ring
     if (ngl.upload == NGL_UPLOAD_PERSISTENT) {
+        const unsigned coherency = ngl.flush_explicit ? 0u : (unsigned)NGL_GL_MAP_COHERENT_BIT;
         gl.BufferStorageEXT(NGL_GL_ARRAY_BUFFER, NGL_RING_BYTES, NULL,
-                            NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_PERSISTENT_BIT | NGL_GL_MAP_COHERENT_BIT);
+                            NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_PERSISTENT_BIT | coherency);
         ngl.persistent = (uint8_t *)gl.MapBufferRange(NGL_GL_ARRAY_BUFFER, 0, NGL_RING_BYTES,
-                                                      NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_PERSISTENT_BIT |
-                                                      NGL_GL_MAP_COHERENT_BIT);
+                                                      NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_PERSISTENT_BIT | coherency |
+                                                      (ngl.flush_explicit ? (unsigned)NGL_GL_MAP_FLUSH_EXPLICIT_BIT : 0u));
         if (!ngl.persistent || gl.GetError()) {
             // A fresh buffer name: storage is immutable once allocated.
             ngl.persistent = NULL;
@@ -878,7 +981,11 @@ int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn p
             gl.BindBuffer(NGL_GL_ELEMENT_ARRAY_BUFFER, ngl.buffer);
         }
     }
-    if (ngl.upload != NGL_UPLOAD_PERSISTENT) gl.BufferData(NGL_GL_ARRAY_BUFFER, NGL_RING_BYTES, NULL, NGL_GL_STREAM_DRAW);
+    if (ngl.upload != NGL_UPLOAD_PERSISTENT) { gl.BufferData(NGL_GL_ARRAY_BUFFER, NGL_RING_BYTES, NULL, NGL_GL_STREAM_DRAW); ngl.flush_explicit = 0; }
+    if (ngl.index_data) {  // separate element buffer, re-specified (orphaned) by every indexed draw
+        gl.GenBuffers(1, &ngl.index_buffer);
+        gl.BindBuffer(NGL_GL_ELEMENT_ARRAY_BUFFER, ngl.index_buffer);
+    }
     gl.BindVertexArray((unsigned)prev_vao);
     gl.BindBuffer(NGL_GL_ARRAY_BUFFER, (unsigned)prev_array);
     GLenum_ err = gl.GetError();
@@ -896,9 +1003,12 @@ int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn p
     if (!p || p->failed) { snprintf(why, why_cap, "probe shader failed to build"); return 0; }
     while (gl.GetError()) {}
     ngl.enabled = 1;
-    snprintf(why, why_cap, "%s, upload=%s, ring=%u MB%s%s", version,
+    if (ngl.timing) ngl_install_counters();
+    snprintf(why, why_cap, "%s, upload=%s%s, ring=%u MB%s%s%s%s%s%s", version,
              ngl.upload == NGL_UPLOAD_PERSISTENT ? "persistent" : ngl.upload == NGL_UPLOAD_MAP ? "map" : "subdata",
-             NGL_RING_BYTES >> 20, ngl.position_cache ? ", position cache" : "", ngl.verify ? ", verify" : "");
+             ngl.flush_explicit ? "+flush" : "", NGL_RING_BYTES >> 20, ngl.position_cache ? ", position cache" : "",
+             ngl.verify ? ", verify" : "", ngl.use_range ? ", range" : "", ngl.index_data ? ", ibodata" : "",
+             ngl.uniform_cache ? "" : ", nouniformcache", ngl.timing ? ", timing" : "");
     return 1;
 }
 
