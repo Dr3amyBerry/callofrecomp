@@ -352,7 +352,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
                 raise ValueError(f'unsupported ops {unsupported}')
             out.append(parts[0].split('\n'))
         chunk_of = {a: i // chunk_size for i, (a, _, _) in enumerate(insns)}
-        entries = pcode2c.entry_points(insns, function_entries, [PE.image_base + PE.entry_rva])
+        entries = pcode2c.entry_points(insns, function_entries, [PE.image_base + PE.entry_rva], pe=PE)
         if units is None:
             units = [(lo, [x for x in insns if chunk_of[x[0]] == chunk_of[lo]])]
         hle_units = dict(hle_units or {})

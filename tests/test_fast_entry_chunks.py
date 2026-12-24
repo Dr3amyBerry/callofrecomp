@@ -64,6 +64,65 @@ class EntryPointTests(unittest.TestCase):
         entries = pcode2c.entry_points(insns, function_entries=[0x300])
         self.assertTrue({0x301, 0x302, 0x303} <= entries)
 
+    @staticmethod
+    def switch_module():
+        """Two switches `jmp [reg*4 + table]` with back-to-back tables in a fake PE image."""
+        import struct
+
+        def switch(table):
+            return [("INT_MULT", ("u", 0x100, 4), [reg(0x0), ("c", 4, 4)]),
+                    ("INT_ADD", ("u", 0x200, 4), [("c", table, 4), ("u", 0x100, 4)]),
+                    ("LOAD", ("u", 0x300, 4), [("c", 0x1a1, 4), ("u", 0x200, 4)]),
+                    ("BRANCHIND", None, [("u", 0x300, 4)])]
+        plain = [("COPY", reg(0x10), [("c", 1, 4)])]
+        insns = [
+            (0x1000, 7, switch(0x2000)),
+            (0x1007, 1, plain),                                       # case 0
+            (0x1008, 1, plain),                                       # case 1: only fallthrough
+            (0x1009, 1, [("CBRANCH", None, [m(0x100b), reg(0x20a)])]),
+            (0x100a, 1, plain),                                       # leader, not a case
+            (0x100b, 1, [("RETURN", None, [reg(0x44)])]),             # case 2
+            (0x100c, 7, switch(0x200c)),
+            (0x1013, 1, [("RETURN", None, [reg(0x44)])]),
+        ]
+        image = bytearray(0x3000)
+        struct.pack_into("<3I", image, 0x2000, 0x1007, 0x1008, 0x100b)
+        struct.pack_into("<2I", image, 0x200c, 0x100b, 0x90909090)
+
+        def rva_to_offset(rva):
+            if rva >= len(image):
+                raise ValueError(rva)
+            return rva
+        pe = SimpleNamespace(data=bytes(image), image_base=0, size_of_image=len(image), rva_to_offset=rva_to_offset,
+                             imports=lambda: [], exports=lambda: [], entry_rva=0x1000)
+        return insns, pe
+
+    def test_jump_tables_read_from_the_image(self):
+        insns, pe = self.switch_module()
+        # the first table ends where the second starts, the second at a non-instruction
+        self.assertEqual(pcode2c.jump_tables(insns, pe), {0x1000: [0x1007, 0x1008, 0x100b], 0x100c: [0x100b]})
+        self.assertEqual(pcode2c.jump_tables(insns, PE), {})   # no image bytes
+
+    def test_case_reached_only_by_fallthrough_is_an_entry_with_the_table(self):
+        pcode2c.CHUNK = 1500
+        insns, pe = self.switch_module()
+        without = pcode2c.entry_points(insns, function_entries=[0x1000])
+        self.assertNotIn(0x1008, without)          # no p-code rule sees it
+        self.assertIn(0x100a, without)             # leader rule
+        entries = pcode2c.entry_points(insns, function_entries=[0x1000], pe=pe)
+        self.assertEqual(entries, {0x1000, 0x1007, 0x1008, 0x100b, 0x100c, 0x1013})   # no leader 0x100a
+        insns[6] = (0x100c, 7, [("BRANCHIND", None, [reg(0x0)])])   # unknown target: leader rule again
+        entries = pcode2c.entry_points(insns, function_entries=[0x1000], pe=pe)
+        self.assertEqual(entries, {0x1000, 0x1007, 0x1008, 0x100b, 0x100c, 0x1013, 0x100a})
+
+    def test_fast_chunk_dispatches_fallthrough_case(self):
+        pcode2c.CHUNK = 1500
+        insns, pe = self.switch_module()
+        parts, _, _ = pcode2c.generate(insns, {}, pe, "T.exe", "t", fast_entry_chunks="all",
+                                       function_entries=[0x1000])
+        fast = parts[0].split("static void t_chunk_0_fast_spaces(")[1]
+        self.assertIn("case 0x1008u:", fast)
+
     def test_fallthrough_across_chunk_boundary_is_an_entry(self):
         plain = [("COPY", reg(0x10), [("c", 1, 4)])]
         insns = [(0x200 + k, 1, plain) for k in range(6)]

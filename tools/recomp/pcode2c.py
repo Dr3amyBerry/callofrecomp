@@ -610,7 +610,71 @@ def rep_string_shape(addr, length, ops):
     return None
 
 
-def entry_points(insns, function_entries=(), extra=()):
+JUMP_TABLE_REACH = 0x10000   # a case target lies this close to its `jmp`
+JUMP_TABLE_MAX = 4096
+
+
+def jump_table_address(ops):
+    """Table address of an MSVC switch `jmp dword ptr [reg*4 + table]`, else None.
+
+    Its p-code is exactly INT_MULT(reg, 4), INT_ADD(table, product),
+    LOAD(product sum), BRANCHIND(loaded value).
+    """
+    if len(ops) != 4 or [mn for mn, _, _ in ops] != ['INT_MULT', 'INT_ADD', 'LOAD', 'BRANCHIND']:
+        return None
+    (_, mul, mul_in), (_, add, add_in), (_, load, load_in), (_, _, jump_in) = ops
+    if (mul is None or add is None or load is None or len(mul_in) != 2 or mul_in[1] != ('c', 4, 4)
+            or len(add_in) != 2 or len(load_in) != 2 or load_in[1] != add or jump_in[:1] != [load]):
+        return None
+    const = [v for v in add_in if v[0] == 'c']
+    if len(const) != 1 or mul not in add_in:
+        return None
+    return const[0][1]
+
+
+def jump_tables(insns, pe):
+    """{address of the switch `jmp`: [case targets]} read from the binary.
+
+    pcode2c sees a switch only as a BRANCHIND; its cases are dwords at the
+    table address of the image (preferred base, as the p-code addresses). A
+    table ends at the first dword that is not an instruction within
+    JUMP_TABLE_REACH of its `jmp`, at the start of another table (MSVC puts a
+    function's tables back to back) or at disassembled code. No bound check is
+    parsed: a dword read past the real table that still names an instruction
+    of the same code only adds an entry, which is never an error. Returns {}
+    for a PE without image bytes (the synthetic PE of the test harnesses).
+    """
+    data = getattr(pe, 'data', None)
+    if not data:
+        return {}
+    import struct
+    index = {addr for addr, _, _ in insns}
+    sites = {}
+    for addr, _, ops in insns:
+        table = jump_table_address(ops)
+        if table is not None:
+            sites[addr] = table
+    starts = set(sites.values())
+    out = {}
+    for addr, table in sites.items():
+        targets, p = [], table
+        while len(targets) < JUMP_TABLE_MAX and p not in index and (p == table or p not in starts):
+            try:
+                off = pe.rva_to_offset((p - pe.image_base) & 0xffffffff)
+            except ValueError:
+                break
+            if off + 4 > len(data):
+                break
+            v = struct.unpack_from('<I', data, off)[0]
+            if v not in index or abs(v - addr) > JUMP_TABLE_REACH:
+                break
+            targets.append(v)
+            p += 4
+        out[addr] = targets
+    return out
+
+
+def entry_points(insns, function_entries=(), extra=(), pe=None):
     """Addresses where the dispatcher can enter translated code from outside.
 
     Inside a chunk, direct branches are gotos; the dispatcher only enters at:
@@ -619,9 +683,18 @@ def entry_points(insns, function_entries=(), extra=()):
     that no direct control flow reaches (indirect targets such as jump-table
     cases or callbacks). Missing an entry is a slowdown, never an error: fast
     chunks hand any other PC to the complete translation.
+
+    pe: the module's PEFile. Its switch tables (jump_tables) give every case
+    target exactly, also the ones only reached by fallthrough (zlib
+    inflate_blocks 0x499ea6), which no p-code rule finds. Without it (or for
+    a BRANCHIND that is not a recognised table) every block leader of a
+    function with a BRANCHIND is an entry instead.
     """
     index = {addr: i for i, (addr, _, _) in enumerate(insns)}
     entries = set(function_entries) | set(extra)
+    tables = jump_tables(insns, pe) if pe is not None else {}
+    for targets in tables.values():
+        entries.update(targets)
     direct_targets = set()
     for i, (addr, length, ops) in enumerate(insns):
         nxt = addr + length
@@ -650,7 +723,9 @@ def entry_points(insns, function_entries=(), extra=()):
     # Jump-table cases are often also reached by fallthrough or a direct
     # branch, so the rule above misses them and every switch dispatch fell to
     # the slow chunk (CoDSP 0x4f5940: 3.3 % of the Stalingrad crossing). In a
-    # function with a BRANCHIND every block leader is an entry.
+    # function with a BRANCHIND every block leader is an entry, unless the
+    # BRANCHIND is a switch whose table was read (its cases are entries above).
+    # This rule still misses cases only reached by fallthrough.
     starts = sorted(set(function_entries))
     if starts:
         leaders = set(direct_targets)
@@ -661,7 +736,7 @@ def entry_points(insns, function_entries=(), extra=()):
                 leaders.add(addr + length)
         ranges = set()
         for addr, _, ops in insns:
-            if any(mnem == 'BRANCHIND' for mnem, _, _ in ops):
+            if not tables.get(addr) and any(mnem == 'BRANCHIND' for mnem, _, _ in ops):
                 k = bisect.bisect_right(starts, addr)
                 if k:
                     ranges.add((starts[k - 1], starts[k] if k < len(starts) else insns[-1][0] + 1))
@@ -1410,7 +1485,7 @@ def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
     fast_calls = 0
     fast_promoted = 0
     entries = (entry_points(insns, function_entries,
-                            [pe.image_base + pe.entry_rva] + [e['va'] for e in pe.exports()])
+                            [pe.image_base + pe.entry_rva] + [e['va'] for e in pe.exports()], pe=pe)
                if fast_entry_chunks is not None else set())
     fast_total = fast_kept = fast_done = 0
     header = [f'// Generated by tools/recomp/pcode2c.py from {name}. Do not commit.',
