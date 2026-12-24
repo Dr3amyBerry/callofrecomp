@@ -94,8 +94,56 @@ static uint32_t send_to(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
 static uint32_t send(uint32_t msg, uint32_t wp, uint32_t lp) { return send_to(game_hwnd, msg, wp, lp); }
 
 // Engine console output arrives as text sent to the Win32 console's edit control.
+/* Loading bar: bytes the game reads from the start of a map load ("Server:
+ * <map>") to its end (CL_InitCGame). The same map reads the same bytes on
+ * every phone, so the app maps them to progress with a reference curve per
+ * map measured once (android/assets/load_profiles.json). With frame stats
+ * on, "loadtrace:" lines record that curve (tools/recomp/diagnostics/
+ * load_profiles.py builds the table from them). */
+extern uint64_t files_read_bytes;
+static uint64_t load_base_bytes, load_start_ms, load_trace_last_ms;
+static unsigned load_serial_seen;
+static int load_tracing;
+void window_load_trace(void);
+static void load_progress_update(void) {
+    unsigned serial = atomic_load_explicit(&load_status.map_serial, memory_order_acquire);
+    if (serial != load_serial_seen) {
+        extern void (*files_read_hook)(void);
+        files_read_hook = window_load_trace;
+        load_serial_seen = serial;
+        load_base_bytes = files_read_bytes;
+        load_start_ms = load_trace_last_ms = SDL_GetTicks64();
+        load_tracing = getenv("CODRECOMP_FRAME_STATS") != NULL;
+        if (load_tracing) printf("loadtrace: start map=%s\n", load_status.map);
+    }
+    if (load_tracing && atomic_load_explicit(&load_status.map_done, memory_order_acquire)) {
+        printf("loadtrace: end map=%s ms=%llu kb=%llu\n", load_status.map,
+            (unsigned long long)(SDL_GetTicks64() - load_start_ms),
+            (unsigned long long)((files_read_bytes - load_base_bytes) / 1024));
+        load_tracing = 0;
+    }
+}
+/* Called by ReadFile (game thread): one trace point every 50 ms of loading. */
+void window_load_trace(void) {
+    if (!load_tracing) return;
+    uint64_t now = SDL_GetTicks64();
+    if (now - load_trace_last_ms < 50) return;
+    load_trace_last_ms = now;
+    printf("loadtrace: ms=%llu kb=%llu\n", (unsigned long long)(now - load_start_ms),
+        (unsigned long long)((files_read_bytes - load_base_bytes) / 1024));
+}
+/* For the app (UI thread): KB read by the current map load, -1 if none. */
+int window_load_kb(void) {
+    if (!atomic_load_explicit(&load_status.map_serial, memory_order_acquire)
+            || atomic_load_explicit(&load_status.map_done, memory_order_acquire)) return -1;
+    uint64_t read = files_read_bytes;  // 64-bit aligned load: single access on arm64
+    return read >= load_base_bytes ? (int)((read - load_base_bytes) / 1024) : 0;
+}
+const char *window_load_map(void) { return load_status.map; }
+
 static void console_text(const char *s) {
     loading_status_feed(&load_status, s);
+    load_progress_update();
     fputs(s, stdout);
     fflush(stdout);
 }

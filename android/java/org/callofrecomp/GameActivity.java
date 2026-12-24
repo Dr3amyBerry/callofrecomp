@@ -39,10 +39,13 @@ public final class GameActivity extends SDLActivity {
         @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
     };
     private View loading;
-    private TextView loadingText;
+    private TextView loadingText, loadingPercent;
     private final Handler loadingHandler = new Handler(Looper.getMainLooper());
     private int loadingPhase = -1;
     public static native int nativeLoadState();
+    public static native int nativeLoadKb();
+    public static native String nativeLoadMap();
+    private ProgressBar loadingBar;
     public static native int nativeFps();
     public static native int nativeKeyCatchers();
     /** A UI menu or the console is open (keys then navigate instead of playing). */
@@ -70,9 +73,29 @@ public final class GameActivity extends SDLActivity {
                     UiText.t("Preparando la imagen…", "Preparing the display…")};
                 loadingText.setText(messages[Math.max(0, Math.min(phase, messages.length - 1))]);
             }
+            updateLoadingBar(phase);
             loadingHandler.postDelayed(this, 250);
         }
     };
+    /** Real progress while a map with a measured curve loads (LoadProfiles); otherwise indeterminate. */
+    private void updateLoadingBar(int phase) {
+        if (loadingBar == null) return;
+        int permille = -1;
+        String map = null;
+        if (phase == 5) {
+            int kb = nativeLoadKb();
+            if (kb >= 0) { map = nativeLoadMap(); permille = LoadProfiles.permille(map, kb); }
+        }
+        if (permille < 0) {
+            if (!loadingBar.isIndeterminate()) loadingBar.setIndeterminate(true);
+            loadingPercent.setText("");
+            return;
+        }
+        if (loadingBar.isIndeterminate()) { loadingBar.setIndeterminate(false); loadingBar.setProgress(0); }
+        // Never move backwards (a later read can map to a slightly lower point).
+        if (permille > loadingBar.getProgress()) loadingBar.setProgress(permille);
+        loadingPercent.setText((loadingBar.getProgress() / 10) + "\u00a0%");
+    }
     public static native int nativeInput(int kind, int control, int x, int y);
     @Override protected String[] getLibraries() { return new String[]{"SDL2", "GL", "main"}; }
     @Override protected SDLSurface createSDLSurface(Context context) {
@@ -131,8 +154,14 @@ public final class GameActivity extends SDLActivity {
             loadingText.setTextColor(Color.WHITE); loadingText.setTextSize(20); box.addView(loadingText);
             ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             progress.setIndeterminate(true);
+            progress.setMax(1000);
+            loadingBar = progress;
             int width = (int)(260 * getResources().getDisplayMetrics().density);
             box.addView(progress, new LinearLayout.LayoutParams(width, -2));
+            loadingPercent = new TextView(this);
+            loadingPercent.setTextColor(Color.rgb(170, 200, 190)); loadingPercent.setTextSize(15);
+            loadingPercent.setGravity(Gravity.CENTER);
+            box.addView(loadingPercent, new LinearLayout.LayoutParams(width, -2));
             overlay.addView(box, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
             loading = overlay; mLayout.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
             loadingHandler.post(updateLoading);

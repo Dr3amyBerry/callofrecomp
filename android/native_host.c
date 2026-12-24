@@ -39,6 +39,21 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadState(
     (void)env; (void)cls;
     return window_load_state();
 }
+/* Loading bar: KB read by the current map load (-1 when no map is loading)
+ * and the map's name, both from runtime/window.c. */
+extern int window_load_kb(void);
+extern const char *window_load_map(void);
+JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadKb(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return window_load_kb();
+}
+JNIEXPORT jstring JNICALL Java_org_callofrecomp_GameActivity_nativeLoadMap(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char name[64];
+    snprintf(name, sizeof name, "%s", window_load_map());  // copy: the game thread may rewrite it
+    for (char *c = name; *c; c++) if ((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7e) *c = '_';
+    return (*env)->NewStringUTF(env, name);
+}
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     if (argc < 3) return 1;

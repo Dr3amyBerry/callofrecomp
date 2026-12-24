@@ -106,6 +106,8 @@ static handle *get(uint32_t h) { return h > 0 && h < 256 ? &handles[h] : NULL; }
 uint64_t files_opened, files_read_bytes;
 /* Largest file opened since the hitch log last looked (name for the log line). */
 char files_biggest_name[160];
+/* Set by window.c (loading-bar trace); NULL in builds without a window. */
+void (*files_read_hook)(void);
 uint64_t files_biggest_size;
 #define A(i) ARG(esp, i)
 #define S(i) ((const char *)G(A(i)))
@@ -177,6 +179,7 @@ K(ReadFile) {
         h->position += n;
     } else n = fread(G(A(1)), 1, A(2), h->f);
     files_read_bytes += n;
+    if (files_read_hook) files_read_hook();  // loading-bar trace (window.c)
     if (A(3)) wr(G(A(3)), 4, (uint32_t)n);
     return 1;
 }
