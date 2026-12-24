@@ -87,13 +87,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     char frame_stats[4096];
     snprintf(frame_stats, sizeof frame_stats, "%s/frame_stats", argv[2]);
     if (access(frame_stats, F_OK) == 0) setenv("CODRECOMP_FRAME_STATS", "1", 1);
+    else unsetenv("CODRECOMP_FRAME_STATS");
     {   /* Test aid: profile/force_cheats lets cheat commands (give) work. */
         char force[4096];
         snprintf(force, sizeof force, "%s/force_cheats", argv[2]);
         if (access(force, F_OK) == 0) setenv("CODRECOMP_FORCE_CHEATS", "1", 1);
         else unsetenv("CODRECOMP_FORCE_CHEATS");
     }
-    else unsetenv("CODRECOMP_FRAME_STATS");
     snprintf(frame_stats, sizeof frame_stats, "%s/cpu_stats", argv[2]);
     if (access(frame_stats, F_OK) == 0) setenv("CODRECOMP_CPU_STATS", "1", 1);
     else unsetenv("CODRECOMP_CPU_STATS");
