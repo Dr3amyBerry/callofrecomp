@@ -372,6 +372,20 @@ def main():
     response.write_text("\n".join('"' + str(p).replace("\\", "/") + '"' for p in sources), encoding="utf-8")
     env = dict(os.environ, JAVA_HOME=str(java))
     env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
+    # FIRE knob: one exact patch of RetroTouchView (tools/recomp/patch_retrotouch.py).
+    sys.path.insert(0, str(root / "tools/recomp"))
+    import patch_retrotouch
+    retro_src, retro_classes = package / "retrotouch-patch", package / "retrotouch-classes"
+    for path in (retro_src, retro_classes):
+        if path.exists():
+            shutil.rmtree(path)
+    view = retro_src / "com/ast/retrotouch/RetroTouchView.java"
+    view.parent.mkdir(parents=True)
+    view.write_text(patch_retrotouch.patched_source(deps), encoding="utf-8")
+    retro_classes.mkdir()
+    run(java / f"bin/javac{exe}", "-encoding", "UTF-8", "-source", "8", "-target", "8",
+        "-classpath", str(android_jar) + os.pathsep + str(retro_jar), "-d", retro_classes, view, env=env)
+    patch_retrotouch.replace_classes(retro_jar, retro_classes)
     run(java / f"bin/javac{exe}", "-encoding", "UTF-8", "-source", "8", "-target", "8",
         "-classpath", str(android_jar) + os.pathsep + str(retro_jar), "-d", classes, "@" + str(response), env=env)
     class_jar = package / "classes.jar"
