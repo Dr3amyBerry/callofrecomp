@@ -95,3 +95,22 @@ Desglose por draw nativo en el PC: `prepare` 0,39 µs, clave 0,05, **copia de v�
 3. Comprobar en logcat la línea `native_gl: path=…` al crear el contexto y, cada 5 s, `native_gl: stats: native=… gl4es=… programs=… pos_hits=… ring_waits=… ring_fails=… fallback: <motivo>=<n>…`. Con la palabra `timing` en `profile/native_gl` sale además `native_gl: timing: native X us/draw, gl4es Y us/draw`: tiempo de CPU del hilo dentro de cada draw por cada ruta (el de gl4es incluye el intento nativo fallido). Sirve para comparar el coste por draw en el propio teléfono; la medida añade una llamada al reloj por draw, no usarla en la criba de FPS.
 4. Criba: `android_abab.py prepare --quick` con A = build normal y B = `--native-gl` con `profile/native_gl` presente (o la misma APK B con y sin el archivo, para aislar el efecto del parche), escena `--scene-profile .local/fixtures/tecno-stalingrad/` o `tecno-heavy`, misma calidad; capturas de las dos fases y SHA de las partidas antes/después.
 5. Si la imagen difiere: repetir con `verify` y mirar `verify_mismatch` y los errores; si la ruta se apaga sola, la línea `OFF at runtime (…)` dice por qué.
+
+## v2 en el TECNO y variantes para la siguiente criba (v3)
+
+TECNO, Stalingrado con giro, A/B/A/B (A/C build normal, B/D `--native-gl` + `profile/native_gl=1`): 17,58 / 18,51 / 17,53 / 18,40 ms. Cobertura 38.541 draws nativos frente a 254 en gl4es cada 5 s (solo `tex_target`), `verify_mismatch=0`. **La ruta nativa es ≈ 5 % más lenta (+0,9 ms/frame)**; `timing` daba ≈ 36 µs por draw nativo, casi todo dentro del driver Mali (el código propio son ≈ 2,6 µs en el PC).
+
+Con la misma APK `--native-gl` se prueban variantes cambiando solo `files/profile/native_gl` (palabras separadas por espacios):
+
+| Contenido de `profile/native_gl` | Qué cambia |
+| --- | --- |
+| `1 timing` | v2 tal cual + desglose por draw (prepare, programa, copia, uniforms, atributos, draw), llamadas GLES por draw, syncs, fence y esperas por frame |
+| `1 range timing` | `glDrawRangeElements(0, n-1)`: el driver no tiene que recorrer los índices en la memoria del anillo |
+| `1 ibodata timing` | índices en un element buffer aparte, reespecificado con `glBufferData` en cada draw (copia de CPU que el driver gestiona) |
+| `1 ibodata range timing` | las dos anteriores |
+| `1 flush range timing` | anillo persistente no coherente (escritura en memoria cacheada) + `glFlushMappedBufferRange` por draw |
+| `1 map range timing` | `glMapBufferRange` sin sincronizar por draw |
+| `1 subdata range timing` | `glBufferSubData` por draw |
+| `1 nouniformcache timing` | sube todos los uniforms en cada draw (para medir cuánto ahorra la caché) |
+
+Sin `timing` para medir FPS. La eliminación de uniforms redundantes ya está activa por defecto (caché por programa); el VAO y el `GL_ARRAY_BUFFER` solo se vuelven a enlazar tras un `native_gl_sync` (la línea `timing calls/draw` da `bind_vao`/`bind_buffer` por draw y `syncs` por frame para comprobarlo). UBO no implementado: obliga a pasar los shaders a GLSL 3.00 (deja de ser el texto de gl4es) y solo compensa si `uniform` por draw sale alto en el desglose.
