@@ -62,3 +62,6 @@ recomp_out/
 *.keystore
 android/.gradle/
 android/local.properties
+
+# Entregas para el usuario (capturas, informes), sin trackear
+/entregas/
