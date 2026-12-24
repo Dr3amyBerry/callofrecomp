@@ -80,7 +80,11 @@ Un PC desconocido va a la traducción actual completa, que se conserva como carr
 - **TECNO.** A/B/A/B con `tools/recomp/diagnostics/android_abab.py`: misma escena (partida de entrenamiento fijada), espera de asentamiento y SHA de partidas. Nunca se declaran FPS sin captura física comparable.
 - **Ojo con el «estado lento»:** tras cargar, durante un tiempo variable, la escena va a ≈ 17 FPS / 56 ms. Es carga del juego, no del traductor. El runner espera a que pase.
 
-## 5. Qué queda fuera
+## 5. Mejoras de prioridad baja
+
+- **Precompilar los shaders de gl4es en cada teléfono.** El caché de programas compilados (`profile/.gl4es.psa`, activo desde el commit 952f46e) ya elimina las compilaciones de shader a partir de la segunda vez. Los binarios dependen de la GPU y del driver, así que no se pueden meter en la APK. Lo que sí se puede meter es la **lista de estados FPE** que usa el juego, y compilarla durante la primera pantalla de carga. Ganancia medida en el TECNO: ~16 programas al empezar el mapa y unos pocos sueltos después; el primer frame pasa de 107 a 82 ms con el caché. Va detrás de los tirones de carga de sonido (60–190 ms).
+
+## 6. Qué queda fuera
 
 - Los microajustes opt-in existentes se congelan. Los parches de texto fijados al hash del p-code antiguo (signo, FLD32, shift izquierdo, outline x87, f2d-p4) se eliminaron el 2026-12-20 ([registro](OPTIMIZATION_LEDGER.md)).
 - WSA x86_64 es secundario.
