@@ -1,0 +1,100 @@
+diff --git a/src/gl/fpe_cache.c b/src/gl/fpe_cache.c
+index 4f16639..30af808 100644
+--- a/src/gl/fpe_cache.c
++++ b/src/gl/fpe_cache.c
+@@ -14,6 +14,7 @@
+ #define fpe_fpe_t fpe_fpe_t
+ #define kh_fpecachelist_t kh_fpecachelist_t
+ #include "fpe_cache.h"
++#include "gl4es.h"  // noerrorShim
+ #undef fpe_state_t
+ #undef fpe_fpe_t
+ #undef kh_fpecachelist_t
+@@ -107,6 +108,10 @@ typedef struct gl4es_psa_s {
+ static gl4es_psa_t *psa = NULL;
+ static char *psa_name = NULL;
+ 
++// CallofRecomp: per-process counters read by the host's hitch log, and a
++// flush the host calls at safe points (Android rarely runs close_gl4es).
++__attribute__((visibility("default"))) unsigned gl4es_cr_fpe_new, gl4es_cr_psa_hits;
++
+ void fpe_readPSA()
+ {
+     if(!psa || !psa_name)
+@@ -185,7 +190,10 @@ void fpe_writePSA()
+         return;
+     if(!psa->dirty)
+         return; // no need
+-    FILE *f = fopen(psa_name, "wb");
++    char tmp_name[4096];
++    if(snprintf(tmp_name, sizeof(tmp_name), "%s.tmp", psa_name) >= (int)sizeof(tmp_name))
++        return;
++    FILE *f = fopen(tmp_name, "wb");
+     if(!f)
+         return;
+     if(fwrite(PSA_SIGN, sizeof(PSA_SIGN), 1, f)!=1) {
+@@ -208,27 +216,28 @@ void fpe_writePSA()
+     }
+     psa_t *p;
+     kh_foreach_value(psa->cache, p, 
+-        if(fwrite(&p->state, sizeof(p->state), 1, f)!=1) {
+-            fclose(f);
+-            return;
+-        }
+-        if(fwrite(&p->format, sizeof(p->format), 1, f)!=1) {
+-            fclose(f);
+-            return;
+-        }
+-        if(fwrite(&p->size, sizeof(p->size), 1, f)!=1) {
+-            fclose(f);
+-            return;
+-        }
+-        if(fwrite(p->prog, p->size, 1, f)!=1) {
++        if(fwrite(&p->state, sizeof(p->state), 1, f)!=1
++            || fwrite(&p->format, sizeof(p->format), 1, f)!=1
++            || fwrite(&p->size, sizeof(p->size), 1, f)!=1
++            || fwrite(p->prog, p->size, 1, f)!=1) {
+             fclose(f);
++            remove(tmp_name);
+             return;
+         }
+     );
+-    fclose(f);
++    if(fclose(f)!=0 || rename(tmp_name, psa_name)!=0) {
++        remove(tmp_name);
++        return;
++    }
++    psa->dirty = 0;
+     SHUT_LOGD("Saved a PSA with %d Precompiled Programs\n", psa->size);
+ }
+ 
++__attribute__((visibility("default"))) void gl4es_cr_flushPSA(void)
++{
++    fpe_writePSA();
++}
++
+ void fpe_InitPSA(const char* name)
+ {
+     if(psa)
+@@ -258,6 +267,7 @@ void fpe_FreePSA()
+ 
+ int fpe_GetProgramPSA(GLuint program, fpe_state_t* state)
+ {
++    gl4es_cr_fpe_new++;
+     if(!psa)
+         return 0;
+     // if state contains custom vertex of fragment shader, then ignore
+@@ -268,7 +278,12 @@ int fpe_GetProgramPSA(GLuint program, fpe_state_t* state)
+         return 0; // not here
+     psa_t *p = kh_value(psa->cache, k);
+     // try to load...
+-    return gl4es_useProgramBinary(program, p->size, p->format, p->prog);
++    if(gl4es_useProgramBinary(program, p->size, p->format, p->prog)) {
++        gl4es_cr_psa_hits++;
++        return 1;
++    }
++    noerrorShim();  // stale binary (e.g. driver update): compile instead, no GL error
++    return 0;
+ }
+ 
+ void fpe_AddProgramPSA(GLuint program, fpe_state_t* state)

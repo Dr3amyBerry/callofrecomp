@@ -3,6 +3,7 @@
 #include "gl_buffer_pointers.h"
 
 static gl_bridge_buffers gl_bindings;
+unsigned gl_frame_tex_uploads;  // texture uploads, read by the hitch log (window.c)
 
 #ifdef CODRECOMP_GL_STATE_FILTER
 #include "gl_state_filter.h"
@@ -888,6 +889,7 @@ static uint32_t t_glCompressedTexImage2DARB(uint32_t esp) {
     const uint64_t gl_start_ns = GL_TIME_START();
     p_glCompressedTexImage2DARB((int)ARG(esp, 0), (int)ARG(esp, 1), (int)ARG(esp, 2), (int)ARG(esp, 3), (int)ARG(esp, 4), (int)ARG(esp, 5), (int)ARG(esp, 6), GP(ARG(esp, 7)));
     GL_TIME_END(GL_TIME_TEXTURE_UPLOAD, gl_start_ns);
+    gl_frame_tex_uploads++;
     return 0;
 }
 
@@ -944,6 +946,7 @@ static uint32_t t_glCompressedTexSubImage2DARB(uint32_t esp) {
     const uint64_t gl_start_ns = GL_TIME_START();
     p_glCompressedTexSubImage2DARB((int)ARG(esp, 0), (int)ARG(esp, 1), (int)ARG(esp, 2), (int)ARG(esp, 3), (int)ARG(esp, 4), (int)ARG(esp, 5), (int)ARG(esp, 6), (int)ARG(esp, 7), GP(ARG(esp, 8)));
     GL_TIME_END(GL_TIME_TEXTURE_UPLOAD, gl_start_ns);
+    gl_frame_tex_uploads++;
     return 0;
 }
 
@@ -3968,6 +3971,7 @@ static uint32_t t_glTexImage2D(uint32_t esp) {
     const uint64_t gl_start_ns = GL_TIME_START();
     p_glTexImage2D((int)ARG(esp, 0), (int)ARG(esp, 1), (int)ARG(esp, 2), (int)ARG(esp, 3), (int)ARG(esp, 4), (int)ARG(esp, 5), (int)ARG(esp, 6), (int)ARG(esp, 7), GP(ARG(esp, 8)));
     GL_TIME_END(GL_TIME_TEXTURE_UPLOAD, gl_start_ns);
+    gl_frame_tex_uploads++;
     GL_VK_OBSERVE(GLVK_OP_UNSUPPORTED_STATE, GLVK_LEGACY_TEXTURE_UPLOAD, 0, 0, NULL);
     GL_PERF(GL_PERF_TEX_IMAGE, 0);
     return 0;
@@ -4032,6 +4036,7 @@ static uint32_t t_glTexSubImage2D(uint32_t esp) {
     const uint64_t gl_start_ns = GL_TIME_START();
     p_glTexSubImage2D((int)ARG(esp, 0), (int)ARG(esp, 1), (int)ARG(esp, 2), (int)ARG(esp, 3), (int)ARG(esp, 4), (int)ARG(esp, 5), (int)ARG(esp, 6), (int)ARG(esp, 7), GP(ARG(esp, 8)));
     GL_TIME_END(GL_TIME_TEXTURE_UPLOAD, gl_start_ns);
+    gl_frame_tex_uploads++;
     GL_VK_OBSERVE(GLVK_OP_UNSUPPORTED_STATE, GLVK_LEGACY_TEXTURE_UPLOAD, 0, 0, NULL);
     GL_PERF(GL_PERF_TEX_SUBIMAGE, 0);
     return 0;

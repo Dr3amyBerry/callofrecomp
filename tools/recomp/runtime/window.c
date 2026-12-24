@@ -18,6 +18,25 @@
 
 static loading_status load_status = {.phase = ATOMIC_VAR_INIT(1)};
 extern void guest_ui_aspect_fill_bars(void);
+/* GL4ES counters and its compiled-shader archive (PSA). The archive
+ * (LIBGL_PSA_FOLDER, set by the Android host) lets a fixed-function state
+ * that was compiled once load the driver binary next time instead of
+ * compiling GLSL in the middle of gameplay. GL4ES only saves it in
+ * close_gl4es, which Android rarely runs, so the host saves it while a
+ * loading screen is up (throttled) and when the app loses focus. The write
+ * is atomic (temporary file + rename, patches/gl4es/psa-persist-and-counters). */
+extern unsigned gl_frame_tex_uploads;
+#ifdef __ANDROID__
+extern unsigned gl4es_cr_fpe_new __attribute__((weak)), gl4es_cr_psa_hits __attribute__((weak));
+extern void gl4es_cr_flushPSA(void) __attribute__((weak));
+static void shader_archive_flush(void) { if (gl4es_cr_flushPSA) gl4es_cr_flushPSA(); }
+static unsigned shader_new(void) { return &gl4es_cr_fpe_new ? gl4es_cr_fpe_new : 0; }
+static unsigned shader_psa_hits(void) { return &gl4es_cr_psa_hits ? gl4es_cr_psa_hits : 0; }
+#else
+static void shader_archive_flush(void) {}
+static unsigned shader_new(void) { return 0; }
+static unsigned shader_psa_hits(void) { return 0; }
+#endif
 static unsigned long long hitch_mono_us(void) {
 #ifdef __ANDROID__
     struct timespec t;
@@ -387,7 +406,10 @@ static void pump(void) {
         case SDL_MOUSEWHEEL: post(0x020A, (uint32_t)(e.wheel.y * 120) << 16, 0); break;
         case SDL_WINDOWEVENT:
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) post(0x0006, 1, 0);
-            if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { mouse_buttons = 0; pending_menu_click = 0; post(0x0006, 0, 0); }
+            if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                mouse_buttons = 0; pending_menu_click = 0; post(0x0006, 0, 0);
+                shader_archive_flush();  // Android may kill a backgrounded app without close_gl4es
+            }
             break;
         }
     }
@@ -588,6 +610,11 @@ K(SwapBuffers) {
     {   /* Always-on, cheap: frames per second x10 for the optional on-screen counter. */
         extern void guest_debug_force_cheats(void);
         guest_debug_force_cheats();  // test aid; no-op unless profile/force_cheats
+        static Uint64 psa_saved;  // save new shader programs while a loading screen is up
+        if (window_load_state() != 0 && SDL_GetTicks64() - psa_saved >= 2000) {
+            psa_saved = SDL_GetTicks64();
+            shader_archive_flush();
+        }
         static Uint64 fps_start; static unsigned fps_frames;
         Uint64 fps_now = SDL_GetPerformanceCounter(), fps_freq = SDL_GetPerformanceFrequency();
         if (!fps_start) fps_start = fps_now;
@@ -604,11 +631,14 @@ K(SwapBuffers) {
          * limiter, swap = presentation; cpu = this thread's CPU time (much
          * lower than ms: the thread waited); majflt/minflt = page faults
          * (majflt reads storage); ivcsw = preempted, vcsw = blocked/yielded;
-         * open/readkb = files the game opened and bytes it read. */
+         * open/readkb = files the game opened and bytes it read; texup =
+         * texture uploads; shaders = new GL4ES programs (compiled or loaded
+         * from the archive), psa_hits = of those, loaded from the archive. */
         extern uint64_t files_opened, files_read_bytes, files_biggest_size;
         extern char files_biggest_name[160];
         static Uint64 hitch_previous_end, hitch_start;
         static uint64_t hitch_cpu, hitch_open, hitch_read;
+        static unsigned hitch_tex, hitch_shaders, hitch_psa;
         static long hitch_maj, hitch_min, hitch_vcsw, hitch_ivcsw;
         static unsigned hitch_count;
         static double hitch_worst;
@@ -634,7 +664,7 @@ K(SwapBuffers) {
                 double pace = swap_tick >= entry_tick ? (double)(swap_tick - entry_tick) * 1000 / hitch_freq : 0;
                 double swap = swap_tick && end_tick >= swap_tick ? (double)(end_tick - swap_tick) * 1000 / hitch_freq : 0;
                 printf("hitch: t=%.2f ms=%.1f game=%.1f pace=%.1f swap=%.1f cpu=%.1f majflt=%ld minflt=%ld "
-                       "vcsw=%ld ivcsw=%ld open=%llu readkb=%llu biggest=%s:%llukb mono_us=%llu\n",
+                       "vcsw=%ld ivcsw=%ld open=%llu readkb=%llu biggest=%s:%llukb mono_us=%llu texup=%u shaders=%u psa_hits=%u\n",
                     (double)(hitch_now - hitch_start) / hitch_freq, ms, game, pace, swap,
                     hitch_cpu && hitch_cpu_now >= hitch_cpu ? (double)(hitch_cpu_now - hitch_cpu) / 1e6 : 0.0,
                     maj - hitch_maj, min - hitch_min, vcsw - hitch_vcsw, ivcsw - hitch_ivcsw,
@@ -642,7 +672,9 @@ K(SwapBuffers) {
                     (unsigned long long)((files_read_bytes - hitch_read) / 1024),
                     files_opened != hitch_open ? files_biggest_name : "-",
                     (unsigned long long)(files_opened != hitch_open ? files_biggest_size / 1024 : 0),
-                    hitch_mono_us());  // frame end, CLOCK_MONOTONIC (simpleperf's clock)
+                    hitch_mono_us(),  // frame end, CLOCK_MONOTONIC (simpleperf's clock)
+                    gl_frame_tex_uploads - hitch_tex, shader_new() - hitch_shaders,
+                    shader_psa_hits() - hitch_psa);
                 hitch_count++;
                 if (ms > hitch_worst) hitch_worst = ms;
             }
@@ -651,6 +683,7 @@ K(SwapBuffers) {
         files_biggest_size = 0; files_biggest_name[0] = 0;
         hitch_cpu = hitch_cpu_now; hitch_open = files_opened; hitch_read = files_read_bytes;
         hitch_maj = maj; hitch_min = min; hitch_vcsw = vcsw; hitch_ivcsw = ivcsw;
+        hitch_tex = gl_frame_tex_uploads; hitch_shaders = shader_new(); hitch_psa = shader_psa_hits();
         static Uint64 previous, start;
         static uint32_t frames;
         static double sum, minimum = 1e30, maximum, cpu_sum, swap_sum, pace_sum;

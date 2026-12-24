@@ -125,6 +125,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     setenv("LIBGL_ES", "2", 1);
     setenv("LIBGL_GL", "21", 1);
     setenv("LIBGL_NOBANNER", "1", 1);
+    /* Compiled-shader archive (profile/.gl4es.psa): GL4ES reuses the driver
+     * binaries of fixed-function states seen before instead of compiling
+     * GLSL mid-game. A gl_env LIBGL_NOPSA=1 turns it off for comparisons. */
+    setenv("LIBGL_PSA_FOLDER", argv[2], 0);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
     SDL_DisplayMode dm = {0};
     SDL_GetCurrentDisplayMode(0, &dm);

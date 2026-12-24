@@ -22,6 +22,9 @@ FASTPATH_PATCHES = {
     'loader-plain-static-once': 'src/gl/loader.h',
     'uniform-inline-cache-compare': 'src/gl/uniform.c',
     'fpe-uniform-guard-and-program-memo': 'src/gl/fpe.c',
+    # Not a per-draw path: persists compiled FPE programs (atomic write, host
+    # flush entry point) and exports counters for the hitch log.
+    'psa-persist-and-counters': 'src/gl/fpe_cache.c',
 }
 
 
