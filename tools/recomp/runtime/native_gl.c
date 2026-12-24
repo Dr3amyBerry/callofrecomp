@@ -1,0 +1,787 @@
+// Native GLES3 draw path. See native_gl.h and
+// docs/guides/NATIVE_GLES3_RENDERER.md. Compiled only with
+// CODRECOMP_NATIVE_GL (android/CMakeLists.txt option, build_android.py
+// --native-gl); NGL_HOST_TEST builds the same code for host tests.
+#if defined(CODRECOMP_NATIVE_GL) || defined(NGL_HOST_TEST)
+#include "native_gl.h"
+#include "native_gl_bridge.h"
+#include "native_gl_ring.h"
+#include "native_gl_shader.h"
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef NGL_HOST_TEST
+#include <SDL.h>
+#endif
+
+#if defined(_WIN32) && !defined(_WIN64)
+#define NGL_APIENTRY __stdcall
+#elif defined(_WIN32)
+#define NGL_APIENTRY __stdcall
+#else
+#define NGL_APIENTRY
+#endif
+
+// ---- GLES 3.0 subset (self-contained: no GLES headers needed) ----
+typedef unsigned int GLenum_;
+enum {
+    NGL_GL_TRIANGLES = 0x0004, NGL_GL_TRIANGLE_STRIP = 0x0005, NGL_GL_TRIANGLE_FAN = 0x0006,
+    NGL_GL_UNSIGNED_BYTE = 0x1401, NGL_GL_UNSIGNED_SHORT = 0x1403, NGL_GL_FLOAT = 0x1406,
+    NGL_GL_VERSION = 0x1F02, NGL_GL_EXTENSIONS = 0x1F03,
+    NGL_GL_ARRAY_BUFFER = 0x8892, NGL_GL_ELEMENT_ARRAY_BUFFER = 0x8893, NGL_GL_STREAM_DRAW = 0x88E0,
+    NGL_GL_FRAGMENT_SHADER = 0x8B30, NGL_GL_VERTEX_SHADER = 0x8B31,
+    NGL_GL_COMPILE_STATUS = 0x8B81, NGL_GL_LINK_STATUS = 0x8B82, NGL_GL_INFO_LOG_LENGTH = 0x8B84,
+    NGL_GL_MAP_WRITE_BIT = 0x0002, NGL_GL_MAP_INVALIDATE_RANGE_BIT = 0x0004,
+    NGL_GL_MAP_UNSYNCHRONIZED_BIT = 0x0020, NGL_GL_MAP_PERSISTENT_BIT = 0x0040,
+    NGL_GL_MAP_COHERENT_BIT = 0x0080,
+    NGL_GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, NGL_GL_SYNC_FLUSH_COMMANDS_BIT = 0x0001,
+    NGL_GL_ALREADY_SIGNALED = 0x911A, NGL_GL_CONDITION_SATISFIED = 0x911C,
+};
+
+#define NGL_FUNCS(X) \
+    X(const unsigned char *, GetString, (GLenum_)) \
+    X(void, GetIntegerv, (GLenum_, int *)) \
+    X(GLenum_, GetError, (void)) \
+    X(unsigned, CreateShader, (GLenum_)) \
+    X(void, ShaderSource, (unsigned, int, const char *const *, const int *)) \
+    X(void, CompileShader, (unsigned)) \
+    X(void, GetShaderiv, (unsigned, GLenum_, int *)) \
+    X(void, GetShaderInfoLog, (unsigned, int, int *, char *)) \
+    X(void, DeleteShader, (unsigned)) \
+    X(unsigned, CreateProgram, (void)) \
+    X(void, AttachShader, (unsigned, unsigned)) \
+    X(void, BindAttribLocation, (unsigned, unsigned, const char *)) \
+    X(void, LinkProgram, (unsigned)) \
+    X(void, GetProgramiv, (unsigned, GLenum_, int *)) \
+    X(void, GetProgramInfoLog, (unsigned, int, int *, char *)) \
+    X(void, DeleteProgram, (unsigned)) \
+    X(void, UseProgram, (unsigned)) \
+    X(int, GetUniformLocation, (unsigned, const char *)) \
+    X(void, Uniform1i, (int, int)) \
+    X(void, Uniform1f, (int, float)) \
+    X(void, Uniform4fv, (int, int, const float *)) \
+    X(void, UniformMatrix4fv, (int, int, unsigned char, const float *)) \
+    X(void, GenBuffers, (int, unsigned *)) \
+    X(void, BindBuffer, (GLenum_, unsigned)) \
+    X(void, BufferData, (GLenum_, intptr_t, const void *, GLenum_)) \
+    X(void, BufferSubData, (GLenum_, intptr_t, intptr_t, const void *)) \
+    X(void *, MapBufferRange, (GLenum_, intptr_t, intptr_t, unsigned)) \
+    X(unsigned char, UnmapBuffer, (GLenum_)) \
+    X(void, GenVertexArrays, (int, unsigned *)) \
+    X(void, BindVertexArray, (unsigned)) \
+    X(void, VertexAttribPointer, (unsigned, int, GLenum_, unsigned char, int, const void *)) \
+    X(void, EnableVertexAttribArray, (unsigned)) \
+    X(void, DisableVertexAttribArray, (unsigned)) \
+    X(void, DrawElements, (GLenum_, int, GLenum_, const void *)) \
+    X(void, DrawArrays, (GLenum_, int, int)) \
+    X(void *, FenceSync, (GLenum_, unsigned)) \
+    X(GLenum_, ClientWaitSync, (void *, unsigned, uint64_t)) \
+    X(void, DeleteSync, (void *))
+
+#define NGL_DECL(ret, name, args) typedef ret (NGL_APIENTRY *ngl_pfn_##name) args;
+NGL_FUNCS(NGL_DECL)
+#undef NGL_DECL
+typedef void (NGL_APIENTRY *ngl_pfn_BufferStorageEXT)(GLenum_, intptr_t, const void *, unsigned);
+
+static struct {
+#define NGL_MEMBER(ret, name, args) ngl_pfn_##name name;
+    NGL_FUNCS(NGL_MEMBER)
+#undef NGL_MEMBER
+    ngl_pfn_BufferStorageEXT BufferStorageEXT;
+} gl;
+
+// ---- configuration / state ----
+enum { NGL_UPLOAD_PERSISTENT = 0, NGL_UPLOAD_MAP = 1, NGL_UPLOAD_SUBDATA = 2 };
+enum { NGL_PROGRAMS = 256, NGL_RING_BYTES = 16u << 20, NGL_CHECKED_DRAWS = 64 };
+
+typedef struct {
+    ngl_key key;
+    int used, failed;
+    unsigned program, uniforms;
+    int loc_mvp, loc_mv, loc_tm[2], loc_color, loc_alpharef;
+    int loc_fog_color, loc_fog_density, loc_fog_start, loc_fog_end, loc_fog_scale;
+    int loc_env[2], loc_rgbscale[2], loc_alphascale[2];
+    // last uploaded values
+    float mvp[16], mv[16], tm[2][16], color[4], alpharef;
+    float fog[8], env[2][4], scales[4];
+    int fresh;
+} ngl_program;
+
+typedef void (NGL_APIENTRY *pfn_draw_elements)(int, int, int, void *);
+typedef void (NGL_APIENTRY *pfn_draw_arrays)(int, int, int);
+typedef void (NGL_APIENTRY *pfn_draw_range)(int, int, int, int, int, void *);
+typedef void (NGL_APIENTRY *pfn_lock)(int, int);
+typedef void (NGL_APIENTRY *pfn_unlock)(void);
+
+static struct {
+    int enabled, verify, upload, position_cache, stats;
+    gl4es_cr_native_prepare_fn prepare;
+    // GL4ES originals of the wrapped entry points.
+    pfn_draw_elements draw_elements;
+    pfn_draw_arrays draw_arrays;
+    pfn_draw_range draw_range, draw_range_ext;
+    pfn_lock lock;
+    pfn_unlock unlock;
+    // GLES objects
+    unsigned vao, buffer;
+    uint8_t *persistent;
+    ngl_ring ring;
+    ngl_program programs[NGL_PROGRAMS];
+    int program_count;
+    ngl_program *current;      // native program bound (valid while dirty)
+    unsigned vao_attribs;      // enabled attribute mask of our VAO
+    // what GL4ES believes is bound; restored by native_gl_sync
+    unsigned gl4es_program, gl4es_array_buffer;
+    // lock tracking for the position cache
+    unsigned lock_generation;
+    struct { unsigned generation; const void *pointer; int size, type, stride, first, count;
+             uint32_t offset; uint64_t frame; int valid; } poscache;
+    uint64_t frame;
+    int used_this_frame;
+    unsigned checked_draws;
+    gl4es_cr_native_state st;
+    // stats
+    uint64_t native_draws, fallback_draws, reasons[NGL_R_COUNT], compiles, pos_hits;
+    uint64_t verify_mismatch, stats_start_ms;
+} ngl;
+
+int native_gl_dirty;
+
+static void ngl_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    printf("codrecomp: native_gl: ");
+    vprintf(fmt, ap);
+    printf("\n");
+    fflush(stdout);
+    va_end(ap);
+}
+
+static int ngl_poll(void *ctx, uint64_t fence, int wait) {
+    (void)ctx;
+    void *sync = (void *)(uintptr_t)fence;
+    GLenum_ r = gl.ClientWaitSync(sync, wait ? NGL_GL_SYNC_FLUSH_COMMANDS_BIT : 0,
+                                  wait ? 1000000000ull : 0);
+    return r == NGL_GL_ALREADY_SIGNALED || r == NGL_GL_CONDITION_SATISFIED;
+}
+static void ngl_release(void *ctx, uint64_t fence) {
+    (void)ctx;
+    gl.DeleteSync((void *)(uintptr_t)fence);
+}
+
+static void ngl_disable(const char *why) {
+    if (!ngl.enabled) return;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.enabled = 0;
+    ngl_log("OFF at runtime (%s); every draw goes to GL4ES from now on", why);
+}
+
+// ---- programs ----
+static unsigned ngl_compile(GLenum_ type, const char *src, char *log, size_t cap) {
+    unsigned s = gl.CreateShader(type);
+    if (!s) return 0;
+    gl.ShaderSource(s, 1, &src, NULL);
+    gl.CompileShader(s);
+    int ok = 0;
+    gl.GetShaderiv(s, NGL_GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        int n = 0;
+        gl.GetShaderInfoLog(s, (int)cap, &n, log);
+        gl.DeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+static int ngl_build_program(ngl_program *p) {
+    static char vs[8192], fs[8192];
+    char log[1024] = "";
+    if (ngl_shader_source(&p->key, vs, sizeof vs, fs, sizeof fs)) return 0;
+    unsigned v = ngl_compile(NGL_GL_VERTEX_SHADER, vs, log, sizeof log);
+    unsigned f = v ? ngl_compile(NGL_GL_FRAGMENT_SHADER, fs, log, sizeof log) : 0;
+    if (!v || !f) {
+        ngl_log("shader compile failed (draw stays on GL4ES): %s", log);
+        if (v) gl.DeleteShader(v);
+        return 0;
+    }
+    unsigned prog = gl.CreateProgram();
+    gl.AttachShader(prog, v);
+    gl.AttachShader(prog, f);
+    gl.BindAttribLocation(prog, NGL_A_VERTEX, "_gl4es_Vertex");
+    if (p->key.color_array) gl.BindAttribLocation(prog, NGL_A_COLOR, "_gl4es_Color");
+    gl.BindAttribLocation(prog, NGL_A_TC0, "_gl4es_MultiTexCoord0");
+    gl.BindAttribLocation(prog, NGL_A_TC1, "_gl4es_MultiTexCoord1");
+    gl.LinkProgram(prog);
+    gl.DeleteShader(v);
+    gl.DeleteShader(f);
+    int ok = 0;
+    gl.GetProgramiv(prog, NGL_GL_LINK_STATUS, &ok);
+    if (!ok) {
+        int n = 0;
+        gl.GetProgramInfoLog(prog, (int)sizeof log, &n, log);
+        ngl_log("program link failed (draw stays on GL4ES): %s", log);
+        gl.DeleteProgram(prog);
+        return 0;
+    }
+    p->program = prog;
+    p->uniforms = ngl_key_uniforms(&p->key);
+    p->loc_mvp = gl.GetUniformLocation(prog, "_gl4es_ModelViewProjectionMatrix");
+    p->loc_mv = gl.GetUniformLocation(prog, "_gl4es_ModelViewMatrix");
+    p->loc_tm[0] = gl.GetUniformLocation(prog, "_gl4es_TextureMatrix_0");
+    p->loc_tm[1] = gl.GetUniformLocation(prog, "_gl4es_TextureMatrix_1");
+    p->loc_color = p->key.color_array ? -1 : gl.GetUniformLocation(prog, "_gl4es_Color");
+    p->loc_alpharef = gl.GetUniformLocation(prog, "_gl4es_AlphaRef");
+    p->loc_fog_color = gl.GetUniformLocation(prog, "_gl4es_Fog_color");
+    p->loc_fog_density = gl.GetUniformLocation(prog, "_gl4es_Fog_density");
+    p->loc_fog_start = gl.GetUniformLocation(prog, "_gl4es_Fog_start");
+    p->loc_fog_end = gl.GetUniformLocation(prog, "_gl4es_Fog_end");
+    p->loc_fog_scale = gl.GetUniformLocation(prog, "_gl4es_Fog_scale");
+    char name[64];
+    for (int i = 0; i < 2; i++) {
+        snprintf(name, sizeof name, "_gl4es_TextureEnvColor_%d", i);
+        p->loc_env[i] = gl.GetUniformLocation(prog, name);
+        snprintf(name, sizeof name, "_gl4es_TexEnvRGBScale_%d", i);
+        p->loc_rgbscale[i] = gl.GetUniformLocation(prog, name);
+        snprintf(name, sizeof name, "_gl4es_TexEnvAlphaScale_%d", i);
+        p->loc_alphascale[i] = gl.GetUniformLocation(prog, name);
+    }
+    gl.UseProgram(prog);
+    for (int i = 0; i < 2; i++) {
+        snprintf(name, sizeof name, "_gl4es_TexSampler_%d", i);
+        int loc = gl.GetUniformLocation(prog, name);
+        if (loc >= 0) gl.Uniform1i(loc, i);
+    }
+    if (ngl.current != p) ngl.current = NULL;  // UseProgram above changed the binding
+    p->fresh = 1;
+    ngl.compiles++;
+    return 1;
+}
+
+static ngl_program *ngl_program_for(const ngl_key *key) {
+    uint32_t h = ngl_key_hash(key) & (NGL_PROGRAMS - 1);
+    for (int i = 0; i < NGL_PROGRAMS; i++) {
+        ngl_program *p = &ngl.programs[(h + (uint32_t)i) & (NGL_PROGRAMS - 1)];
+        if (!p->used) {
+            if (ngl.program_count >= NGL_PROGRAMS * 3 / 4) return NULL;
+            p->used = 1;
+            p->key = *key;
+            ngl.program_count++;
+            p->failed = !ngl_build_program(p);
+            if (!p->failed && gl.GetError()) {  // keep GL errors out of the guest's view
+                p->failed = 1;
+            }
+            return p;
+        }
+        if (!memcmp(&p->key, key, sizeof *key)) return p;
+    }
+    return NULL;
+}
+
+static void ngl_upload_uniforms(ngl_program *p, const gl4es_cr_native_state *s) {
+    const int force = p->fresh;
+    p->fresh = 0;
+#define NGL_CHANGED(dst, src, n) (force || memcmp((dst), (src), (n) * sizeof(float)))
+    if (NGL_CHANGED(p->mvp, s->mvp, 16)) {
+        memcpy(p->mvp, s->mvp, sizeof p->mvp);
+        gl.UniformMatrix4fv(p->loc_mvp, 1, 0, p->mvp);
+    }
+    if ((p->uniforms & NGL_U_MV) && NGL_CHANGED(p->mv, s->mv, 16)) {
+        memcpy(p->mv, s->mv, sizeof p->mv);
+        gl.UniformMatrix4fv(p->loc_mv, 1, 0, p->mv);
+    }
+    for (int i = 0; i < 2; i++)
+        if ((p->uniforms & (i ? NGL_U_TM1 : NGL_U_TM0)) && s->tex_matrix[i] &&
+            NGL_CHANGED(p->tm[i], s->tex_matrix[i], 16)) {
+            memcpy(p->tm[i], s->tex_matrix[i], sizeof p->tm[i]);
+            gl.UniformMatrix4fv(p->loc_tm[i], 1, 0, p->tm[i]);
+        }
+    if ((p->uniforms & NGL_U_COLOR) && NGL_CHANGED(p->color, s->color, 4)) {
+        memcpy(p->color, s->color, sizeof p->color);
+        gl.Uniform4fv(p->loc_color, 1, p->color);
+    }
+    if ((p->uniforms & NGL_U_ALPHAREF) && (force || p->alpharef != s->alpha_ref)) {
+        p->alpharef = s->alpha_ref;
+        gl.Uniform1f(p->loc_alpharef, p->alpharef);
+    }
+    if (p->uniforms & NGL_U_FOG) {
+        const float fog[8] = {s->fog_color[0], s->fog_color[1], s->fog_color[2], s->fog_color[3],
+                              s->fog_density, s->fog_start, s->fog_end, s->fog_scale};
+        if (NGL_CHANGED(p->fog, fog, 8)) {
+            memcpy(p->fog, fog, sizeof fog);
+            gl.Uniform4fv(p->loc_fog_color, 1, p->fog);
+            if (p->loc_fog_density >= 0) gl.Uniform1f(p->loc_fog_density, fog[4]);
+            if (p->loc_fog_start >= 0) gl.Uniform1f(p->loc_fog_start, fog[5]);
+            if (p->loc_fog_end >= 0) gl.Uniform1f(p->loc_fog_end, fog[6]);
+            if (p->loc_fog_scale >= 0) gl.Uniform1f(p->loc_fog_scale, fog[7]);
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        if ((p->uniforms & (i ? NGL_U_ENV1 : NGL_U_ENV0)) && NGL_CHANGED(p->env[i], s->env_color[i], 4)) {
+            memcpy(p->env[i], s->env_color[i], sizeof p->env[i]);
+            gl.Uniform4fv(p->loc_env[i], 1, p->env[i]);
+        }
+        if ((p->uniforms & (i ? NGL_U_RGBSCALE1 : NGL_U_RGBSCALE0)) && (force || p->scales[i] != s->rgb_scale[i])) {
+            p->scales[i] = s->rgb_scale[i];
+            gl.Uniform1f(p->loc_rgbscale[i], p->scales[i]);
+        }
+        if ((p->uniforms & (i ? NGL_U_ALPHASCALE1 : NGL_U_ALPHASCALE0)) &&
+            (force || p->scales[2 + i] != s->alpha_scale[i])) {
+            p->scales[2 + i] = s->alpha_scale[i];
+            gl.Uniform1f(p->loc_alphascale[i], p->scales[2 + i]);
+        }
+    }
+#undef NGL_CHANGED
+}
+
+// ---- vertex streaming ----
+typedef struct {
+    const gl4es_cr_array *a;
+    int loc, elem, src_stride;   // elem = packed bytes per vertex
+    uint32_t offset;             // ring offset of vertex `base`
+    int cached;
+} ngl_attr;
+
+static int ngl_type_size(int type) {
+    return type == NGL_GL_FLOAT ? 4 : type == NGL_GL_UNSIGNED_BYTE ? 1 : 0;
+}
+
+static void ngl_copy_attr(uint8_t *dst, const ngl_attr *at, int first, int n) {
+    const uint8_t *src = (const uint8_t *)at->a->pointer + (size_t)first * (size_t)at->src_stride;
+    if (at->src_stride == at->elem) {
+        memcpy(dst, src, (size_t)n * (size_t)at->elem);
+        return;
+    }
+    for (int i = 0; i < n; i++) memcpy(dst + (size_t)i * at->elem, src + (size_t)i * at->src_stride, (size_t)at->elem);
+}
+
+void native_gl_sync(void) {
+    if (!native_gl_dirty) return;
+    gl.BindVertexArray(0);
+    gl.BindBuffer(NGL_GL_ARRAY_BUFFER, ngl.gl4es_array_buffer);
+    gl.UseProgram(ngl.gl4es_program);
+    ngl.current = NULL;
+    native_gl_dirty = 0;
+}
+
+static void ngl_enter(const gl4es_cr_native_state *s) {
+    if (native_gl_dirty) return;
+    // First native draw since GL4ES last ran: remember its bindings.
+    ngl.gl4es_program = s->program;
+    ngl.gl4es_array_buffer = s->array_buffer;
+    gl.BindVertexArray(ngl.vao);
+    gl.BindBuffer(NGL_GL_ARRAY_BUFFER, ngl.buffer);
+    native_gl_dirty = 1;
+    ngl.current = NULL;
+}
+
+// Returns NGL_OK when the draw was issued natively. Any other result leaves
+// the draw to GL4ES (the caller restores GL4ES bindings first).
+static int ngl_draw(int mode, int count, int first, const uint16_t *indices) {
+    if (!ngl.enabled) return NGL_R_DISABLED;
+    if (count <= 0) return NGL_R_EMPTY;
+    if (mode != NGL_GL_TRIANGLES && mode != NGL_GL_TRIANGLE_STRIP && mode != NGL_GL_TRIANGLE_FAN)
+        return NGL_R_PRIMITIVE;
+    gl4es_cr_native_state *s = &ngl.st;
+    s->version = GL4ES_CR_BRIDGE_VERSION;
+    s->struct_size = (int)sizeof *s;
+    int r = ngl.prepare(s, mode);
+    if (r) return r;
+    ngl_key key;
+    r = ngl_key_build(s, &key);
+    if (r) return r;
+    // attributes (the position is always at[0])
+    ngl_attr at[4];
+    int nat = 0;
+    {
+        const gl4es_cr_array *v = &s->vertex;
+        if (!v->enabled || v->type != NGL_GL_FLOAT || v->size < 2 || v->size > 4) return NGL_R_ARRAY;
+        at[nat++] = (ngl_attr){v, NGL_A_VERTEX, v->size * 4, v->stride ? v->stride : v->size * 4, 0, 0};
+        if (key.color_array) {
+            const gl4es_cr_array *c = &s->color_array;
+            const int ts = ngl_type_size(c->type);
+            if (!ts || c->size < 3 || c->size > 4) return NGL_R_ARRAY;
+            at[nat++] = (ngl_attr){c, NGL_A_COLOR, c->size * ts, c->stride ? c->stride : c->size * ts, 0, 0};
+        }
+        for (int i = 0; i < 2; i++) {
+            if (!key.tex[i]) continue;
+            const gl4es_cr_array *t = &s->texcoord[i];
+            if (!t->enabled || t->type != NGL_GL_FLOAT || t->size < 2 || t->size > 4) return NGL_R_ARRAY;
+            at[nat++] = (ngl_attr){t, NGL_A_TC0 + i, t->size * 4, t->stride ? t->stride : t->size * 4, 0, 0};
+        }
+    }
+    // From here on GLES bindings change: GL4ES gets them back in native_gl_sync.
+    ngl_enter(s);
+    ngl_program *p = ngl_program_for(&key);
+    if (!p || p->failed) return NGL_R_SHADER;
+    // vertex range
+    int lo, hi;
+    if (indices) {
+        unsigned mn = 0xffff, mx = 0;
+        for (int i = 0; i < count; i++) {
+            const unsigned x = indices[i];
+            mn = x < mn ? x : mn;
+            mx = x > mx ? x : mx;
+        }
+        lo = (int)mn;
+        hi = (int)mx;
+    } else {
+        lo = first;
+        hi = first + count - 1;
+    }
+    const int n = hi - lo + 1;
+    // Position cache: the locked vertex array is uploaded once per lock. Quake 3
+    // and CoD only keep positions constant while locked (GL4ES' NB_LOCKVA makes
+    // the same assumption); colors and texcoords are uploaded for every draw.
+    ngl_attr *pos = &at[0];
+    const int cacheable = ngl.position_cache && s->locked && s->lock_count > 0 &&
+                          lo >= s->lock_first && hi < s->lock_first + s->lock_count;
+    const int pos_first = cacheable ? s->lock_first : lo, pos_count = cacheable ? s->lock_count : n;
+    const int hit = cacheable && ngl.poscache.valid && ngl.poscache.generation == ngl.lock_generation &&
+                    ngl.poscache.frame == ngl.frame && ngl.poscache.pointer == pos->a->pointer &&
+                    ngl.poscache.size == pos->a->size && ngl.poscache.stride == pos->a->stride &&
+                    ngl.poscache.first == pos_first && ngl.poscache.count == pos_count;
+    uint32_t total = 0, offs[4];
+    for (int i = 0; i < nat; i++) {
+        const uint32_t bytes = i == 0 ? (hit ? 0u : (uint32_t)pos_count * (uint32_t)pos->elem)
+                                      : (uint32_t)n * (uint32_t)at[i].elem;
+        offs[i] = total;
+        total += (bytes + 15u) & ~15u;
+    }
+    const uint32_t index_off = total;
+    if (indices) total += ((uint32_t)count * 2u + 15u) & ~15u;
+    if (!total) total = 16;
+    const uint32_t base = ngl_ring_alloc(&ngl.ring, total, 64);
+    if (base == UINT32_MAX) return NGL_R_RING;
+    uint8_t *dst;
+    static uint8_t *staging;
+    static uint32_t staging_cap;
+    if (ngl.upload == NGL_UPLOAD_PERSISTENT) dst = ngl.persistent + base;
+    else if (ngl.upload == NGL_UPLOAD_MAP) {
+        dst = (uint8_t *)gl.MapBufferRange(NGL_GL_ARRAY_BUFFER, base, total,
+                                           NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_UNSYNCHRONIZED_BIT |
+                                           NGL_GL_MAP_INVALIDATE_RANGE_BIT);
+        if (!dst) { ngl_disable("glMapBufferRange failed"); return NGL_R_DISABLED; }
+    } else {
+        if (staging_cap < total) {
+            free(staging);
+            staging_cap = total * 2;
+            staging = (uint8_t *)malloc(staging_cap);
+            if (!staging) { staging_cap = 0; return NGL_R_RING; }
+        }
+        dst = staging;
+    }
+    if (hit) {
+        pos->offset = ngl.poscache.offset + (uint32_t)(lo - pos_first) * (uint32_t)pos->elem;
+        ngl.pos_hits++;
+        if (ngl.verify && ngl.persistent) {  // the cached copy must still equal the guest array
+            const uint8_t *cached = ngl.persistent + pos->offset;
+            const uint8_t *src = (const uint8_t *)pos->a->pointer;
+            for (int v = 0; v < n; v++)
+                if (memcmp(cached + (size_t)v * pos->elem, src + (size_t)(lo + v) * pos->src_stride, (size_t)pos->elem)) {
+                    ngl.verify_mismatch++;
+                    break;
+                }
+        }
+    } else {
+        ngl_copy_attr(dst + offs[0], pos, pos_first, pos_count);
+        pos->offset = base + offs[0] + (uint32_t)(lo - pos_first) * (uint32_t)pos->elem;
+        if (cacheable) {
+            ngl.poscache.valid = 1;
+            ngl.poscache.generation = ngl.lock_generation;
+            ngl.poscache.frame = ngl.frame;
+            ngl.poscache.pointer = pos->a->pointer;
+            ngl.poscache.size = pos->a->size;
+            ngl.poscache.type = pos->a->type;
+            ngl.poscache.stride = pos->a->stride;
+            ngl.poscache.first = pos_first;
+            ngl.poscache.count = pos_count;
+            ngl.poscache.offset = base + offs[0];
+        }
+    }
+    for (int i = 1; i < nat; i++) {
+        ngl_copy_attr(dst + offs[i], &at[i], lo, n);
+        at[i].offset = base + offs[i];
+    }
+    if (indices) {
+        uint16_t *ix = (uint16_t *)(dst + index_off);
+        const unsigned b = (unsigned)lo;
+        for (int i = 0; i < count; i++) ix[i] = (uint16_t)(indices[i] - b);
+    }
+    if (ngl.upload == NGL_UPLOAD_MAP) gl.UnmapBuffer(NGL_GL_ARRAY_BUFFER);
+    else if (ngl.upload == NGL_UPLOAD_SUBDATA) gl.BufferSubData(NGL_GL_ARRAY_BUFFER, base, total, dst);
+    if (ngl.current != p) {
+        gl.UseProgram(p->program);
+        ngl.current = p;
+    }
+    ngl_upload_uniforms(p, s);
+    unsigned want = 0;
+    for (int i = 0; i < nat; i++) {
+        const int norm = at[i].a->type == NGL_GL_UNSIGNED_BYTE;
+        gl.VertexAttribPointer((unsigned)at[i].loc, at[i].a->size, (GLenum_)at[i].a->type, (unsigned char)norm,
+                               at[i].elem, (const void *)(uintptr_t)at[i].offset);
+        want |= 1u << at[i].loc;
+    }
+    for (int l = 0; l < 4; l++) {
+        const unsigned bit = 1u << l;
+        if ((want & bit) && !(ngl.vao_attribs & bit)) gl.EnableVertexAttribArray((unsigned)l);
+        if (!(want & bit) && (ngl.vao_attribs & bit)) gl.DisableVertexAttribArray((unsigned)l);
+    }
+    ngl.vao_attribs = want;
+    const int check = ngl.verify || ngl.checked_draws < NGL_CHECKED_DRAWS;
+    if (check) while (gl.GetError()) {}
+    if (indices) gl.DrawElements((GLenum_)mode, count, NGL_GL_UNSIGNED_SHORT, (const void *)(uintptr_t)(base + index_off));
+    else gl.DrawArrays((GLenum_)mode, 0, count);
+    ngl.used_this_frame = 1;
+    if (check) {
+        ngl.checked_draws++;
+        GLenum_ e = gl.GetError();
+        if (e) {
+            char why[64];
+            snprintf(why, sizeof why, "GL error 0x%04x after a native draw", e);
+            ngl_disable(why);
+        }
+    }
+    return NGL_OK;
+}
+
+static void ngl_count(int reason) {
+    if (reason == NGL_OK) ngl.native_draws++;
+    else {
+        ngl.fallback_draws++;
+        ngl.reasons[reason < NGL_R_COUNT ? reason : 0]++;
+    }
+}
+
+// ---- wrappers installed in the generated p_gl* slots ----
+static void NGL_APIENTRY ngl_glDrawElements(int mode, int count, int type, void *indices) {
+    int r = type == NGL_GL_UNSIGNED_SHORT ? ngl_draw(mode, count, 0, (const uint16_t *)indices) : NGL_R_INDEX_TYPE;
+    ngl_count(r);
+    if (r == NGL_OK) return;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.draw_elements(mode, count, type, indices);
+}
+static void NGL_APIENTRY ngl_glDrawRangeElementsEXT(int mode, int start, int end, int count, int type, void *indices) {
+    int r = type == NGL_GL_UNSIGNED_SHORT ? ngl_draw(mode, count, 0, (const uint16_t *)indices) : NGL_R_INDEX_TYPE;
+    ngl_count(r);
+    if (r == NGL_OK) return;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.draw_range_ext(mode, start, end, count, type, indices);
+}
+static void NGL_APIENTRY ngl_glDrawRangeElements(int mode, int start, int end, int count, int type, void *indices) {
+    int r = type == NGL_GL_UNSIGNED_SHORT ? ngl_draw(mode, count, 0, (const uint16_t *)indices) : NGL_R_INDEX_TYPE;
+    ngl_count(r);
+    if (r == NGL_OK) return;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.draw_range(mode, start, end, count, type, indices);
+}
+static void NGL_APIENTRY ngl_glDrawArrays(int mode, int first, int count) {
+    int r = ngl_draw(mode, count, first, NULL);
+    ngl_count(r);
+    if (r == NGL_OK) return;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.draw_arrays(mode, first, count);
+}
+static void NGL_APIENTRY ngl_glLockArraysEXT(int first, int count) {
+    ngl.lock_generation++;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.lock(first, count);
+}
+static void NGL_APIENTRY ngl_glUnlockArraysEXT(void) {
+    ngl.lock_generation++;
+    if (native_gl_dirty) native_gl_sync();
+    ngl.unlock();
+}
+
+void native_gl_frame(uint64_t now_ms) {
+    if (!ngl.enabled && !native_gl_dirty) return;
+    if (native_gl_dirty) native_gl_sync();
+    if (ngl.used_this_frame) {
+        void *sync = gl.FenceSync(NGL_GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (sync && !ngl_ring_frame_end(&ngl.ring, (uint64_t)(uintptr_t)sync)) gl.DeleteSync(sync);
+        ngl.used_this_frame = 0;
+    }
+    ngl.frame++;
+    ngl.poscache.valid = 0;
+    if (!ngl.stats) return;
+    if (!ngl.stats_start_ms) { ngl.stats_start_ms = now_ms; return; }
+    if (now_ms - ngl.stats_start_ms < 5000) return;
+    char reasons[512] = "";
+    size_t len = 0;
+    for (int i = 1; i < NGL_R_COUNT; i++)
+        if (ngl.reasons[i] && len < sizeof reasons - 40)
+            len += (size_t)snprintf(reasons + len, sizeof reasons - len, " %s=%llu", ngl_reason_name(i),
+                                    (unsigned long long)ngl.reasons[i]);
+    ngl_log("stats: native=%llu gl4es=%llu programs=%d compiles=%llu pos_hits=%llu ring_waits=%llu ring_fails=%llu"
+            " ring_mb=%.1f verify_mismatch=%llu fallback:%s",
+            (unsigned long long)ngl.native_draws, (unsigned long long)ngl.fallback_draws, ngl.program_count,
+            (unsigned long long)ngl.compiles, (unsigned long long)ngl.pos_hits,
+            (unsigned long long)ngl.ring.waits, (unsigned long long)ngl.ring.fails,
+            (double)ngl.ring.bytes / 1048576.0, (unsigned long long)ngl.verify_mismatch, reasons);
+    ngl.native_draws = ngl.fallback_draws = ngl.pos_hits = 0;
+    memset(ngl.reasons, 0, sizeof ngl.reasons);
+    ngl.ring.waits = ngl.ring.fails = ngl.ring.bytes = 0;
+    ngl.stats_start_ms = now_ms;
+}
+
+// ---- startup ----
+static int ngl_has_ext(const char *exts, const char *name) {
+    if (!exts) return 0;
+    const size_t n = strlen(name);
+    for (const char *p = exts; (p = strstr(p, name)); p += n)
+        if ((p == exts || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
+    return 0;
+}
+
+// Decide and set up the native path. config: NULL/"" = off; otherwise words:
+// "1"/"on", "verify", "persistent"/"map"/"subdata", "nocache", "nostats".
+// Returns 1 when enabled; why receives the reason in every case.
+int native_gl_setup(void *(*getproc)(const char *), gl4es_cr_native_prepare_fn prepare,
+                    const char *config, char *why, size_t why_cap) {
+    memset(&ngl, 0, sizeof ngl);
+    native_gl_dirty = 0;
+    if (!config || !*config || config[0] == '0') { snprintf(why, why_cap, "not requested"); return 0; }
+    ngl.verify = strstr(config, "verify") != NULL;
+    ngl.position_cache = strstr(config, "nocache") == NULL;
+    ngl.stats = strstr(config, "nostats") == NULL;
+    ngl.upload = strstr(config, "subdata") ? NGL_UPLOAD_SUBDATA : strstr(config, "map") ? NGL_UPLOAD_MAP
+                                                                                         : NGL_UPLOAD_PERSISTENT;
+    if (!prepare) { snprintf(why, why_cap, "GL4ES lacks the native bridge (build without --native-gl patch)"); return 0; }
+    ngl.prepare = prepare;
+    {   // bridge version probe: a NULL-safe call with a wrong version must fail closed
+        gl4es_cr_native_state probe = {0};
+        probe.version = GL4ES_CR_BRIDGE_VERSION + 1000;
+        probe.struct_size = (int)sizeof probe;
+        if (prepare(&probe, NGL_GL_TRIANGLES) != NGL_R_BRIDGE_VERSION) {
+            snprintf(why, why_cap, "GL4ES bridge version mismatch");
+            return 0;
+        }
+    }
+#define NGL_LOAD(ret, name, args) gl.name = (ngl_pfn_##name)getproc("gl" #name);
+    NGL_FUNCS(NGL_LOAD)
+#undef NGL_LOAD
+#define NGL_CHECK(ret, name, args) if (!gl.name) { snprintf(why, why_cap, "missing gl" #name); return 0; }
+    NGL_FUNCS(NGL_CHECK)
+#undef NGL_CHECK
+    const char *version = (const char *)gl.GetString(NGL_GL_VERSION);
+    int major = 0;
+    if (!version || sscanf(version, "OpenGL ES %d", &major) != 1 || major < 3) {
+        snprintf(why, why_cap, "context is not OpenGL ES 3 (%s)", version ? version : "no version");
+        return 0;
+    }
+    const char *exts = (const char *)gl.GetString(NGL_GL_EXTENSIONS);
+    gl.BufferStorageEXT = (ngl_pfn_BufferStorageEXT)getproc("glBufferStorageEXT");
+    if (ngl.upload == NGL_UPLOAD_PERSISTENT && (!gl.BufferStorageEXT || !ngl_has_ext(exts, "GL_EXT_buffer_storage")))
+        ngl.upload = NGL_UPLOAD_MAP;
+    while (gl.GetError()) {}
+    // Save what GL4ES has bound, create our objects, restore.
+    int prev_vao = 0, prev_array = 0, prev_program = 0;
+    gl.GetIntegerv(0x85B5 /* GL_VERTEX_ARRAY_BINDING */, &prev_vao);
+    gl.GetIntegerv(0x8894 /* GL_ARRAY_BUFFER_BINDING */, &prev_array);
+    gl.GetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &prev_program);
+    gl.GenVertexArrays(1, &ngl.vao);
+    gl.GenBuffers(1, &ngl.buffer);
+    gl.BindVertexArray(ngl.vao);
+    gl.BindBuffer(NGL_GL_ARRAY_BUFFER, ngl.buffer);
+    gl.BindBuffer(NGL_GL_ELEMENT_ARRAY_BUFFER, ngl.buffer);  // VAO state: indices share the ring
+    if (ngl.upload == NGL_UPLOAD_PERSISTENT) {
+        gl.BufferStorageEXT(NGL_GL_ARRAY_BUFFER, NGL_RING_BYTES, NULL,
+                            NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_PERSISTENT_BIT | NGL_GL_MAP_COHERENT_BIT);
+        ngl.persistent = (uint8_t *)gl.MapBufferRange(NGL_GL_ARRAY_BUFFER, 0, NGL_RING_BYTES,
+                                                      NGL_GL_MAP_WRITE_BIT | NGL_GL_MAP_PERSISTENT_BIT |
+                                                      NGL_GL_MAP_COHERENT_BIT);
+        if (!ngl.persistent || gl.GetError()) {
+            // A fresh buffer name: storage is immutable once allocated.
+            ngl.persistent = NULL;
+            ngl.upload = NGL_UPLOAD_MAP;
+            gl.BindVertexArray(0);
+            unsigned old = ngl.buffer;
+            (void)old;
+            gl.GenBuffers(1, &ngl.buffer);
+            gl.BindVertexArray(ngl.vao);
+            gl.BindBuffer(NGL_GL_ARRAY_BUFFER, ngl.buffer);
+            gl.BindBuffer(NGL_GL_ELEMENT_ARRAY_BUFFER, ngl.buffer);
+        }
+    }
+    if (ngl.upload != NGL_UPLOAD_PERSISTENT) gl.BufferData(NGL_GL_ARRAY_BUFFER, NGL_RING_BYTES, NULL, NGL_GL_STREAM_DRAW);
+    gl.BindVertexArray((unsigned)prev_vao);
+    gl.BindBuffer(NGL_GL_ARRAY_BUFFER, (unsigned)prev_array);
+    GLenum_ err = gl.GetError();
+    if (err) { snprintf(why, why_cap, "GL error 0x%04x creating the streaming buffer", err); return 0; }
+    ngl_ring_init(&ngl.ring, NGL_RING_BYTES, ngl_poll, ngl_release, NULL);
+    // A representative program must compile and link on this driver.
+    ngl_key probe_key;
+    memset(&probe_key, 0, sizeof probe_key);
+    probe_key.tex[0] = 1; probe_key.tex[1] = 1;
+    probe_key.color_array = 1; probe_key.alpha_test = 1; probe_key.alpha_func = 5;
+    probe_key.fog = 1; probe_key.fog_mode = NGL_FPE_FOG_LINEAR;
+    ngl_program *p = ngl_program_for(&probe_key);
+    gl.UseProgram((unsigned)prev_program);
+    ngl.current = NULL;
+    if (!p || p->failed) { snprintf(why, why_cap, "probe shader failed to build"); return 0; }
+    while (gl.GetError()) {}
+    ngl.enabled = 1;
+    snprintf(why, why_cap, "%s, upload=%s, ring=%u MB%s%s", version,
+             ngl.upload == NGL_UPLOAD_PERSISTENT ? "persistent" : ngl.upload == NGL_UPLOAD_MAP ? "map" : "subdata",
+             NGL_RING_BYTES >> 20, ngl.position_cache ? ", position cache" : "", ngl.verify ? ", verify" : "");
+    return 1;
+}
+
+static void ngl_wrap(const native_gl_slot *slots, int count) {
+    for (int i = 0; i < count; i++) {
+        void **slot = slots[i].slot;
+        const char *n = slots[i].name;
+        if (!*slot) continue;
+#define NGL_SWAP(name, field, type) \
+        if (!strcmp(n, #name)) { ngl.field = (type)*slot; *slot = (void *)ngl_##name; continue; }
+        NGL_SWAP(glDrawElements, draw_elements, pfn_draw_elements)
+        NGL_SWAP(glDrawArrays, draw_arrays, pfn_draw_arrays)
+        NGL_SWAP(glDrawRangeElements, draw_range, pfn_draw_range)
+        NGL_SWAP(glDrawRangeElementsEXT, draw_range_ext, pfn_draw_range)
+        NGL_SWAP(glLockArraysEXT, lock, pfn_lock)
+        NGL_SWAP(glUnlockArraysEXT, unlock, pfn_unlock)
+#undef NGL_SWAP
+    }
+}
+
+#ifndef NGL_HOST_TEST
+extern int gl4es_cr_native_prepare(gl4es_cr_native_state *state, int mode) __attribute__((weak));
+extern const char *files_home_dir;
+
+void native_gl_install(const native_gl_slot *slots, int count) {
+    char config[128] = "";
+    const char *env = getenv("CODRECOMP_NATIVE_GL");
+    if (env) snprintf(config, sizeof config, "%s", env);
+    else if (files_home_dir) {
+        char path[4096];
+        snprintf(path, sizeof path, "%s/native_gl", files_home_dir);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            size_t n = fread(config, 1, sizeof config - 1, f);
+            config[n] = 0;
+            fclose(f);
+            if (!n) snprintf(config, sizeof config, "1");  // an empty marker file means on
+        }
+    }
+    char why[256];
+    if (native_gl_setup(SDL_GL_GetProcAddress, gl4es_cr_native_prepare, config, why, sizeof why)) {
+        ngl_wrap(slots, count);
+        if (!ngl.draw_elements || !ngl.draw_arrays) {
+            ngl.enabled = 0;
+            ngl_log("path=gl4es (native requested, but draw entry points were not resolved)");
+            return;
+        }
+        ngl_log("path=native GLES3 for supported draws, GL4ES for the rest (%s)", why);
+    } else {
+        ngl_log("path=gl4es (%s)", why);
+    }
+}
+#else
+// Host tests drive the same wrappers.
+void native_gl_test_wrap(const native_gl_slot *slots, int count) { ngl_wrap(slots, count); }
+int native_gl_test_enabled(void) { return ngl.enabled; }
+uint64_t native_gl_test_native_draws(void) { return ngl.native_draws; }
+uint64_t native_gl_test_reason(int r) { return ngl.reasons[r]; }
+#endif
+#endif

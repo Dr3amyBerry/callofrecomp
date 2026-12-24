@@ -13,6 +13,7 @@
 
 #include "gl_thunks.h"
 #include "gl_lookup.h"
+#include "native_gl.h"
 #include "frame_pacing.h"
 #include "loading_status.h"
 
@@ -635,12 +636,14 @@ K(SwapBuffers) {
             now = SDL_GetPerformanceCounter();
             delay = now < deadline ? deadline - now : 0;
         }
+        native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
         guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
         SDL_GL_SwapWindow(win);
         if (stats) end_tick = SDL_GetPerformanceCounter();
         previous = SDL_GetPerformanceCounter();
     } else if (win) {
+        native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
         guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
         SDL_GL_SwapWindow(win);

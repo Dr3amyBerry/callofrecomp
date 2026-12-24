@@ -20,6 +20,9 @@ file(GLOB RUNTIME "${ROOT}/tools/recomp/runtime/*.c")
 # Pure opt-in observer implementation; do not link it into the normal APK.
 list(REMOVE_ITEM RUNTIME "${ROOT}/tools/recomp/runtime/gl_vk_state.c")
 list(REMOVE_ITEM RUNTIME "${ROOT}/tools/recomp/runtime/native_x87_bridge.c")
+# Opt-in native GLES3 draw path (CODRECOMP_NATIVE_GL below); absent from normal APKs.
+list(REMOVE_ITEM RUNTIME "${ROOT}/tools/recomp/runtime/native_gl.c"
+  "${ROOT}/tools/recomp/runtime/native_gl_shader.c")
 set(GENERATED)
 foreach(module codsp uix86 cgamex86 gamex86)
   file(GLOB sources "${RECOMP_SOURCE_DIR}/${module}_recomp*.c")
@@ -217,6 +220,19 @@ if(CODRECOMP_GL_VK_STATE_CAPTURE)
   foreach(source gl_thunks.c window.c)
     set_property(SOURCE "${ROOT}/tools/recomp/runtime/${source}" APPEND
       PROPERTY COMPILE_DEFINITIONS CODRECOMP_GL_VK_STATE_CAPTURE)
+  endforeach()
+endif()
+
+# Opt-in native GLES3 draw path (docs/guides/NATIVE_GLES3_RENDERER.md). Needs the
+# GL4ES bridge patch (build_android.py --native-gl applies it). Runtime switch:
+# profile/native_gl or CODRECOMP_NATIVE_GL; GL4ES stays the fallback.
+option(CODRECOMP_NATIVE_GL "Native GLES3 draw path for covered draws, GL4ES for the rest" OFF)
+if(CODRECOMP_NATIVE_GL)
+  target_sources(main PRIVATE "${ROOT}/tools/recomp/runtime/native_gl.c"
+    "${ROOT}/tools/recomp/runtime/native_gl_shader.c")
+  foreach(source gl_thunks.c window.c native_gl.c)
+    set_property(SOURCE "${ROOT}/tools/recomp/runtime/${source}" APPEND
+      PROPERTY COMPILE_DEFINITIONS CODRECOMP_NATIVE_GL)
   endforeach()
 endif()
 

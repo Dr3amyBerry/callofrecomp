@@ -1,0 +1,157 @@
+diff --git a/src/gl/texture_params.c b/src/gl/texture_params.c
+index 96e0720..8bdb8c2 100644
+--- a/src/gl/texture_params.c
++++ b/src/gl/texture_params.c
+@@ -960,3 +960,152 @@ AliasExport(void,glPixelStorei,,(GLenum pname, GLint param));
+ //ARB mapper
+ AliasExport(void,glActiveTexture,ARB,(GLenum texture));
+ AliasExport(void,glClientActiveTexture,ARB,(GLenum texture));
++
++#include <math.h>
++// ---- callofrecomp native GLES3 draw bridge (opt-in patch gl4es-native-bridge) ----
++// Read-only view of the state GL4ES would use for the next draw, for the
++// native draw path in libmain (tools/recomp/runtime/native_gl.c). It performs
++// the same texture realization a GL4ES draw does (realize_textures, sampler
++// parameters, fpe texture formats) and never draws, binds programs or
++// changes vertex attributes. Keep the struct identical to native_gl_bridge.h.
++#define GL4ES_CR_BRIDGE_VERSION 1
++typedef struct {
++    int enabled, size, type, stride;
++    const void *pointer;
++} gl4es_cr_array;
++typedef struct {
++    int version, struct_size;
++    int tex_type[2], tex_format[2], tex_env[2], tex_mat[2], tex_gen[2];
++    int tex_combine[2];
++    int tex_src_rgb[2][4], tex_src_alpha[2][4], tex_op_rgb[2][4], tex_op_alpha[2][4];
++    int tex_rgb_scale[2], tex_alpha_scale[2];
++    int alpha_test, alpha_func;
++    int fog, fog_mode, fog_source, fog_dist;
++    int lighting, colorsum, planes, point, shader_blend;
++    int highp;
++    float alpha_ref;
++    float fog_color[4], fog_density, fog_start, fog_end, fog_scale;
++    float env_color[2][4], rgb_scale[2], alpha_scale[2];
++    float color[4];
++    const float *mvp, *mv, *tex_matrix[2];
++    gl4es_cr_array vertex, color_array, normal, texcoord[2];
++    int locked, lock_first, lock_count;
++    unsigned program, array_buffer;
++} gl4es_cr_native_state;
++int fpe_gettexture(int TMU);
++void APIENTRY_GL4ES fpe_ReleventState(fpe_state_t *dest, fpe_state_t *src, int fixed);
++static void gl4es_cr_array_copy(gl4es_cr_array *out, const vertexattrib_t *v) {
++    out->enabled = v->enabled;
++    out->size = v->size;
++    out->type = v->type;
++    out->stride = v->stride;
++    out->pointer = v->pointer;
++}
++EXPORT int gl4es_cr_native_prepare(gl4es_cr_native_state *s, int mode) {
++    if (!s || s->version != GL4ES_CR_BRIDGE_VERSION || s->struct_size != (int)sizeof(*s))
++        return 1;
++    if (hardext.esversion < 2) return 2;
++    if (glstate->list.active || glstate->list.pending || glstate->list.compiling) return 3;
++    if (glstate->render_mode && glstate->render_mode != GL_RENDER) return 4;
++    if (glstate->glsl->program) return 5;
++    if (glstate->polygon_mode == GL_LINE || glstate->polygon_mode == GL_POINT) return 6;
++    if (glstate->fbo.current_fb && glstate->fbo.current_fb->id) return 10;
++    vertexattrib_t *va = glstate->vao->vertexattrib;
++    if (glstate->vao->vertex || glstate->vao->elements) return 8;
++    if (va[ATT_VERTEX].enabled && !valid_vertex_type(va[ATT_VERTEX].type)) return 7;
++    if (mode == GL_LINES && glstate->enable.line_stipple) return 7;
++    for (int i = 0; i < hardext.maxtex; i++) {
++        if (!glstate->enable.texture[i]) continue;
++        if (i >= 2) return 9;
++        // GL4ES routes these through its renderlist emulation (should_intercept_render).
++        if (!va[ATT_MULTITEXCOORD0 + i].enabled || va[ATT_MULTITEXCOORD0 + i].size == 1) return 7;
++    }
++    // Same texture-format refresh as realize_glenv (fixed pipeline, no program).
++    if (glstate->fpe_bound_changed) {
++        for (int i = 0; i < glstate->fpe_bound_changed; i++) {
++            glstate->fpe_state->texture[i].texformat = 0;
++            glstate->fpe_state->texture[i].texadjust = 0;
++            glstate->fpe_state->texture[i].textype = 0;
++            int texunit = fpe_gettexture(i);
++            gltexture_t *tex = (texunit == -1) ? NULL : glstate->texture.bound[i][texunit];
++            if (tex && tex->valid) {
++                int fmt;
++                if (texunit == ENABLED_CUBE_MAP) fmt = FPE_TEX_CUBE;
++#ifdef TEXSTREAM
++                else if (tex->streamingID != -1) fmt = FPE_TEX_STRM;
++#endif
++                else if (texunit == ENABLED_TEXTURE_RECTANGLE) fmt = FPE_TEX_RECT;
++                else if (texunit == ENABLED_TEX3D) fmt = FPE_TEX_3D;
++                else fmt = FPE_TEX_2D;
++                glstate->fpe_state->texture[i].texformat = tex->fpe_format;
++                glstate->fpe_state->texture[i].texadjust = tex->adjust;
++                if (texunit == ENABLED_TEXTURE_RECTANGLE) glstate->fpe_state->texture[i].texadjust = 1;
++                glstate->fpe_state->texture[i].textype = fmt;
++            }
++        }
++        glstate->fpe_bound_changed = 0;
++    }
++    fpe_state_t st;
++    fpe_ReleventState(&st, glstate->fpe_state, 1);
++    for (int i = 2; i < MAX_TEX; i++)
++        if (st.texture[i].textype) return 9;
++    for (int i = 0; i < 2; i++) {
++        const fpe_texture_t *t = &st.texture[i];
++        const fpe_texenv_t *e = &st.texenv[i];
++        if (t->textype && (t->textype != FPE_TEX_2D || t->texadjust || fpe_gettexture(i) != ENABLED_TEX2D))
++            return 9;
++        s->tex_type[i] = t->textype;
++        s->tex_format[i] = t->texformat;
++        s->tex_mat[i] = t->texmat;
++        s->tex_gen[i] = st.texgen[i].texgen_s || st.texgen[i].texgen_t || st.texgen[i].texgen_r || st.texgen[i].texgen_q;
++        s->tex_env[i] = e->texenv;
++        s->tex_combine[i] = st.texcombine[i];
++        s->tex_src_rgb[i][0] = e->texsrcrgb0; s->tex_src_rgb[i][1] = e->texsrcrgb1;
++        s->tex_src_rgb[i][2] = e->texsrcrgb2; s->tex_src_rgb[i][3] = e->texsrcrgb3;
++        s->tex_src_alpha[i][0] = e->texsrcalpha0; s->tex_src_alpha[i][1] = e->texsrcalpha1;
++        s->tex_src_alpha[i][2] = e->texsrcalpha2; s->tex_src_alpha[i][3] = e->texsrcalpha3;
++        s->tex_op_rgb[i][0] = e->texoprgb0; s->tex_op_rgb[i][1] = e->texoprgb1;
++        s->tex_op_rgb[i][2] = e->texoprgb2; s->tex_op_rgb[i][3] = e->texoprgb3;
++        s->tex_op_alpha[i][0] = e->texopalpha0; s->tex_op_alpha[i][1] = e->texopalpha1;
++        s->tex_op_alpha[i][2] = e->texopalpha2; s->tex_op_alpha[i][3] = e->texopalpha3;
++        s->tex_rgb_scale[i] = e->texrgbscale;
++        s->tex_alpha_scale[i] = e->texalphascale;
++        memcpy(s->env_color[i], glstate->texenv[i].env.color, 4 * sizeof(float));
++        s->rgb_scale[i] = glstate->texenv[i].env.rgb_scale;
++        s->alpha_scale[i] = glstate->texenv[i].env.alpha_scale;
++        s->tex_matrix[i] = t->texmat ? getTexMat(i) : NULL;
++        gl4es_cr_array_copy(&s->texcoord[i], &va[ATT_MULTITEXCOORD0 + i]);
++    }
++    s->alpha_test = st.alphatest;
++    s->alpha_func = st.alphafunc;
++    s->fog = st.fog;
++    s->fog_mode = st.fogmode;
++    s->fog_source = st.fogsource;
++    s->fog_dist = st.fogdist;
++    s->lighting = st.lighting;
++    s->colorsum = st.colorsum;
++    s->planes = st.plane;
++    s->point = st.point;
++    s->shader_blend = st.blend_enable;
++    s->highp = hardext.highp;
++    s->alpha_ref = floorf(glstate->alpharef * 255.f);
++    memcpy(s->fog_color, glstate->fog.color, 4 * sizeof(float));
++    s->fog_density = glstate->fog.density;
++    s->fog_start = glstate->fog.start;
++    s->fog_end = glstate->fog.end;
++    s->fog_scale = 1.f / (glstate->fog.end - glstate->fog.start);
++    memcpy(s->color, glstate->vavalue[ATT_COLOR], 4 * sizeof(float));
++    s->mvp = getMVPMat();
++    s->mv = getMVMat();
++    gl4es_cr_array_copy(&s->vertex, &va[ATT_VERTEX]);
++    gl4es_cr_array_copy(&s->color_array, &va[ATT_COLOR]);
++    gl4es_cr_array_copy(&s->normal, &va[ATT_NORMAL]);
++    s->locked = glstate->vao->locked;
++    s->lock_first = glstate->vao->first;
++    s->lock_count = glstate->vao->count;
++    // The texture binding a GL4ES draw would perform (units, samplers).
++    realize_textures(1);
++    s->program = glstate->gleshard->program;
++    s->array_buffer = glstate->bind_buffer.array;
++    return 0;
++}

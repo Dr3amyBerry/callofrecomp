@@ -69,6 +69,40 @@ def latest(parent):
     return max(dirs, key=lambda p: tuple(int(n) for n in p.name.replace("android-", "").split(".") if n.isdigit()))
 
 
+NATIVE_GL_BRIDGE_PATCH = Path(__file__).resolve().parent / "patches/gl4es-native-bridge.patch"
+NATIVE_GL_BRIDGE_TARGET = "src/gl/texture_params.c"
+
+
+def set_native_gl_bridge(checkout, wanted):
+    """Apply (--native-gl) or revert the export-only GL4ES bridge patch.
+
+    The patch only appends gl4es_cr_native_prepare to texture_params.c; normal
+    builds revert it so their libGL.so stays byte-identical. A file that is
+    neither upstream nor exactly patched stops the build.
+    """
+    patch = NATIVE_GL_BRIDGE_PATCH.read_bytes().replace(b"\r\n", b"\n")
+    if b"\r\n" in (Path(checkout) / NATIVE_GL_BRIDGE_TARGET).read_bytes():
+        patch = patch.replace(b"\n", b"\r\n")
+
+    def git_apply(*extra):
+        return subprocess.run(["git", "-C", str(checkout), "apply", *extra, "-"], input=patch,
+                              capture_output=True).returncode == 0
+
+    applied = git_apply("--reverse", "--check")
+    if not applied and not git_apply("--check"):
+        raise SystemExit(f"GL4ES {NATIVE_GL_BRIDGE_TARGET} is neither upstream nor patched by "
+                         "gl4es-native-bridge; refusing to touch it")
+    if wanted and not applied:
+        if not git_apply():
+            raise SystemExit("GL4ES native bridge: git apply failed")
+        return "applied"
+    if not wanted and applied:
+        if not git_apply("--reverse"):
+            raise SystemExit("GL4ES native bridge: git apply --reverse failed")
+        return "reverted"
+    return "already applied" if applied else "off"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, default=os.environ.get("ANDROID_SDK_ROOT", os.environ.get("ANDROID_HOME")))
@@ -92,6 +126,9 @@ def main():
     parser.add_argument("--gl4es-fastpath", default="all", metavar="all|none|NAME[,NAME]",
                         help="pixel-identical GL4ES per-draw CPU patches (tools/recomp/patches/gl4es); "
                              "default all, 'none' reverts them in the dependency checkout")
+    parser.add_argument("--native-gl", action="store_true",
+                        help="opt-in native GLES3 draw path (runtime/native_gl.c) with GL4ES as fallback; "
+                             "applies patches/gl4es-native-bridge.patch; enable on the phone with profile/native_gl")
     parser.add_argument("--gl-vk-state-capture", action="store_true",
                         help="compile opt-in GL->Vulkan typed state observer, NOT a Vulkan game backend; default OFF")
     parser.add_argument("--wsa-uncap-bench", action="store_true",
@@ -276,6 +313,7 @@ def main():
                 raise SystemExit(f"{name}: expected {revision}, found {actual}; use a clean dependency directory")
         run(sys.executable, root / 'tools/recomp/patch_gl4es.py', deps / 'gl4es',
             '--fastpath', args.gl4es_fastpath)
+        print(f"GL4ES native bridge: {set_native_gl_bridge(deps / 'gl4es', args.native_gl)}")
         if args.native_x87_region:
             run(sys.executable, root / 'tools/recomp/native_x87_region.py', '--pe', args.native_x87_region,
                 '--out', root / 'recomp_out/codsp_native_x87_region.c')
@@ -288,6 +326,7 @@ def main():
             f"-DCODRECOMP_GL_TIMING={'ON' if args.gl_time_profile else 'OFF'}",
             f"-DCODRECOMP_GL_VK_STATE_CAPTURE={'ON' if args.gl_vk_state_capture else 'OFF'}",
             f"-DCODRECOMP_GL_STATE_FILTER={'ON' if args.gl_state_filter else 'OFF'}",
+            f"-DCODRECOMP_NATIVE_GL={'ON' if args.native_gl else 'OFF'}",
             f"-DCODRECOMP_WSA_UNCAP_BENCH={'ON' if args.wsa_uncap_bench else 'OFF'}",
             f"-DCODRECOMP_CORE_HOT_O2={'ON' if args.core_hot_o2 else 'OFF'}",
             f"-DCODRECOMP_CORE_HOT_O2_PARTS={args.core_hot_o2_parts or 'p0,p1,p4'}",
