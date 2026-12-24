@@ -734,7 +734,7 @@ static int ui_aspect_current(ui_aspect *a) {
     return ui_aspect_active(a);
 }
 
-// Menu backdrops are drawn inside the centred 4:3 area; paint the two side
+// Menu backdrops are drawn inside the centred 4:3 area; first paint the two side
 // bars black (scissored clear, GL state restored) so they never show stale
 // frames. Runs on the GL thread, inside the back end, before the quad is drawn;
 // in menus nothing else is drawn in the bars.
@@ -753,6 +753,7 @@ extern void glGetFloatv(unsigned int pname, float *data);
 extern void glScissor(int x, int y, int width, int height);
 extern void glClearColor(float r, float g, float b, float a);
 extern void glClear(unsigned int mask);
+static ui_aspect ui_aspect_fill_pending;  // scale > 0: this frame drew a menu backdrop
 static void ui_aspect_clear_side_bars(const ui_aspect *a) {
     const int bar = (int)floorf(0.5f * a->width * (1.0f - a->scale));
     if (bar <= 0) return;
@@ -770,9 +771,157 @@ static void ui_aspect_clear_side_bars(const ui_aspect *a) {
     glClearColor(colour[0], colour[1], colour[2], colour[3]);
     glScissor(box[0], box[1], box[2], box[3]);
     if (!scissor) glDisable(GL_SCISSOR_TEST);
+    ui_aspect_fill_pending = *a;  // fill the bars with mirrored art before the swap
+}
+
+// Before the swap of a frame that drew a menu backdrop: copy the strip of the
+// 4:3 picture next to each bar and draw it mirrored into the bar, fading to
+// dark towards the border, so menus and loading screens have no black bars
+// while the menu items still line up with their artwork. Every GL state it
+// touches is saved and restored (the engine caches its own GL state).
+extern void glGenTextures(int n, unsigned int *textures);
+extern void glBindTexture(unsigned int target, unsigned int texture);
+extern void glTexParameteri(unsigned int target, unsigned int pname, int param);
+extern void glTexImage2D(unsigned int target, int level, int internal, int width, int height,
+                         int border, unsigned int format, unsigned int type, const void *data);
+extern void glCopyTexSubImage2D(unsigned int target, int level, int xoff, int yoff,
+                                int x, int y, int width, int height);
+extern void glTexEnvi(unsigned int target, unsigned int pname, int param);
+extern void glGetTexEnviv(unsigned int target, unsigned int pname, int *params);
+extern void glActiveTexture(unsigned int texture);
+extern void glMatrixMode(unsigned int mode);
+extern void glPushMatrix(void);
+extern void glPopMatrix(void);
+extern void glLoadIdentity(void);
+extern void glOrtho(double l, double r, double b, double t, double n, double f);
+extern void glViewport(int x, int y, int width, int height);
+extern void glBegin(unsigned int mode);
+extern void glEnd(void);
+extern void glColor4f(float r, float g, float b, float a);
+extern void glTexCoord2f(float s, float t);
+extern void glVertex2f(float x, float y);
+// Draws texture coordinates [s0,s1]x[t0,t1] over the framebuffer rectangle
+// (x0,y0)-(x1,y1); brightness c0 at x0 fading to c1 at x1.
+static void ui_aspect_fill_quad(float x0, float y0, float x1, float y1, float s0, float s1,
+                                float c0, float c1) {
+    glBegin(0x0007 /* GL_QUADS */);
+    glColor4f(c0, c0, c0, 1.0f); glTexCoord2f(s0, 0.0f); glVertex2f(x0, y0);
+    glColor4f(c1, c1, c1, 1.0f); glTexCoord2f(s1, 0.0f); glVertex2f(x1, y0);
+    glColor4f(c1, c1, c1, 1.0f); glTexCoord2f(s1, 1.0f); glVertex2f(x1, y1);
+    glColor4f(c0, c0, c0, 1.0f); glTexCoord2f(s0, 1.0f); glVertex2f(x0, y1);
+    glEnd();
+}
+static void ui_aspect_fill_linear(void) {
+    glTexParameteri(0x0DE1, 0x2801, 0x2601);  // MIN_FILTER  LINEAR
+    glTexParameteri(0x0DE1, 0x2800, 0x2601);  // MAG_FILTER  LINEAR
+    glTexParameteri(0x0DE1, 0x2802, 0x812F);  // WRAP_S      CLAMP_TO_EDGE
+    glTexParameteri(0x0DE1, 0x2803, 0x812F);  // WRAP_T      CLAMP_TO_EDGE
+}
+static void ui_aspect_fill_texture(unsigned int *tex, int *tw, int *th, int w, int h) {
+    enum { TEX2D = 0x0DE1 };
+    if (!*tex) glGenTextures(1, tex);
+    glBindTexture(TEX2D, *tex);
+    if (*tw != w || *th != h) {
+        glTexImage2D(TEX2D, 0, 0x1907, w, h, 0, 0x1907, 0x1401, NULL);  // RGB, UNSIGNED_BYTE
+        *tw = w; *th = h;
+    }
+    ui_aspect_fill_linear();
+}
+// Blurred copy of the framebuffer columns [src, src+bar) into side texture
+// `side`: the strip is halved four times (each bilinear half-size draw averages
+// 2x2 texels, a box filter) inside the bar area at `scratch`, which the final
+// draw overwrites, then grown back x4 so the last x4 stretch stays smooth.
+// Only the colours of the artwork remain, no readable text.
+enum { FILL_LEVELS = 5 };
+static unsigned int fill_tex[FILL_LEVELS + 2];
+static int fill_tw[FILL_LEVELS + 2], fill_th[FILL_LEVELS + 2];
+static void ui_aspect_fill_blur(int src, int scratch, int bar, int h, int side) {
+    enum { TEX2D = 0x0DE1 };
+    int lw = bar, lh = h;
+    ui_aspect_fill_texture(&fill_tex[0], &fill_tw[0], &fill_th[0], lw, lh);
+    glCopyTexSubImage2D(TEX2D, 0, 0, 0, src, 0, lw, lh);
+    for (int level = 1; level < FILL_LEVELS; level++) {
+        lw = lw / 2 > 0 ? lw / 2 : 1;
+        lh = lh / 2 > 0 ? lh / 2 : 1;
+        ui_aspect_fill_quad((float)scratch, 0.0f, (float)(scratch + lw), (float)lh, 0.0f, 1.0f, 1.0f, 1.0f);
+        ui_aspect_fill_texture(&fill_tex[level], &fill_tw[level], &fill_th[level], lw, lh);
+        glCopyTexSubImage2D(TEX2D, 0, 0, 0, scratch, 0, lw, lh);
+    }
+    const int uw = fill_tw[2], uh = fill_th[2];  // back up to 1/4 of the strip
+    ui_aspect_fill_quad((float)scratch, 0.0f, (float)(scratch + uw), (float)uh, 0.0f, 1.0f, 1.0f, 1.0f);
+    ui_aspect_fill_texture(&fill_tex[FILL_LEVELS + side], &fill_tw[FILL_LEVELS + side],
+                           &fill_th[FILL_LEVELS + side], uw, uh);
+    glCopyTexSubImage2D(TEX2D, 0, 0, 0, scratch, 0, uw, uh);
+}
+void guest_ui_aspect_fill_bars(void) {
+    static int age = 1000;  // frames since the blurred sides were refreshed
+    if (ui_aspect_fill_pending.scale <= 0.0f) { age = 1000; return; }
+    const ui_aspect a = ui_aspect_fill_pending;
+    ui_aspect_fill_pending.scale = 0.0f;
+    const int w = (int)a.width, h = (int)a.height;
+    const int bar = (int)floorf(0.5f * a.width * (1.0f - a.scale));
+    if (bar < 16 || 2 * bar > w || h < 16) return;
+    enum { TEX2D = 0x0DE1, BLEND = 0x0BE2, DEPTH = 0x0B71, CULL = 0x0B44, ALPHA = 0x0BC0,
+           FOG = 0x0B60, SCISSOR = 0x0C11, UNIT0 = 0x84C0 };
+    int active = UNIT0, bound = 0, viewport[4], matrix_mode = 0x1700, env = 0x2100;
+    float colour[4];
+    glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &active);
+    glActiveTexture(UNIT0 + 1);
+    const unsigned char tex1 = glIsEnabled(TEX2D);
+    if (tex1) glDisable(TEX2D);
+    glActiveTexture(UNIT0);
+    const unsigned char tex0 = glIsEnabled(TEX2D), blend = glIsEnabled(BLEND),
+        depth = glIsEnabled(DEPTH), cull = glIsEnabled(CULL), alpha = glIsEnabled(ALPHA),
+        fog = glIsEnabled(FOG), scissor = glIsEnabled(SCISSOR);
+    glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */, &bound);
+    glGetIntegerv(0x0BA2 /* GL_VIEWPORT */, viewport);
+    glGetIntegerv(0x0BA0 /* GL_MATRIX_MODE */, &matrix_mode);
+    glGetFloatv(0x0B00 /* GL_CURRENT_COLOR */, colour);
+    glGetTexEnviv(0x2300, 0x2200 /* GL_TEXTURE_ENV_MODE */, &env);
+
+    glEnable(TEX2D);
+    glDisable(BLEND); glDisable(DEPTH); glDisable(CULL); glDisable(ALPHA);
+    glDisable(FOG); glDisable(SCISSOR);
+    glTexEnvi(0x2300, 0x2200, 0x2100);  // MODULATE
+    glViewport(0, 0, w, h);
+    glMatrixMode(0x1701); glPushMatrix(); glLoadIdentity(); glOrtho(0, w, 0, h, -1, 1);
+    glMatrixMode(0x1700); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(0x1702); glPushMatrix(); glLoadIdentity();
+    // The artwork behind a menu barely changes: refresh the blur every 8 frames.
+    if (++age >= 8 || fill_tw[0] != bar || fill_th[0] != h) {
+        ui_aspect_fill_blur(bar, 0, bar, h, 0);              // left: columns next to the bar
+        ui_aspect_fill_blur(w - 2 * bar, w - bar, bar, h, 1); // right
+        age = 0;
+    }
+    const float in = 0.62f, out = 0.30f;  // brightness at the 4:3 edge / at the border
+    glBindTexture(TEX2D, fill_tex[FILL_LEVELS]);      // mirrored about x = bar
+    ui_aspect_fill_linear();
+    ui_aspect_fill_quad(0.0f, 0.0f, (float)bar, (float)h, 1.0f, 0.0f, out, in);
+    glBindTexture(TEX2D, fill_tex[FILL_LEVELS + 1]);  // mirrored about x = w - bar
+    ui_aspect_fill_linear();
+    ui_aspect_fill_quad((float)(w - bar), 0.0f, (float)w, (float)h, 1.0f, 0.0f, in, out);
+
+    glMatrixMode(0x1702); glPopMatrix();
+    glMatrixMode(0x1700); glPopMatrix();
+    glMatrixMode(0x1701); glPopMatrix();
+    glMatrixMode((unsigned int)matrix_mode);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glTexEnvi(0x2300, 0x2200, env);
+    glColor4f(colour[0], colour[1], colour[2], colour[3]);
+    glBindTexture(TEX2D, (unsigned int)bound);
+    if (!tex0) glDisable(TEX2D);
+    if (blend) glEnable(BLEND);
+    if (depth) glEnable(DEPTH);
+    if (cull) glEnable(CULL);
+    if (alpha) glEnable(ALPHA);
+    if (fog) glEnable(FOG);
+    if (scissor) glEnable(SCISSOR);
+    if (tex1) { glActiveTexture(UNIT0 + 1); glEnable(TEX2D); }
+    glActiveTexture((unsigned int)active);
 }
 #else
 static void ui_aspect_clear_side_bars(const ui_aspect *a) { (void)a; }  // host tests: no GL
+void guest_ui_aspect_fill_bars(void) {}
 #endif
 
 // Guest range [addr, addr + size) inside committed memory.

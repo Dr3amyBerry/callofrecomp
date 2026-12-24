@@ -16,6 +16,7 @@
 #include "loading_status.h"
 
 static loading_status load_status = {.phase = ATOMIC_VAR_INIT(1)};
+extern void guest_ui_aspect_fill_bars(void);
 volatile int window_fps10;
 int window_fps(void) { return window_fps10; }
 int window_load_state(void) { return loading_status_get(&load_status); }
@@ -554,11 +555,13 @@ K(SwapBuffers) {
             now = SDL_GetPerformanceCounter();
             delay = now < deadline ? deadline - now : 0;
         }
+        guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
         SDL_GL_SwapWindow(win);
         if (stats) end_tick = SDL_GetPerformanceCounter();
         previous = SDL_GetPerformanceCounter();
     } else if (win) {
+        guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
         SDL_GL_SwapWindow(win);
         if (stats) end_tick = SDL_GetPerformanceCounter();

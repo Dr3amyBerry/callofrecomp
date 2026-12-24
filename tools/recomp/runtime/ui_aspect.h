@@ -200,7 +200,8 @@ static inline int ui_aspect_text_zone(const ui_aspect *a, float x640) {
 
 // Menus: a full-width backdrop (menu art, loading picture) is drawn inside the
 // centred 4:3 area too, so its painted logo/bars line up with the menu items.
-// Returns 1 when rewritten; the caller paints the side bars black.
+// Returns 1 when rewritten; the caller fills the side bars with a blurred,
+// mirrored copy of the artwork next to them (guest.c, before the swap).
 static inline int ui_aspect_menu_backdrop(const ui_aspect *a, float *x, float *w) {
     if (!ui_aspect_active(a) || a->hud || !isfinite(*x) || !isfinite(*w)) return 0;
     const float x0 = *x, x1 = *x + *w;
