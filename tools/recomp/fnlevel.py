@@ -1207,7 +1207,7 @@ def load_module(pcode, pe_path):
     from pe_inspect import PEFile
     pe = PEFile(Path(pe_path))
     entries = pcode2c.entry_points(insns, funcs, [pe.image_base + pe.entry_rva] +
-                                   [e['va'] for e in pe.exports()])
+                                   [e['va'] for e in pe.exports()], pe=pe)
     chunk_of = {a: i // pcode2c.CHUNK for i, (a, _, _) in enumerate(insns)}
     return insns, userops, funcs, entries, chunk_of
 
