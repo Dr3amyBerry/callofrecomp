@@ -505,9 +505,9 @@ class Runner:
         self.wait_log(lambda text: '--- Common Initialization Complete ---' in text)
         self.wait_log(lambda text: len(rows := parse_frames(text)) >= 5 and
                       all(r['fps'] > 40 and r['cpu_ms'] < 15 for r in rows[-5:]), timeout=120)
-        self.tap(1690, 420)
+        self.tap(1450, 420)  # inside 'Continuar partida' stretched or 4:3 (UI audit)
         time.sleep(3)
-        self.tap(1040, 536)
+        self.tap(1100, 534)
         self.wait_log(lambda text: 'G_loadGame:' in text and 'CL_InitCGame:' in text)
         time.sleep(4)
         self.tap(1190, 1010)

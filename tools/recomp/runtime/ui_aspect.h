@@ -31,13 +31,14 @@
 typedef struct {
     float width, height, centre, scale;  // scale 0: no correction
     int hud;  // gameplay (no menu/console): outer-third elements anchor to the borders
+    float cy; // centre Y of the element being rewritten (< 0: unknown)
 } ui_aspect;
 
 // Horizontal anchor of one 2D element: border-relative in the HUD, centred otherwise.
 enum { UI_ZONE_AUTO = 2, UI_ZONE_LEFT = -1, UI_ZONE_CENTRE = 0, UI_ZONE_RIGHT = 1 };
 
 static inline ui_aspect ui_aspect_for(int width, int height) {
-    ui_aspect a = {(float)width, (float)height, 0.5f * (float)width, 0.0f, 0};
+    ui_aspect a = {(float)width, (float)height, 0.5f * (float)width, 0.0f, 0, -1.0f};
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return a;
     double s = (4.0 / 3.0) * (double)height / (double)width;
     if (s > 0.2 && s < 0.9999) a.scale = (float)s;
@@ -59,6 +60,9 @@ static inline int ui_aspect_full_width(const ui_aspect *a, float lo, float hi) {
 // so they line up with their full-screen backgrounds.
 static inline int ui_aspect_zone(const ui_aspect *a, float centre) {
     if (!a->hud) return UI_ZONE_CENTRE;
+    // Only the bottom HUD band (compass, stance, health, ammo) anchors to the
+    // borders; weapon slots, scoreboards and the like stay centred together.
+    if (a->cy >= 0.0f && a->cy < a->height * 0.8f) return UI_ZONE_CENTRE;
     if (centre < a->width / 3.0f) return UI_ZONE_LEFT;
     if (centre > a->width * (2.0f / 3.0f)) return UI_ZONE_RIGHT;
     return UI_ZONE_CENTRE;
@@ -111,8 +115,11 @@ static inline float ui_aspect_ld(const uint8_t *p) { float v; memcpy(&v, p, size
 static inline void ui_aspect_st(uint8_t *p, float v) { memcpy(p, &v, sizeof v); }
 
 // x at p, w at p + width_offset (stack arguments of 0x004cd300, commands 3/4).
-static inline int ui_aspect_rewrite_span(const ui_aspect *a, uint8_t *p,
+static inline int ui_aspect_rewrite_span(const ui_aspect *a0, uint8_t *p,
                                          unsigned width_offset, int rotated) {
+    ui_aspect el = *a0, *a = &el;  // y at p + 4, h at p + 12 in every layout
+    el.cy = ui_aspect_ld(p + 4) + 0.5f * ui_aspect_ld(p + 12);
+    if (!isfinite(el.cy)) el.cy = -1.0f;
     float x = ui_aspect_ld(p), w = ui_aspect_ld(p + width_offset);
     if (!(rotated ? ui_aspect_rotated(a, &x, &w) : ui_aspect_span(a, &x, &w))) return 0;
     ui_aspect_st(p, x);
@@ -121,9 +128,12 @@ static inline int ui_aspect_rewrite_span(const ui_aspect *a, uint8_t *p,
 }
 
 // Command 5: four vertices with explicit coordinates.
-static inline int ui_aspect_rewrite_quad(const ui_aspect *a, uint8_t *cmd) {
-    if (!ui_aspect_active(a)) return 0;
-    float x[4], lo = INFINITY, hi = -INFINITY;
+static inline int ui_aspect_rewrite_quad(const ui_aspect *a0, uint8_t *cmd) {
+    if (!ui_aspect_active(a0)) return 0;
+    ui_aspect el = *a0, *a = &el;
+    float x[4], lo = INFINITY, hi = -INFINITY, ysum = 0.0f;
+    for (int k = 0; k < 4; k++) ysum += ui_aspect_ld(cmd + 12 + 8 * k);
+    el.cy = isfinite(ysum) ? 0.25f * ysum : -1.0f;
     for (int k = 0; k < 4; k++) {
         x[k] = ui_aspect_ld(cmd + 8 + 8 * k);
         if (!isfinite(x[k])) return 0;
@@ -164,7 +174,10 @@ static inline int ui_aspect_rewrite_stretch_args(const ui_aspect *a, uint8_t *ar
     return ui_aspect_rewrite_span(a, args, 8, 0);
 }
 // Same, with an explicit zone (text glyphs share the zone of their string).
-static inline int ui_aspect_rewrite_stretch_args_z(const ui_aspect *a, uint8_t *args, int zone) {
+static inline int ui_aspect_rewrite_stretch_args_z(const ui_aspect *a0, uint8_t *args, int zone) {
+    ui_aspect el = *a0, *a = &el;
+    el.cy = ui_aspect_ld(args + 4) + 0.5f * ui_aspect_ld(args + 12);
+    if (!isfinite(el.cy)) el.cy = -1.0f;
     float x = ui_aspect_ld(args), w = ui_aspect_ld(args + 8);
     if (!ui_aspect_span_z(a, &x, &w, zone)) return 0;
     ui_aspect_st(args, x);
@@ -172,13 +185,29 @@ static inline int ui_aspect_rewrite_stretch_args_z(const ui_aspect *a, uint8_t *
     return 1;
 }
 
-// Zone of a whole text string from its start X (0x004cdcc0 has no width yet):
-// right third -> right anchored (ammo), hugging the left border (< 5 %) -> left,
-// anything else (subtitles, centred messages) -> centred.
-static inline int ui_aspect_text_zone(const ui_aspect *a, float x) {
-    if (!a->hud || !isfinite(x)) return UI_ZONE_CENTRE;
-    if (x > a->width * (2.0f / 3.0f)) return UI_ZONE_RIGHT;
-    if (x < a->width * 0.05f) return UI_ZONE_LEFT;  // subtitles start ~11 %: centred
+// Zone of a whole text string from its start X (0x004cdcc0 has no width yet).
+// The text emitter receives X in virtual 640 units (UI audit 2026-12-23): ammo
+// "15 | 285" starts at 573/640. Right third -> right anchored (ammo, weapon
+// name), hugging the left border (< 10 %) -> left (objectives), anything else
+// (subtitles start at ~22 %, centred messages) -> centred.
+static inline int ui_aspect_text_zone(const ui_aspect *a, float x640) {
+    if (!a->hud || !isfinite(x640)) return UI_ZONE_CENTRE;
+    const float u = x640 / 640.0f;
+    if (u > 2.0f / 3.0f) return UI_ZONE_RIGHT;
+    if (u < 0.10f) return UI_ZONE_LEFT;
     return UI_ZONE_CENTRE;
+}
+
+// Menus: a full-width backdrop (menu art, loading picture) is drawn inside the
+// centred 4:3 area too, so its painted logo/bars line up with the menu items.
+// Returns 1 when rewritten; the caller paints the side bars black.
+static inline int ui_aspect_menu_backdrop(const ui_aspect *a, float *x, float *w) {
+    if (!ui_aspect_active(a) || a->hud || !isfinite(*x) || !isfinite(*w)) return 0;
+    const float x0 = *x, x1 = *x + *w;
+    if (!ui_aspect_full_width(a, fminf(x0, x1), fmaxf(x0, x1))) return 0;
+    const float n0 = ui_aspect_map(a, x0), n1 = ui_aspect_map(a, x1);
+    *x = n0;
+    *w = n1 - n0;
+    return 1;
 }
 #endif

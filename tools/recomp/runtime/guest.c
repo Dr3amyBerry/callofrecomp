@@ -720,6 +720,47 @@ static int ui_aspect_current(ui_aspect *a) {
     return ui_aspect_active(a);
 }
 
+// Menu backdrops are drawn inside the centred 4:3 area; paint the two side
+// bars black (scissored clear, GL state restored) so they never show stale
+// frames. Runs on the GL thread, inside the back end, before the quad is drawn;
+// in menus nothing else is drawn in the bars.
+#ifdef __ANDROID__
+#ifndef GL_SCISSOR_TEST
+#define GL_SCISSOR_TEST 0x0C11
+#define GL_SCISSOR_BOX 0x0C10
+#define GL_COLOR_CLEAR_VALUE 0x0C22
+#define GL_COLOR_BUFFER_BIT 0x00004000
+#endif
+extern unsigned char glIsEnabled(unsigned int cap);
+extern void glEnable(unsigned int cap);
+extern void glDisable(unsigned int cap);
+extern void glGetIntegerv(unsigned int pname, int *data);
+extern void glGetFloatv(unsigned int pname, float *data);
+extern void glScissor(int x, int y, int width, int height);
+extern void glClearColor(float r, float g, float b, float a);
+extern void glClear(unsigned int mask);
+static void ui_aspect_clear_side_bars(const ui_aspect *a) {
+    const int bar = (int)floorf(0.5f * a->width * (1.0f - a->scale));
+    if (bar <= 0) return;
+    int box[4];
+    float colour[4];
+    const unsigned char scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, colour);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glScissor(0, 0, bar, (int)a->height);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor((int)a->width - bar, 0, bar, (int)a->height);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(colour[0], colour[1], colour[2], colour[3]);
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!scissor) glDisable(GL_SCISSOR_TEST);
+}
+#else
+static void ui_aspect_clear_side_bars(const ui_aspect *a) { (void)a; }  // host tests: no GL
+#endif
+
 // Guest range [addr, addr + size) inside committed memory.
 static int ui_aspect_guest_span(uint32_t addr, uint32_t size) {
     return addr <= UINT32_MAX - size && guest_committed(addr) &&
@@ -742,6 +783,14 @@ void codsp_ui_aspect_stretch_pic(uint8_t *regs, uint8_t *mem) {
     int zone = UI_ZONE_AUTO;
     if (ret >= CODSP_GLYPH_LO && ret < CODSP_GLYPH_HI) {
         zone = ui_aspect_text_zone_now;
+    } else {
+        float x = ui_aspect_ld(args), w = ui_aspect_ld(args + 8);
+        if (ui_aspect_menu_backdrop(&a, &x, &w)) {
+            ui_aspect_st(args, x);
+            ui_aspect_st(args + 8, w);
+            ui_aspect_clear_side_bars(&a);
+            return;
+        }
     }
     ui_aspect_rewrite_stretch_args_z(&a, args, zone);
 }

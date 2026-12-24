@@ -186,12 +186,25 @@ static void hud_zones(void) {
     a.hud = 0;               // menus: centred mapping
     x = 100; w = 200;
     CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x - (1200.0f + (100.0f - 1200.0f) * a.scale)) < 0.01f);
-    a.hud = 1;               // strings: start in the right third -> right; near border -> left; else centre
-    CHECK(ui_aspect_text_zone(&a, 2000) == UI_ZONE_RIGHT);
-    CHECK(ui_aspect_text_zone(&a, 100) == UI_ZONE_LEFT);
-    CHECK(ui_aspect_text_zone(&a, 600) == UI_ZONE_CENTRE);
+    a.hud = 1;               // strings (virtual 640 units): right third -> right; < 10 % -> left; else centre
+    CHECK(ui_aspect_text_zone(&a, 573) == UI_ZONE_RIGHT);   // ammo "15 | 285"
+    CHECK(ui_aspect_text_zone(&a, 30) == UI_ZONE_LEFT);     // objectives list
+    CHECK(ui_aspect_text_zone(&a, 140) == UI_ZONE_CENTRE);  // subtitles
     a.hud = 0;
-    CHECK(ui_aspect_text_zone(&a, 2000) == UI_ZONE_CENTRE);
+    CHECK(ui_aspect_text_zone(&a, 573) == UI_ZONE_CENTRE);
+    a.hud = 1;               // only the bottom band anchors: a right-third element at mid height stays centred
+    uint8_t args[36] = {0};
+    st(args, 2100); st(args + 4, 500); st(args + 8, 200); st(args + 12, 40);
+    CHECK(ui_aspect_rewrite_stretch_args_z(&a, args, UI_ZONE_AUTO));
+    CHECK(fabsf(ld(args) + 0.5f * ld(args + 8) - (1200.0f + (2200.0f - 1200.0f) * a.scale)) < 0.01f);
+    st(args, 2100); st(args + 4, 1000); st(args + 8, 200); st(args + 12, 40);  // bottom band -> right anchored
+    CHECK(ui_aspect_rewrite_stretch_args_z(&a, args, UI_ZONE_AUTO) && fabsf(ld(args) + ld(args + 8) - 2340.0f) < 0.01f);
+    a.hud = 0;               // menus: a full-width backdrop goes into the centred 4:3 area
+    float bx = 0, bw = 2400;
+    CHECK(ui_aspect_menu_backdrop(&a, &bx, &bw) && fabsf(bx - 480.0f) < 0.01f && fabsf(bw - 1440.0f) < 0.01f);
+    a.hud = 1;               // gameplay: full-width fades stay full width
+    bx = 0; bw = 2400;
+    CHECK(!ui_aspect_menu_backdrop(&a, &bx, &bw));
 }
 
 int main(void) {

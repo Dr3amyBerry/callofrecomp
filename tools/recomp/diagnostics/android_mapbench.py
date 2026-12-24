@@ -136,9 +136,9 @@ class Bench:
                       and all(float(f) > 40 for f, _ in rows[-5:]), 120, 'steady menu')
             # Main menu -> Continue -> the last save (g_lastSaveGame in the fixture
             # config), as the A/B runner does for the training save.
-            self.adb('shell', 'input', 'tap', '1690', '420')
+            self.adb('shell', 'input', 'tap', '1450', '420')
             time.sleep(3)
-            self.adb('shell', 'input', 'tap', '1040', '536')
+            self.adb('shell', 'input', 'tap', '1100', '534')
         self.wait(lambda t: 'CL_InitCGame:' in t, 240, 'map load')
         time.sleep(15)
         self.adb('shell', 'input', 'tap', '1190', '1010')
