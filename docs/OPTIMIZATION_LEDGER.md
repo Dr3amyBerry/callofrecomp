@@ -72,6 +72,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 | `--arm64-dispatch-entry-cache`, `--dispatch-last-cache`, `--arm64-safe-icf`, `--core-hot-o2(-parts)`, `--render-o2` | sin ganancia demostrada |
 | `--cfg14-geom-region`, `--hot-x87-transform` | **bloqueado** por corrección (fallos R/PC y errores binary80→double frente al x86 original) |
 | ANGLE, Vulkan propio, gl4es VBO modos 2/3 | sin ganancia; código eliminado del repo |
+| HLE de zlib 1.1.4 de CoDSP (`inflate_fast` 0x49aaf0, `crc32` 0x497dc0; tirones al abrir .pk3) | **sin ganancia offline; no integrado** (2026-12-24). Medido con `tools/recomp/hle_zlib_e2e.py` (mismos chunks, unidades y flags que producción, entradas reales de los .pk3): la traducción actual infla voces .wav a ≈290 MB/s en el PC, frente a 340 MB/s de zlib 1.3.1 nativo (85 %); `inflate_fast` es el 93 % del inflado y tiene un límite de latencia por símbolo (0,7 literales/byte). Port exacto (oráculo 1500 ensayos, 0 discrepancias): +3–6 % en x86, ARM64 −13 % de instrucciones; variantes con tablas raíz en el host y recarga sin saltos: más lentas que la traducción (1,99e8 frente a 1,53e8 ciclos). `crc32` traducido = nativo byte a byte (≈580 MB/s). Con estas cifras el inflado no explica 55–165 ms por 1,5–2,6 MB en el TECNO: hace falta un perfil del frame del tirón. Parche del intento: `.local/builds/agent-zlib/` |
 
 ## Diagnóstico (no optimizan)
 
