@@ -359,10 +359,25 @@ static int set_pcm(sample *s, uint32_t data, uint32_t bytes) {
     }
     float *pcm = malloc((size_t)frames * 2 * sizeof(float));
     if (!pcm && frames) return 0;
-    for (uint32_t f = 0; f < frames; f++) for (uint32_t c = 0; c < 2; c++) {
-        uint32_t address = data + (f * channels + (channels == 1 ? 0 : c)) * width;
-        pcm[f * 2 + c] = width == 2 ? (float)(int16_t)rd(G(address), 2) / 32768.0f
-                                  : ((float)(uint8_t)rd(G(address), 1) - 128.0f) / 128.0f;
+    /* Straight loops per format over the (range-checked, contiguous) guest
+     * bytes: sounds are converted while the game thread waits, often in the
+     * middle of gameplay. Multiplying by 1/32768 or 1/128 (powers of two) is
+     * bit-identical to the division. Guest and host are little endian. */
+    const uint8_t *src = (const uint8_t *)G(data);
+    if (width == 2) {
+        for (uint32_t f = 0; f < frames; f++) {
+            int16_t l, r;
+            memcpy(&l, src + (size_t)f * channels * 2, 2);
+            if (channels == 2) memcpy(&r, src + (size_t)f * 4 + 2, 2); else r = l;
+            pcm[f * 2] = (float)l * (1.0f / 32768.0f);
+            pcm[f * 2 + 1] = (float)r * (1.0f / 32768.0f);
+        }
+    } else {
+        for (uint32_t f = 0; f < frames; f++) {
+            uint8_t l = src[(size_t)f * channels], r = channels == 2 ? src[(size_t)f * 2 + 1] : l;
+            pcm[f * 2] = ((float)l - 128.0f) * (1.0f / 128.0f);
+            pcm[f * 2 + 1] = ((float)r - 128.0f) * (1.0f / 128.0f);
+        }
     }
     s->pcm = pcm; s->frames = frames;
     return 1;

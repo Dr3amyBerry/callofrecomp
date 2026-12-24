@@ -18,6 +18,15 @@
 
 static loading_status load_status = {.phase = ATOMIC_VAR_INIT(1)};
 extern void guest_ui_aspect_fill_bars(void);
+static unsigned long long hitch_mono_us(void) {
+#ifdef __ANDROID__
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
+    return (unsigned long long)t.tv_sec * 1000000ull + (unsigned long long)t.tv_nsec / 1000u;
+#else
+    return 0;
+#endif
+}
 volatile int window_fps10;
 int window_fps(void) { return window_fps10; }
 int window_load_state(void) { return loading_status_get(&load_status); }
@@ -625,14 +634,15 @@ K(SwapBuffers) {
                 double pace = swap_tick >= entry_tick ? (double)(swap_tick - entry_tick) * 1000 / hitch_freq : 0;
                 double swap = swap_tick && end_tick >= swap_tick ? (double)(end_tick - swap_tick) * 1000 / hitch_freq : 0;
                 printf("hitch: t=%.2f ms=%.1f game=%.1f pace=%.1f swap=%.1f cpu=%.1f majflt=%ld minflt=%ld "
-                       "vcsw=%ld ivcsw=%ld open=%llu readkb=%llu biggest=%s:%llukb\n",
+                       "vcsw=%ld ivcsw=%ld open=%llu readkb=%llu biggest=%s:%llukb mono_us=%llu\n",
                     (double)(hitch_now - hitch_start) / hitch_freq, ms, game, pace, swap,
                     hitch_cpu && hitch_cpu_now >= hitch_cpu ? (double)(hitch_cpu_now - hitch_cpu) / 1e6 : 0.0,
                     maj - hitch_maj, min - hitch_min, vcsw - hitch_vcsw, ivcsw - hitch_ivcsw,
                     (unsigned long long)(files_opened - hitch_open),
                     (unsigned long long)((files_read_bytes - hitch_read) / 1024),
                     files_opened != hitch_open ? files_biggest_name : "-",
-                    (unsigned long long)(files_opened != hitch_open ? files_biggest_size / 1024 : 0));
+                    (unsigned long long)(files_opened != hitch_open ? files_biggest_size / 1024 : 0),
+                    hitch_mono_us());  // frame end, CLOCK_MONOTONIC (simpleperf's clock)
                 hitch_count++;
                 if (ms > hitch_worst) hitch_worst = ms;
             }
