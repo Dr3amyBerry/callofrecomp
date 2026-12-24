@@ -106,10 +106,16 @@ final class TouchControls extends FrameLayout {
         return false;
     }
     /** Called periodically with the engine's menu state (cls.keyCatchers). */
+    /**
+     * Menus and loading screens hide the controls; they come back only after
+     * 600 ms with neither, so the gap between the end of a load and the
+     * "click to start the mission" screen does not flash them.
+     */
     void menuState(boolean menuOpen) {
         if (menuOpen && visible && !retro.isEditing()) { showControls(false); hideForMenu(); }
+        else if (menuOpen && hiddenForMenu) hiddenAt = android.os.SystemClock.uptimeMillis();
         else if (!menuOpen && hiddenForMenu
-                 && android.os.SystemClock.uptimeMillis() - hiddenAt > 600) {  // let the menu open first
+                 && android.os.SystemClock.uptimeMillis() - hiddenAt > 600) {
             hiddenForMenu = false; showControls(true);
         }
     }

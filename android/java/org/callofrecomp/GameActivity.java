@@ -61,7 +61,8 @@ public final class GameActivity extends SDLActivity {
     private final Runnable updateLoading = new Runnable() {
         @Override public void run() {
             int phase = nativeLoadState();
-            if (controls != null && phase == 0) controls.menuState(menuActive());
+            // A loading screen counts as a menu: no touch controls behind it.
+            if (controls != null) controls.menuState(phase != 0 || menuActive());
             if (phase != loadingPhase) {
                 loadingPhase = phase;
                 loading.setVisibility(phase == 0 ? View.GONE : View.VISIBLE);
