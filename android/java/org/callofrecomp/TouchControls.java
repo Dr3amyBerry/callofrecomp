@@ -39,25 +39,27 @@ final class TouchControls extends FrameLayout {
             {"lean_right", UiText.t("INCL. DER.", "LEAN RIGHT")},
             {"objectives", UiText.t("OBJETIVOS", "OBJECTIVES")}};
         for (String[] action : actions) retro.registerAction(action[0], action[1]);
-        // Reference FPS layout: left movement and utilities, right look/weapon/
-        // stance/fire/aim. Control sizes are relative to the short screen edge.
+        // Default layout (MW-style, from issue #2; mock-up 2400x1080 in entregas/):
+        // left thumb moves and aims, right thumb fires with stance/jump/reload
+        // around FIRE; rare actions at the top. x/y are fractions of the
+        // screen, sizes (diameters) fractions of the short edge.
         List<RetroTouchControl> layout = new ArrayList<>();
         layout.add(RetroTouchControl.lookZone("look", .72f, .48f, .56f, .96f));
-        layout.add(RetroTouchControl.moveStick("move", .16f, .76f, .25f));
-        layout.add(RetroTouchControl.button("menu_button", "menu", UiText.t("MENÚ", "MENU"), .07f, .09f, .11f));
-        layout.add(RetroTouchControl.button("use_button", "use", UiText.t("USAR", "USE"), .07f, .30f, .11f));
-        layout.add(RetroTouchControl.button("reload_button", "reload", UiText.t("RECARGA", "RELOAD"), .17f, .40f, .11f));
-        layout.add(RetroTouchControl.button("melee_button", "melee", UiText.t("GOLPE", "MELEE"), .07f, .49f, .11f));
-        layout.add(RetroTouchControl.button("grenade_button", "grenade", UiText.t("GRANADA", "GRENADE"), .27f, .44f, .11f));
-        layout.add(RetroTouchControl.button("prone_button", "prone", UiText.t("TUMBARSE", "PRONE"), .30f, .59f, .11f));
-        layout.add(RetroTouchControl.button("lean_left_button", "lean_left", UiText.t("INCL.\nIZQ.", "LEAN\nLEFT"), .17f, .22f, .10f));
-        layout.add(RetroTouchControl.button("lean_right_button", "lean_right", UiText.t("INCL.\nDER.", "LEAN\nRIGHT"), .28f, .22f, .10f));
-        layout.add(RetroTouchControl.button("objectives_button", "objectives", UiText.t("OBJETIVOS", "OBJECTIVES"), .40f, .15f, .11f));
-        layout.add(RetroTouchControl.button("weapon_button", "weapon_next", UiText.t("SIG.\nARMA", "NEXT\nWEAPON"), .90f, .25f, .13f));
-        layout.add(RetroTouchControl.button("jump_button", "jump", UiText.t("SALTAR", "JUMP"), .94f, .46f, .12f));
-        layout.add(RetroTouchControl.button("crouch_button", "crouch", UiText.t("AGACHAR", "CROUCH"), .94f, .64f, .12f));
-        layout.add(RetroTouchControl.button("fire_button", "fire", UiText.t("DISPARO", "FIRE"), .83f, .72f, .15f));
-        layout.add(RetroTouchControl.button("aim_button", "aim", UiText.t("APUNTAR", "AIM"), .83f, .91f, .12f));
+        layout.add(RetroTouchControl.moveStick("move", 0.1625f, 0.7870f, 0.3704f));
+        layout.add(RetroTouchControl.button("menu_button", "menu", UiText.t("MENÚ", "MENU"), 0.0583f, 0.1296f, 0.1185f));
+        layout.add(RetroTouchControl.button("weapon_button", "weapon_next", UiText.t("SIG.\nARMA", "NEXT\nWEAPON"), 0.0583f, 0.3194f, 0.1185f));
+        layout.add(RetroTouchControl.button("lean_left_button", "lean_left", UiText.t("INCL.\nIZQ.", "LEAN\nLEFT"), 0.0583f, 0.5093f, 0.1185f));
+        layout.add(RetroTouchControl.button("aim_button", "aim", UiText.t("APUNTAR", "AIM"), 0.1833f, 0.4352f, 0.1370f));
+        layout.add(RetroTouchControl.button("prone_button", "prone", UiText.t("TUMBARSE", "PRONE"), 0.3021f, 0.9120f, 0.1185f));
+        layout.add(RetroTouchControl.button("objectives_button", "objectives", UiText.t("OBJE-\nTIVOS", "OBJEC-\nTIVES"), 0.6708f, 0.1065f, 0.1185f));
+        layout.add(RetroTouchControl.button("grenade_button", "grenade", UiText.t("GRANADA", "GRENADE"), 0.7625f, 0.1065f, 0.1185f));
+        layout.add(RetroTouchControl.button("use_button", "use", UiText.t("USAR", "USE"), 0.8833f, 0.3194f, 0.1185f));
+        layout.add(RetroTouchControl.button("melee_button", "melee", UiText.t("GOLPE", "MELEE"), 0.9625f, 0.3194f, 0.1185f));
+        layout.add(RetroTouchControl.button("lean_right_button", "lean_right", UiText.t("INCL.\nDER.", "LEAN\nRIGHT"), 0.9625f, 0.5278f, 0.1185f));
+        layout.add(RetroTouchControl.button("reload_button", "reload", UiText.t("RECARGA", "RELOAD"), 0.7979f, 0.5185f, 0.1185f));
+        layout.add(RetroTouchControl.button("jump_button", "jump", UiText.t("SALTAR", "JUMP"), 0.7667f, 0.7130f, 0.1185f));
+        layout.add(RetroTouchControl.button("fire_button", "fire", UiText.t("DISPARO", "FIRE"), 0.8958f, 0.7685f, 0.2315f));
+        layout.add(RetroTouchControl.button("crouch_button", "crouch", UiText.t("AGACHAR", "CROUCH"), 0.7854f, 0.9259f, 0.1185f));
         retro.setGameplayLayout(new RetroTouchLayout("callofrecomp_sp_training_v1", layout));
         retro.setLookWhileHoldingAction("fire", true);
         retro.setAutoHideOnController(false);
