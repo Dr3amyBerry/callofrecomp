@@ -45,7 +45,7 @@ final class TouchControls extends FrameLayout {
         // screen, sizes (diameters) fractions of the short edge.
         List<RetroTouchControl> layout = new ArrayList<>();
         layout.add(RetroTouchControl.lookZone("look", .72f, .48f, .56f, .96f));
-        layout.add(RetroTouchControl.moveStick("move", 0.1625f, 0.7870f, 0.3704f));
+        layout.add(RetroTouchControl.moveStick("move", 0.1875f, 0.7130f, 0.3704f));
         layout.add(RetroTouchControl.button("menu_button", "menu", UiText.t("MENÚ", "MENU"), 0.0583f, 0.1296f, 0.1185f));
         layout.add(RetroTouchControl.button("weapon_button", "weapon_next", UiText.t("SIG.\nARMA", "NEXT\nWEAPON"), 0.0583f, 0.3194f, 0.1185f));
         layout.add(RetroTouchControl.button("lean_left_button", "lean_left", UiText.t("INCL.\nIZQ.", "LEAN\nLEFT"), 0.0583f, 0.5093f, 0.1185f));
