@@ -114,3 +114,15 @@ Con la misma APK `--native-gl` se prueban variantes cambiando solo `files/profil
 | `1 nouniformcache timing` | sube todos los uniforms en cada draw (para medir cuánto ahorra la caché) |
 
 Sin `timing` para medir FPS. La eliminación de uniforms redundantes ya está activa por defecto (caché por programa); el VAO y el `GL_ARRAY_BUFFER` solo se vuelven a enlazar tras un `native_gl_sync` (la línea `timing calls/draw` da `bind_vao`/`bind_buffer` por draw y `syncs` por frame para comprobarlo). UBO no implementado: obliga a pasar los shaders a GLSL 3.00 (deja de ser el texto de gl4es) y solo compensa si `uniform` por draw sale alto en el desglose.
+
+## v3 en el TECNO y cambios de la v4
+
+Desglose v3 (µs por draw nativo, con la sobrecarga de `timing`): v2 46,1 (draw 21,2, copia 9,0, uniforms 5,0, prepare 4,2, programa 2,0, atributos 1,8); `range` 37,1 (draw 12,6). `ibodata` y `map` peores, `subdata` inutilizable en Mali (2,9 ms/draw), `flush` ≈ `range`. Llamadas por draw con `range`: 17,5 uniforms, 3 punteros, 1,8 `glUseProgram`, 1,7 VAO + 1,7 búfer; 131 syncs por frame.
+
+v4 (`ac05989`), por defecto en la ruta nativa:
+- `glDrawRangeElements` siempre (`norange` lo quita).
+- `glLockArraysEXT`/`glUnlockArraysEXT` ya no devuelven los bindings a gl4es (su lock solo toca sus campos de vao): eran los ~131 syncs/frame y los rebinds de VAO/búfer/programa que venían después (`locksync` lo restaura; también si `LIBGL_USEVBO` > 1).
+- Uniforms de luces/material/productos empaquetados en un único `uniform highp vec4 _ngl_L[1+6·luces]`: mismos valores, misma precisión y mismas expresiones que el GLSL de gl4es (solo cambian los nombres de los miembros); una llamada `glUniform4fv` en vez de ~17 (`nopack` vuelve a los structs de gl4es). UBO descartado: exigiría GLSL 3.00 y no ahorra más que el array.
+- La caché de posiciones guarda el rango de índices del primer draw del lock en vez de copiar el lock entero (la mayoría de locks tienen un solo draw). Colores y texcoords no se pueden cachear por lock: CoD los recalcula en el mismo array para cada etapa.
+
+Palabras para la criba: `1` (v4), `1 timing` (desglose), `1 nopack`, `1 norange`, `1 locksync`.
