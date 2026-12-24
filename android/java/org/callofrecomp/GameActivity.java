@@ -39,7 +39,8 @@ public final class GameActivity extends SDLActivity {
         @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
     };
     private View loading;
-    private TextView loadingText, loadingPercent;
+    private TextView loadingText, loadingPercent, loadingSubtitle;
+    private String introMap;  // map whose place/date the subtitle shows (or is loading)
     private final Handler loadingHandler = new Handler(Looper.getMainLooper());
     private int loadingPhase = -1;
     public static native int nativeLoadState();
@@ -85,7 +86,7 @@ public final class GameActivity extends SDLActivity {
         String map = null;
         if (phase == 5) {
             int kb = nativeLoadKb();
-            if (kb >= 0) { map = nativeLoadMap(); permille = LoadProfiles.permille(map, kb); }
+            if (kb >= 0) { map = nativeLoadMap(); permille = LoadProfiles.permille(map, kb); showMissionIntro(map); }
         }
         if (permille < 0) {
             if (!loadingBar.isIndeterminate()) loadingBar.setIndeterminate(true);
@@ -96,6 +97,20 @@ public final class GameActivity extends SDLActivity {
         // Never move backwards (a later read can map to a slightly lower point).
         if (permille > loadingBar.getProgress()) loadingBar.setProgress(permille);
         loadingPercent.setText((loadingBar.getProgress() / 10) + "\u00a0%");
+    }
+    /** Place and date of the mission being loaded, read off the UI thread from the installation. */
+    private void showMissionIntro(String map) {
+        if (map == null || map.equals(introMap)) return;
+        introMap = map;
+        loadingSubtitle.setText("");
+        java.io.File originals = LauncherActivity.originals(this);
+        String language = Installation.language(originals);
+        new Thread(() -> {
+            String[] intro = MissionIntro.placeAndDate(originals, language, map);
+            if (intro == null) return;
+            String text = intro[1] == null ? intro[0] : intro[0] + "  \u00b7  " + intro[1];
+            loadingHandler.post(() -> { if (map.equals(introMap)) loadingSubtitle.setText(text); });
+        }, "mission-intro").start();
     }
     public static native int nativeInput(int kind, int control, int x, int y);
     @Override protected String[] getLibraries() { return new String[]{"SDL2", "GL", "main"}; }
@@ -152,6 +167,7 @@ public final class GameActivity extends SDLActivity {
             loadingText.setText(UiText.t("Preparando el motor…", "Starting the engine…"));
             loadingBar = overlay.bar;
             loadingPercent = overlay.percent;
+            loadingSubtitle = overlay.subtitle;
             loading = overlay; mLayout.addView(overlay, new ViewGroup.LayoutParams(-1, -1));
             loadingHandler.post(updateLoading);
             fps = new TextView(this);

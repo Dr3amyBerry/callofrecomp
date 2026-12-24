@@ -26,7 +26,7 @@ final class LoadingScreen extends FrameLayout {
     private static final int TEXT = Color.rgb(232, 226, 204);
     private static final int MUTED = Color.rgb(184, 176, 138);
 
-    final TextView title, percent;
+    final TextView title, subtitle, percent;
     final ProgressBar bar;
 
     LoadingScreen(Context context) {
@@ -67,6 +67,16 @@ final class LoadingScreen extends FrameLayout {
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-2, -2);
         titleParams.topMargin = (int) (14 * dp);
         column.addView(title, titleParams);
+
+        // Mission place and date (the game's own intro text), empty until known.
+        subtitle = new TextView(context);
+        subtitle.setTextColor(MUTED);
+        subtitle.setTextSize(13);
+        subtitle.setLetterSpacing(0.05f);
+        subtitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-2, -2);
+        subtitleParams.topMargin = (int) (4 * dp);
+        column.addView(subtitle, subtitleParams);
 
         bar = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
