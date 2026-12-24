@@ -103,8 +103,10 @@ def instruction_count(pcode: Path) -> int:
 
 
 # Default translation (A/B/A/B 2026-12-21, TECNO heavy training scene: +10.5 % FPS
-# over 0.2.5; Stalingrad crossing 54.6 -> 38.75 ms). cgamex86 and uix86 go without
-# direct calls (Android compass hooks live in cgamex86).
+# over 0.2.5; Stalingrad crossing 54.6 -> 38.75 ms). uix86 goes without direct
+# calls; cgamex86 has them since 2026-12-24 (its Android compass hooks left in
+# 6d5eae4), so its fnlevel units get unit/indirect/thunk calls too
+# (--no-cgamex86-direct-calls restores the old translation).
 # 0.2.6 (A/B/A/B 2026-12-21: +13 % FPS over E): x87 ST slots as binary64 in all
 # four modules (build with CODRECOMP_X87_DOUBLE_SLOTS, the builder default) and
 # the verified hot CoDSP functions as typed function units (fnlevel.py).
@@ -125,6 +127,14 @@ FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp'
 # unit there broke std::string during save loading), plus the verified hot CRT
 # units. A/B/A/B 2026-12-22: training 17.71 -> 17.14 ms, Stalingrad -9.4 %.
 FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
+# 2026-12-24: gamex86 and cgamex86 the same way: every swept unit below their
+# statically linked MSVC CRT (gamex86 >= 0x200747c0, cgamex86 >= 0x3003d850:
+# _sprintf onwards), plus __ftol and the large math helper (the twins of CoDSP
+# 52e218/52e8e9, no ABI flags). Verified with fnlevel_diff and the current
+# options (real callees, unit/indirect/thunk calls); pending phone measurement.
+# Bisect with --fnlevel-list gamex86=analysis/fnlevel_hot_gamex86.txt.
+FNLEVEL_FUNCTIONS['gamex86'] = ROOT / 'analysis/fnlevel_main_gamex86.txt'
+FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
 # --fnlevel-all: every function accepted by tools/recomp/fnlevel_sweep.py.
 FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
 
@@ -166,7 +176,7 @@ DEFAULT_PCODE2C_ARGS = {
     # centred 4:3 area (runtime guest.c codsp_ui_aspect_*; switch: profile/ui_aspect).
     'codsp': FAST + ['--fast-direct-calls', REP_STRING_FAST] + UI_ASPECT_HOOKS,
     'gamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST],
-    'cgamex86': FAST + [REP_STRING_FAST],
+    'cgamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST],
     'uix86': FAST + [REP_STRING_FAST],
 }
 
@@ -241,6 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-rep-string-fast', dest='rep_string_fast', action='store_false',
                         help='translate REP MOVS/STOS element by element (the default uses '
                              'pcode2c --rep-string-fast in all four modules)')
+    parser.add_argument('--no-cgamex86-direct-calls', dest='cgamex86_direct_calls', action='store_false',
+                        help='bisecting: cgamex86 without pcode2c --fast-direct-calls (before 2026-12-24); '
+                             'its fnlevel units then leave through the dispatcher at every CALL')
     parser.add_argument('--no-default-args', action='store_true',
                         help='translate without DEFAULT_PCODE2C_ARGS (the 0.2.4 plain translation)')
     args = parser.parse_args(argv)
@@ -252,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         module_args = ([] if args.no_default_args else DEFAULT_PCODE2C_ARGS[module]) + args.pcode2c_arg
         if not args.rep_string_fast:
             module_args = [a for a in module_args if a != REP_STRING_FAST]
+        if module == 'cgamex86' and not args.cgamex86_direct_calls:
+            module_args = [a for a in module_args if a != '--fast-direct-calls']
         if not args.x87_vstack_cfg:
             module_args = [a for a in module_args if a != X87_VSTACK_CFG]
         if not args.x87_status_liveness:

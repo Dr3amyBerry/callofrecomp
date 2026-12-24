@@ -89,7 +89,7 @@ class RegenerateTests(unittest.TestCase):
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, False, False, units),
                          ["--x87-double-slots", "--x87-vstack-cfg", "--no-hle", "--rep-string-fast",
                           "--unit-calls", "@u.txt"])
-        cgame = regenerate.DEFAULT_PCODE2C_ARGS["cgamex86"]
+        cgame = regenerate.DEFAULT_PCODE2C_ARGS["uix86"]
         self.assertEqual(regenerate.fnlevel_patch_args(cgame, True, True, units),   # no direct calls: no unit calls
                          ["--x87-double-slots", "--x87-vstack-cfg", "--abi-flags", "--no-direct-calls",
                           "--rep-string-fast"])
@@ -116,6 +116,26 @@ class RegenerateTests(unittest.TestCase):
         self.assertFalse(self._parse("--no-x87-vstack-cfg")["x87_vstack_cfg"])
         self.assertTrue(self._parse()["x87_status_liveness"])
         self.assertFalse(self._parse("--no-x87-status-liveness")["x87_status_liveness"])
+
+    def test_game_modules_use_their_main_lists_with_direct_calls(self):
+        for module, crt in (("gamex86", 0x200747c0), ("cgamex86", 0x3003d850)):
+            listing = regenerate.FNLEVEL_FUNCTIONS[module]
+            self.assertEqual(listing.name, f"fnlevel_main_{module}.txt")
+            units = regenerate.read_hex_list(listing)
+            self.assertGreater(len(units), 500, module)
+            self.assertEqual(len(units), len(set(units)), module)
+            hot = regenerate.read_hex_list(listing.with_name(f"fnlevel_hot_{module}.txt"))
+            self.assertTrue(set(hot) <= set(units), module)
+            swept = set(regenerate.read_hex_list(listing.with_name(f"fnlevel_all_{module}.txt")))
+            self.assertTrue(set(units) <= swept, module)
+            # the statically linked CRT only keeps its hot helpers, and those without ABI flags
+            crt_units = {u for u in units if int(u, 16) >= crt}
+            self.assertTrue(crt_units, module)
+            self.assertTrue(crt_units <= set(regenerate.read_hex_list(regenerate.ABI_EXCLUDE)), module)
+            self.assertIn("--fast-direct-calls", regenerate.DEFAULT_PCODE2C_ARGS[module], module)
+        self.assertNotIn("--fast-direct-calls", regenerate.DEFAULT_PCODE2C_ARGS["uix86"])
+        self.assertTrue(self._parse()["cgamex86_direct_calls"])
+        self.assertFalse(self._parse("--no-cgamex86-direct-calls")["cgamex86_direct_calls"])
 
     def test_fnlevel_indirect_calls_are_the_default(self):
         self.assertTrue(self._parse()["fnlevel_indirect_calls"])

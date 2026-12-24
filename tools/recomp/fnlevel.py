@@ -794,7 +794,7 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     if not (unit_linkage and direct_calls):
         indirect = None
     # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
-    # translated without --fast-direct-calls: cgamex86 keeps its Android hooks live)
+    # translated without --fast-direct-calls: uix86)
     an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops,
                   unit_calls={t: uc.get('summary') for t, uc in unit_calls.items()},
                   hle_resume=frozenset(hle_resume))

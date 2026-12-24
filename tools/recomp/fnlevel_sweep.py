@@ -52,7 +52,7 @@ import fnlevel_diff  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 # Modules translated without --fast-direct-calls (regenerate.py DEFAULT_PCODE2C_ARGS).
-NO_DIRECT_CALLS = {'cgamex86', 'uix86'}
+NO_DIRECT_CALLS = {'uix86'}
 STATS = re.compile(r'(\w+)=(\d+)')
 
 _W = {}
