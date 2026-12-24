@@ -1020,6 +1020,101 @@ if (rng() % 4u) {
 }
 """)
 
+# 0x429800 BoxOnPlaneSide(mins, maxs, plane) (Quake's x87 version): cdecl,
+# mins [ESP+4], maxs [ESP+8], plane [ESP+0xc] (normal at +0, dist at +0xc,
+# signbits byte at +0x11). The first call fills a jump table at 0x885e44
+# (flag 0x885e40 = 1); then `jmp [signbits*4 + 0x885e44]` picks one of eight
+# copies of the same x87 code that differ only in which box corner each
+# product reads: component j of dist1 reads mins if signbits bit j is set,
+# else maxs, and dist2 the other one. With A..F the six products in program
+# order (n0*c0, n0*c0', n1*c1, n1*c1', n2*c2, n2*c2'):
+# dist1 = E + (C + A), dist2 = (B + D) + F (FADDP ST(i): ST(i) = ST0 + ST(i)),
+# then FCOMP dist1, FCOMP dist2 against the float dist; result
+# (dist1 >= dist) + 2 * !(dist2 >= dist) (C0 is set on less or unordered).
+# The body checks what the x86 relies on (flag set, signbits < 8, the table
+# entry still the case address) and otherwise hands the entry state to the
+# translation (the push it already did is redone with the same value).
+BOX_ON_PLANE_SIDE = HleFunction(0x429800, r"""
+const uint32_t esp = HLE_REG(0x10), ebx0 = HLE_REG(0xc);
+hle_st32(GR(esp - 4u), ebx0);                                   /* push ebx */
+if (hle_ld32(GR(0x885e40u)) != 1u) HLE_FALLBACK();              /* first call: the table set-up */
+const uint32_t plane = hle_ld32(GR(esp + 0xcu)), mins = hle_ld32(GR(esp + 4u)), maxs = hle_ld32(GR(esp + 8u));
+const uint32_t sb = hle_ld8(GR(plane + 0x11u));
+if (sb >= 8u) HLE_FALLBACK();                                   /* int3 */
+const double n0 = HLE_F(plane);
+if (hle_ld32(GR(0x885e44u + 4u * sb)) != hle_bops_case[sb]) HLE_FALLBACK();
+HLE_FAST();                                               /* the table no longer holds the case */
+const uint32_t c0 = sb & 1u ? mins : maxs, c0x = sb & 1u ? maxs : mins;
+const uint32_t c1 = sb & 2u ? mins : maxs, c1x = sb & 2u ? maxs : mins;
+const uint32_t c2 = sb & 4u ? mins : maxs, c2x = sb & 4u ? maxs : mins;
+const double a = n0 * HLE_F(c0);
+const double n1 = HLE_F(plane + 4u);
+const double b = n0 * HLE_F(c0x);
+const double c = n1 * HLE_F(c1 + 4u);
+const double n2 = HLE_F(plane + 8u);
+const double d = n1 * HLE_F(c1x + 4u);
+const double e = n2 * HLE_F(c2 + 8u);
+const double bd = b + d;
+const double f = n2 * HLE_F(c2x + 8u);
+const double ca = c + a;
+const double d1 = e + ca;
+const double d2 = bd + f;
+/* both FCOMPs read dist: no store in between, one load */
+const double dist = HLE_F(plane + 0xcu);
+const uint32_t ge1 = d1 >= dist;
+const uint32_t ge2 = d2 >= dist, nan2 = d2 != d2 || dist != dist, eq2 = d2 == dist;
+const uint32_t r = ge1 + 2u * !ge2;
+/* last FCOMP: C0 = less or unordered, C2 = unordered, C3 = equal or unordered, C1 = 0 */
+guest_regs[0x1090] = (uint8_t)!ge2; guest_regs[0x1091] = 0; guest_regs[0x1092] = (uint8_t)nan2;
+guest_regs[0x1093] = (uint8_t)(eq2 | nan2);
+{ const uint16_t sw = (uint16_t)(!ge2 << 8 | nan2 << 10 | (eq2 | nan2) << 14); memcpy(guest_regs + 0x10a2, &sw, 2); }
+HLE_FPU_IP(0x429a1eu);
+/* last flag writer: add cl, ah (0 or 1 plus 0 or 2) */
+guest_regs[0x200] = 0; guest_regs[0x202] = r == 0u || r == 3u; guest_regs[0x206] = r == 0u;
+guest_regs[0x207] = 0; guest_regs[0x20b] = 0;
+HLE_SET(0x0, r); HLE_SET(0x4, r); HLE_SET(0x8, plane);
+/* pop ebx reads back the pushed EBX (nothing stored in between): EBX unchanged */
+HLE_RET(0u);
+""", 6, '0x429800 BoxOnPlaneSide(mins, maxs, plane)',
+    support='static const uint32_t hle_bops_case[8] = {0x429888u, 0x4298bbu, 0x4298eeu, 0x429921u, '
+            '0x429954u, 0x429987u, 0x4299b7u, 0x4299e7u};',
+    # fnlevel_diff: the table set up (15 times in 16) and, independently,
+    # the flag (15 in 16); a plane at 0x3000..0x30ff with signbits 0..7 (one
+    # in 16 random), its signbits byte over the pushed EBX one in 32;
+    # mins/maxs at 0x4000/0x5000 or over the pushed EBX; one table entry in
+    # 32 changed. One trial in 2: cancelling boxes (+-2^k components, normals
+    # +-1, 0.5, a small dist) so the association of the sums decides sides.
+    test_setup=r"""
+if (rng() % 8u) {
+  static const uint32_t cases[8] = {0x429888u, 0x4298bbu, 0x4298eeu, 0x429921u, 0x429954u, 0x429987u, 0x4299b7u, 0x4299e7u};
+  if (rng() % 16u) st32(mem[0], 0x5e40u, 1u);
+  if (rng() % 16u) {
+    for (unsigned k = 0; k < 8; k++) st32(mem[0], 0x5e44u + 4u * k, cases[k]);
+    if (rng() % 32u == 0) st32(mem[0], 0x5e44u + 4u * (rng() % 8u), cases[rng() % 8u]);
+  }
+  uint32_t plane = 0x3000u + 4u * (rng() % 64u), mn = 0x4000u + 4u * (rng() % 64u), mx = 0x5000u + 4u * (rng() % 64u);
+  if (rng() % 16u == 0) mn = esp - 4u - 4u * (rng() % 3u);
+  if (rng() % 16u == 0) mx = esp - 4u - 4u * (rng() % 3u);
+  if (rng() % 32u == 0) plane = esp - 4u - 4u * (rng() % 4u);
+  else if (rng() % 32u == 0) plane = esp - 0x14u - rng() % 4u;
+  st32(mem[0], esp + 4u, mn); st32(mem[0], esp + 8u, mx); st32(mem[0], esp + 0xcu, plane);
+  if (rng() % 16u && plane >= 0x3000u) mem[0][plane + 0x11u] = (uint8_t)(rng() % 8u);
+  if (rng() % 2u == 0) {
+    static const float nrm[4] = {1.0f, -1.0f, 1.0f, -0.5f}, small[6] = {0.001f, -0.001f, 0.0005f, 0.0f, 0.25f, -0.0f};
+    const int big = 20 + (int)(rng() % 40u);
+    for (unsigned j = 0; j < 3; j++) {
+      float v = nrm[rng() % 4u]; memcpy(mem[0] + (plane & 0xffffu) + 4u * j, &v, 4);
+      for (unsigned q = 0; q < 2; q++) {
+        float w = rng() % 2u ? ldexpf(rng() % 2u ? 1.0f : -1.0f, big) : small[rng() % 6u];
+        memcpy(mem[0] + ((q ? mx : mn) & 0xffffu) + 4u * j, &w, 4);
+      }
+    }
+    float dd = small[rng() % 6u]; memcpy(mem[0] + (plane & 0xffffu) + 0xcu, &dd, 4);
+  } else if (rng() % 4u == 0) memcpy(mem[0] + (plane & 0xffffu) + 0xcu, mem[0] + (mn & 0xffffu) + 4u * (rng() % 3u), 4);
+}
+""")
+
+
 UNITS = [
     HleUnit(0x5061b0, (XFORM_POINT_NORMAL,),
             'float matrix helpers [0x5061b0, 0x506310)'),
@@ -1030,4 +1125,5 @@ UNITS = [
     HleUnit(0x42b0a0, (MEMCPY,), 'Com_Memcpy'),
     HleUnit(0x480820, (SURF_INDICES,), 'surface indices plus base vertex'),
     HleUnit(0x49aaf0, (INFLATE_FAST,), 'zlib 1.1.4 inflate_fast'),
+    HleUnit(0x429800, (BOX_ON_PLANE_SIDE,), 'BoxOnPlaneSide'),
 ]

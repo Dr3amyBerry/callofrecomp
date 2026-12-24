@@ -29,6 +29,15 @@ pcode2c translation of the same function, on random states):
   (see `excluded_reg_bytes`);
 * RET: PC = mem32(ESP), ESP += 4 (+ imm16 for `ret n`).
 
+HLE_FALLBACK() hands the *entry* state to the translation and leaves: in the
+unit it runs the translated unit from the entry; in a call-site copy it
+returns 0 with PC at the entry, which the calling unit treats as an
+exhausted call depth (it writes back its registers and returns, and the
+dispatcher runs the callee from its entry: the unit, whose body falls back
+again). Exact when what the body did before it cannot change what the x86
+code computes from the entry (stores of values the x86 stores again before
+it reads anything).
+
 A body may take a fast path guarded by run-time checks (HLE_SPAN,
 hle_apart: the ranges it reads are contiguous and disjoint from the ranges
 it writes, so loads can be hoisted and stores sunk); when a check fails it
@@ -180,13 +189,17 @@ def _support(ident, f):
     return [f'#ifndef {guard}', f'#define {guard}', GR_DEF, f.support.strip(chr(10)), '#undef GR', '#endif']
 
 
-def _function(name, f, head, tail=()):
-    """Lines of the C function `name` holding HLE function f's body."""
+def _function(name, f, head, tail=(), fallback=''):
+    """Lines of the C function `name` holding HLE function f's body.
+
+    fallback: the statements HLE_FALLBACK() stands for (hand the unchanged
+    entry state to the translation and leave the function)."""
     lines = [f'/* HLE {f.doc} */',
              f'{head} {name}(uint8_t *restrict guest_regs, uint8_t *restrict guest_mem) {{',
-             GR_DEF, '#ifdef __clang__', '#pragma clang fp contract(off)', '#endif', ' HLE_HIT();']
+             GR_DEF, f'#define HLE_FALLBACK() do {{ {fallback} }} while (0)',
+             '#ifdef __clang__', '#pragma clang fp contract(off)', '#endif', ' HLE_HIT();']
     lines += [' ' + l if l.strip() else l for l in f.body.strip('\n').split('\n')]
-    return lines + list(tail) + ['#undef GR', '}']
+    return lines + list(tail) + ['#undef HLE_FALLBACK', '#undef GR', '}']
 
 
 def callsite_copy(ident, unit, f):
@@ -199,11 +212,14 @@ def callsite_copy(ident, unit, f):
     """
     if not f.callsite:
         return None
+    if 'HLE_TRANSLATED' in f.body + f.support:
+        raise ValueError(f'HLE {f.entry:x}: a call-site copy cannot use HLE_TRANSLATED '
+                         f'(callsite=False, or HLE_FALLBACK() with the entry state unchanged)')
     name = f'{ident}_fnl_{unit.lo:x}_hle_{f.entry:x}_cs'
     guard = f'FNL_CS_{name.upper()}'
     return name, [PRELUDE, *_support(ident, f), f'#ifndef {guard}', f'#define {guard}',
                   *_function(name, f, 'static inline __attribute__((always_inline, unused)) int',
-                             (' return 1;',)),
+                             (' return 1;',), f'PC = 0x{f.entry:x}u; return 0;'),
                   '#endif']
 
 
@@ -237,7 +253,8 @@ def apply(unit_lines, unit_entries, ident, unit):
     for f in wired:
         fn = f'{name}_hle_{f.entry:x}'
         fns += _support(ident, f)
-        fns += _function(fn, f, 'static inline __attribute__((always_inline)) void')
+        fns += _function(fn, f, 'static inline __attribute__((always_inline)) void', (),
+                         f'HLE_TRANSLATED(0x{f.entry:x}u); return;')
         pat = re.compile(RESUME.format(e=f.entry))
         mark = f'PC == 0x{f.entry:x}u)'
         lines = [pat.sub(rf'if (\1 && PC == 0x{f.entry:x}u) {{ {fn}(guest_regs, guest_mem); return; }}', l)
