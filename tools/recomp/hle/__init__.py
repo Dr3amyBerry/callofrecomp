@@ -120,6 +120,10 @@ class HleFunction:
     # this entry (regs[0], mem[0], esp, rng(), st32(), SETR(off, v)), so that
     # a guarded fast path sees valid structures and not only random words.
     test_setup: str = ''
+    # File-scope C the body uses (helpers, tables), emitted once per
+    # translation unit before the body's function (guarded by `name`); it may
+    # use GR (defined around it as in the body) and the PRELUDE helpers.
+    support: str = ''
 
 
 @dataclass(frozen=True)
@@ -165,6 +169,14 @@ def excluded_reg_bytes(unit, slot_bytes=8):
 RESUME = r'if \((\w+\([^()]*\)) && PC == 0x{e:x}u\) \{{[^{{}}]*goto L_{e:x}; \}}'
 
 
+def _support(ident, f):
+    """File-scope lines of f.support, guarded (one copy per translation unit), or []."""
+    if not f.support:
+        return []
+    guard = f'HLE_SUPPORT_{ident.upper()}_{f.entry:X}'
+    return [f'#ifndef {guard}', f'#define {guard}', GR_DEF, f.support.strip(chr(10)), '#undef GR', '#endif']
+
+
 def _function(name, f, head, tail=()):
     """Lines of the C function `name` holding HLE function f's body."""
     lines = [f'/* HLE {f.doc} */',
@@ -184,7 +196,7 @@ def callsite_copy(ident, unit, f):
     """
     name = f'{ident}_fnl_{unit.lo:x}_hle_{f.entry:x}_cs'
     guard = f'FNL_CS_{name.upper()}'
-    return name, [PRELUDE, f'#ifndef {guard}', f'#define {guard}',
+    return name, [PRELUDE, *_support(ident, f), f'#ifndef {guard}', f'#define {guard}',
                   *_function(name, f, 'static inline __attribute__((always_inline, unused)) int',
                              (' return 1;',)),
                   '#endif']
@@ -219,6 +231,7 @@ def apply(unit_lines, unit_entries, ident, unit):
            f'#define HLE_TRANSLATED(pc) do {{ PC = (pc); {name}_translated(guest_regs, guest_mem); }} while (0)']
     for f in wired:
         fn = f'{name}_hle_{f.entry:x}'
+        fns += _support(ident, f)
         fns += _function(fn, f, 'static inline __attribute__((always_inline)) void')
         pat = re.compile(RESUME.format(e=f.entry))
         mark = f'PC == 0x{f.entry:x}u)'

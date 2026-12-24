@@ -349,10 +349,124 @@ if (alias == 0) st32(mem[0], 0x4000u + 0x1cu + (rng() % 2u) * 0x20u, edi + 0xcu 
 if (alias == 1) st32(mem[0], 0x5000u + 0xcu + (rng() % 3u) * 0x14u, edi - 8u - base);
 """)
 
+
+# zlib 1.1.4 crc32 (0x497dc0), register convention: EAX = crc, ECX = buf,
+# EDX = len; returns EAX. The table is zlib's (.rdata 0x5373b0, read through
+# guest memory). The x86 code: push esi; buf == 0 -> EAX = 0; else c = ~crc,
+# (len >= 8: push ebx, edi; 8 bytes per iteration), the rest byte by byte,
+# EAX = ~c, ECX = buf + len, EDX = the table word of the last byte (len > 0),
+# pops, ret. Every path ends with ZF = PF = 1 and CF = SF = OF = 0 (test
+# ecx,ecx / test esi,esi / dec -> 0 after an xor). The loop stores nothing,
+# so after the pushes the result depends only on memory as it is then: the
+# fast path (len >= 256, buf and the table contiguous, the guest table equal
+# to zlib's word for word) runs the ARMv8 CRC32 instructions (the same
+# reflected polynomial 0xedb88320 as the table) or slicing-by-8 elsewhere
+# for len - 1 bytes and the last byte through the table, which gives EDX;
+# otherwise it walks the guest table byte by byte as the x86 code does.
+def _crc_tables():
+    t = [[0] * 256 for _ in range(8)]
+    for n in range(256):
+        c = n
+        for _ in range(8):
+            c = (c >> 1) ^ 0xedb88320 if c & 1 else c >> 1
+        t[0][n] = c
+    for k in range(1, 8):
+        for n in range(256):
+            t[k][n] = (t[k - 1][n] >> 8) ^ t[0][t[k - 1][n] & 0xff]
+    return ',\n'.join('{' + ','.join(f'0x{v:08x}u' for v in row) + '}' for row in t)
+
+
+CRC_TABLE = 0x5373b0
+CRC32 = HleFunction(0x497dc0, r"""
+const uint32_t esp = HLE_REG(0x10), buf = HLE_REG(0x4), len = HLE_REG(0x8);
+hle_st32(GR(esp - 4u), HLE_REG(0x18));
+if (buf == 0u) {
+  HLE_SET(0x0, 0u);
+} else {
+  if (len >= 8u) { hle_st32(GR(esp - 8u), HLE_REG(0xc)); hle_st32(GR(esp - 0xcu), HLE_REG(0x1c)); }
+  uint32_t last = len;
+  const uint32_t c = hle_crc32_run(guest_mem, buf, len, ~HLE_REG(0x0), &last);
+  if (len >= 8u) { HLE_SET(0x1c, hle_ld32(GR(esp - 0xcu))); HLE_SET(0xc, hle_ld32(GR(esp - 8u))); }
+  HLE_SET(0x0, ~c); HLE_SET(0x4, buf + len); HLE_SET(0x8, last);
+}
+HLE_SET(0x18, hle_ld32(GR(esp - 4u)));
+guest_regs[0x200] = 0; guest_regs[0x202] = 1; guest_regs[0x206] = 1; guest_regs[0x207] = 0; guest_regs[0x20b] = 0;
+HLE_RET(0u);
+""", 0, '0x497dc0 zlib crc32 (EAX crc, ECX buf, EDX len)',
+    # fnlevel_diff: zlib's table at 0x5373b0 (folded) in 3 trials of 4, a
+    # buffer of 0..3000 bytes that does not wrap the window (may overlap the
+    # table or the pushed words).
+    test_setup=r"""
+if (rng() % 4u) for (uint32_t n = 0; n < 256u; n++) st32(mem[0], 0x5373b0u + 4u * n, hle_crc32_tab[0][n]);
+if (rng() % 5u) {
+  const uint32_t len = rng() % 4u ? rng() % 3000u : rng() % 70u;
+  uint32_t buf = rng() % 8u == 0 ? esp - 0xcu - rng() % 64u : 0x10000u * (1u + rng() % 4u) + rng() % (0x10000u - len);
+  if (rng() % 8u == 0) buf = 0x5373b0u - 0x40u + rng() % 0x480u;
+  if ((buf & 0xffffu) + len > 0x10000u) buf -= len;
+  SETR(0x4, buf); SETR(0x8, len);
+}
+""",
+    support=r"""
+static const uint32_t hle_crc32_tab[8][256] = {
+@TABLES@};
+#if defined(__aarch64__)
+#include <sys/auxv.h>
+#ifndef HWCAP_CRC32
+#define HWCAP_CRC32 (1 << 7)
+#endif
+/* c over n bytes at p with the CRC32 instructions (zlib's polynomial, no inversion) */
+__attribute__((target("crc"), noinline)) static uint32_t hle_crc32_hw(uint32_t c, const uint8_t *p, size_t n) {
+  for (; n && ((uintptr_t)p & 7u); n--) c = __builtin_arm_crc32b(c, *p++);
+  for (; n >= 32u; n -= 32u, p += 32) {
+    uint64_t a, b, d, e; memcpy(&a, p, 8); memcpy(&b, p + 8, 8); memcpy(&d, p + 16, 8); memcpy(&e, p + 24, 8);
+    c = __builtin_arm_crc32d(c, a); c = __builtin_arm_crc32d(c, b);
+    c = __builtin_arm_crc32d(c, d); c = __builtin_arm_crc32d(c, e); }
+  for (; n >= 8u; n -= 8u, p += 8) { uint64_t a; memcpy(&a, p, 8); c = __builtin_arm_crc32d(c, a); }
+  for (; n; n--) c = __builtin_arm_crc32b(c, *p++);
+  return c; }
+#endif
+/* slicing-by-8 (little-endian host) */
+static uint32_t hle_crc32_sw(uint32_t c, const uint8_t *p, size_t n) {
+  for (; n >= 8u; n -= 8u, p += 8) {
+    uint32_t a, b; memcpy(&a, p, 4); memcpy(&b, p + 4, 4); a ^= c;
+    c = hle_crc32_tab[7][a & 0xff] ^ hle_crc32_tab[6][a >> 8 & 0xff] ^ hle_crc32_tab[5][a >> 16 & 0xff]
+      ^ hle_crc32_tab[4][a >> 24] ^ hle_crc32_tab[3][b & 0xff] ^ hle_crc32_tab[2][b >> 8 & 0xff]
+      ^ hle_crc32_tab[1][b >> 16 & 0xff] ^ hle_crc32_tab[0][b >> 24]; }
+  for (; n; n--) c = hle_crc32_tab[0][(c ^ *p++) & 0xff] ^ (c >> 8);
+  return c; }
+/* zlib 1.1.4 crc32's loop from c (pre-inverted) over guest [buf, buf+len); *last = the
+   table word of the last byte (len > 0), as EDX on x86. */
+__attribute__((noinline, unused)) static uint32_t hle_crc32_run(uint8_t *guest_mem, uint32_t buf, uint32_t len,
+                                                               uint32_t c, uint32_t *last) {
+  if (len >= 256u && HLE_SPAN(buf, len) && HLE_SPAN(@TAB@u, 1024u)
+      && !memcmp(GR(@TAB@u), hle_crc32_tab[0], 1024)) {
+    HLE_FAST();
+    const uint8_t *p = GR(buf);
+#if defined(__aarch64__)
+    static int hw = -1;
+    if (hw < 0) hw = (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
+    c = hw ? hle_crc32_hw(c, p, len - 1u) : hle_crc32_sw(c, p, len - 1u);
+#else
+    c = hle_crc32_sw(c, p, len - 1u);
+#endif
+    const uint32_t e = hle_crc32_tab[0][(c ^ p[len - 1u]) & 0xff];
+    *last = e;
+    return e ^ (c >> 8);
+  }
+  uint32_t e = *last;
+  for (uint32_t i = 0; i < len; i++) {
+    e = hle_ld32(GR(@TAB@u + 4u * ((hle_ld8(GR(buf + i)) ^ c) & 0xffu)));
+    c = e ^ (c >> 8);
+  }
+  *last = e;
+  return c; }
+""".replace('@TABLES@', _crc_tables()).replace('@TAB@', f'0x{CRC_TABLE:x}'))
+
 UNITS = [
     HleUnit(0x5061b0, (XFORM_POINT_NORMAL,),
             'float matrix helpers [0x5061b0, 0x506310)'),
     HleUnit(0x506dd0, (RIGID_VERTICES_TAIL,), 'rigid x87 vertex loop, tail after the last call'),
     HleUnit(0x5070e0, (SKIN_VERTICES_TAIL, WEIGHTED_VERTICES_TAIL),
             'vertex transforms (SSE; weighted x87), tails after the last call'),
+    HleUnit(0x497dc0, (CRC32,), 'zlib 1.1.4 crc32'),
 ]
