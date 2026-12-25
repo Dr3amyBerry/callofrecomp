@@ -642,9 +642,11 @@ K(SwapBuffers) {
         }
         /* The cap measures release to release. Stamping the end of the swap
          * instead added the swap time (1-2 ms on phones) to every frame:
-         * 60 FPS became ~54 on the Samsung A25 with 4 ms of slack left. */
+         * 60 FPS became ~54 on the Samsung A25 with 4 ms of slack left.
+         * The next frame is paced from the time this one was due, so a late
+         * frame is made up for (at most one period: frame_schedule_stamp). */
         if (limited && now > deadline) limiter_over_ms += (double)(now - deadline) * 1000 / frequency;
-        previous = now;
+        previous = use_vsync ? now : frame_schedule_stamp(previous, now, frequency, (unsigned)target_limit);
         native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
         guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();

@@ -36,8 +36,21 @@ static inline int frame_vsync_caps_60(int interval, int refresh_hz) {
     return frame_vsync_caps_limit(interval, refresh_hz, 60);
 }
 
+/* The stamp the next frame is paced from, once this one is released at `now`.
+ * It is the time this frame was due, not `now`: a frame released late leaves
+ * the next one less to wait, so 15 ms and 18 ms frames average 60 FPS instead
+ * of paying a wait after the short one and nothing back after the long one.
+ * The debt is bounded to one period; a longer stall starts a new schedule. */
+static inline uint64_t frame_schedule_stamp(uint64_t previous, uint64_t now,
+        uint64_t frequency, unsigned limit) {
+    if (!previous || now < previous || !frequency || !limit) return now;
+    uint64_t period = frequency / limit + (frequency % limit != 0);
+    uint64_t elapsed = now - previous;
+    return elapsed >= period && elapsed - period <= period ? previous + period : now;
+}
+
 /* Round up: integer clocks must never turn the cap into 62.5 FPS.
- * Base each interval on the actual previous frame, without catch-up debt. */
+ * `previous` is the frame's schedule stamp (frame_schedule_stamp). */
 static inline uint64_t frame_delay_ticks(uint64_t previous, uint64_t now,
         uint64_t frequency) {
     return frame_delay_ticks_limit(previous, now, frequency, 60);

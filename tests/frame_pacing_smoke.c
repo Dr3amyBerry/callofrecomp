@@ -58,6 +58,38 @@ int main(void) {
         if (presented - previous < 16666667) return 6;
         previous = presented;
     }
+    // Schedule stamp: late by less than a period keeps the due time, a stall restarts.
+    if (frame_schedule_stamp(100, 117, 1000, 60) != 117
+            || frame_schedule_stamp(100, 120, 1000, 60) != 117
+            || frame_schedule_stamp(100, 134, 1000, 60) != 117
+            || frame_schedule_stamp(100, 135, 1000, 60) != 135
+            || frame_schedule_stamp(0, 100, 1000, 60) != 100
+            || frame_schedule_stamp(100, 50, 1000, 60) != 50
+            || frame_schedule_stamp(100, 110, 1000, 60) != 110
+            || frame_schedule_stamp(100, 120, 1000, 0) != 120) return 17;
+    // work: per-frame milliseconds, repeated; expected mean interval in microseconds.
+    const struct { int work[4], stall, low, high; } runs[] = {
+        {{15, 18, 15, 18}, 0, 16666, 16670},    // averages below the period: exactly 60
+        {{14, 14, 14, 22}, 0, 16666, 16670},
+        {{17, 18, 17, 18}, 0, 17499, 17501},    // cannot keep up: runs at its own speed
+        {{3, 3, 3, 3}, 0, 16666, 16670},
+        {{3, 3, 3, 3}, 200, 16666, 18700},      // a stall every 100 frames is not repaid
+    };
+    for (unsigned r = 0; r < sizeof runs / sizeof *runs; r++) {
+        uint64_t stamp = 1000000000, at = stamp, first = at, low = UINT64_MAX;
+        for (int i = 0; i < 6000; i++) {
+            int ms = runs[r].stall && i % 100 == 99 ? runs[r].stall : runs[r].work[i % 4];
+            uint64_t ready = at + (uint64_t)ms * 1000000;
+            uint64_t out = ready + frame_delay_ticks_limit(stamp, ready, frequency, 60);
+            if (runs[r].stall && out - at < low) low = out - at;
+            stamp = frame_schedule_stamp(stamp, out, frequency, 60);
+            at = out;
+            if (at - first < (uint64_t)i * 16666667) return 18;  // never above 60 on average
+        }
+        int mean = (int)((at - first) / 6000 / 1000);
+        if (mean < runs[r].low || mean > runs[r].high) return 20 + (int)r;
+        if (runs[r].stall && low < 16666667) return 19;  // no burst after a stall
+    }
     puts("60 FPS fractional clock, stall and reset pacing passed");
     return 0;
 }
