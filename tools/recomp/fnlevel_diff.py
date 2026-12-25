@@ -549,7 +549,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
                callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
                indirect_calls=False, target_pct=20, thunk_calls=False, hle_starts_only=False,
-               pe=None, switch_dispatch=True):
+               pe=None, switch_dispatch=True, unit_abi=None):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -605,7 +605,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           units=units, unit_calls=unit_calls,
                                           hle_units={t: u for t, u in hle_units.items() if t != lo},
                                           rep_fast=rep_fast, indirect_calls=indirect_calls,
-                                          thunk_calls=thunk_calls, pe=pe, switch_dispatch=switch_dispatch)
+                                          thunk_calls=thunk_calls, pe=pe, switch_dispatch=switch_dispatch,
+                                          unit_abi=unit_abi)
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:

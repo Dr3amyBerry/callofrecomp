@@ -1313,7 +1313,8 @@ def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True, c
     callee: {'name': C function, 'summary': CallSummaries result or None,
     'inline': (name, lines) of the call-site copy of the callee's HLE body
     for the entry at its start, or None, 'copy': inline_body of the unit (at
-    most `copies` instructions; needs summaries) or None, 'abi': False for
+    most `copies` instructions for a leaf, copies // 2 for a unit with calls;
+    needs summaries) or None, 'abi': False for
     the units of no_abi (translated without ABI flags)}.
     A unit with an HLE body at its start keeps its call-site copy unless it
     is a loop-free leaf (is_leaf, loop_free): straight-line code inlined as p-code
@@ -1335,6 +1336,8 @@ def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True, c
                 copy = inline_body(summaries.fn_of(t), t, copies, pure_ops)
             except ValueError:
                 copy = None
+            if copy is not None and not is_leaf(copy) and len(copy) > copies // 2:
+                copy = None  # callees that call others: half the size (code growth)
             if unit is not None:
                 if copy is not None and is_leaf(copy) and loop_free(copy):
                     inline = None
@@ -1620,7 +1623,7 @@ def main():
                             'in place (guest_thunk_call) and the unit continues at the return address')
         p.add_argument('--inline-callees', type=int, default=0, metavar='N',
                        help='with --unit-calls: a CALL to a unit of at most N reachable instructions '
-                            '(no indirect jumps, every path ends in RET) runs a copy of its p-code in the '
+                            '(half that with calls; no indirect jumps, every path ends in RET) runs a copy of its p-code in the '
                             'caller (inline_callees); 0 = off')
         p.add_argument('--abi-exclude', metavar='@FILE|ADDRS',
                        help='with --inline-callees: units translated without --abi-flags (their inlined RETURNs '

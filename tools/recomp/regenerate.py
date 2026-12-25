@@ -123,10 +123,13 @@ FAST += [X87_VSTACK_CFG, X87_STATUS_LIVENESS]
 # except the CRT functions of ABI_EXCLUDE. --no-fnlevel-abi-flags turns it off.
 ABI_EXCLUDE = ROOT / 'analysis/fnlevel_abi_exclude.txt'
 # fnlevel callee copies (fnlevel.py --inline-callees N): a CALL between units
-# whose callee reaches at most N instructions, every path ending in RET (calls
-# allowed, no indirect jumps), runs a p-code copy of the callee in the caller.
-# --fnlevel-inline-callees N changes N, --no-fnlevel-inline-callees turns it off.
-FNLEVEL_INLINE_CALLEES = 0
+# whose callee reaches at most N instructions (N/2 when it calls others), every
+# path ending in RET, no indirect jumps, runs a p-code copy of the callee in the
+# caller. Default since 2026-12-24 (exact: fnlevel_diff over 120 callers of the
+# three modules and the hot CoDSP units, 0 new mismatches; .text of the generated
+# parts +3.2 %; pending phone measurement). --fnlevel-inline-callees N changes
+# N, --no-fnlevel-inline-callees turns it off.
+FNLEVEL_INLINE_CALLEES = 64
 FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
 # 0.2.7: CoDSP uses every swept unit except its C/C++ library (>= 0x51a800, a
 # unit there broke std::string during save loading), plus the verified hot CRT
