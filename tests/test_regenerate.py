@@ -165,6 +165,8 @@ class RegenerateTests(unittest.TestCase):
     def test_fnlevel_batches_honour_the_exclusions(self):
         crt = set(regenerate.read_hex_list(regenerate.ABI_EXCLUDE))
         self.assertTrue(crt)
+        # flag carriers of the C math functions (abi_flags_check.py --carriers): the 2026-12-22 save-load crash
+        self.assertLessEqual({"52e53d", "52e610", "52e62d", "52f8a5", "52f8e8", "20085798", "3004e8d8", "40028588"}, crt)
         with tempfile.TemporaryDirectory() as tmp:
             listing = Path(tmp) / "fnlevel_all_codsp.txt"
             some = sorted(crt)[0]
