@@ -22,7 +22,7 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
-## Versión 0.2.8 (preparada el 2026-12-25, sin publicar)
+## Versión 0.2.8 (2026-12-25)
 
 - Actualización comprobada en el TECNO: 0.2.7 oficial → 0.2.8 encima, `files/profile/main` idéntico (SHA) tras instalar; misma clave.
 - Una pasada por versión, cámara girando al principio de la misión: Stalingrado 40,1 → 60,0 FPS (24,2 → 15,7 ms de CPU), entrenamiento 51,6 → 60,0 (16,0 → 13,5 ms).
@@ -53,4 +53,4 @@ Actualizado: 2026-12-25.
 - A/B/A/B completo de la combinación de la 0.2.5 y partida larga (movimiento, combate, guardar/cargar).
 - `gamex86`/`cgamex86` con vstack + vcache + poda: repetir la criba. La primera falló el control de escena porque se tocó el teléfono.
 - Llamadas indirectas (CALLIND) por un helper del runtime.
-- Responder los issues: #1, #2, #4 y #5 quedan resueltos o documentados. Siguen abiertos #3 (mando) y #6 (United Offensive, no planeado).
+- Responder los issues: #1, #2, #4 y #5 quedan resueltos o documentados. #3 (mando) cerrado; sigue abierto #6 (United Offensive, lo siguiente según el ROADMAP §5).

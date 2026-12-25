@@ -42,8 +42,8 @@ CallofRecomp is an independent, open-source project focused on bringing the sing
 | --- | :---: | --- |
 | **Static recompilation pipeline** | `██████████` 100% | ✅ All 4 PC 1.5 modules (`CoDSP`, `gamex86`, `cgamex86`, `uix86`) translated & running natively |
 | **Menus, loading & saves** | `█████████░` 90% | ✅ Original menus, map loading, manual save/load & thumbnails verified on real hardware |
-| **60 FPS on modest phones** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.7:** Heavy training **11.5 → 51 FPS** (`17.1 ms/frame`); Stalingrad **~40 FPS** (`24.3 ms/frame`) on Helio G85 |
-| **Controls & launcher UX** | `████████░░` 80% | ✅ RetroTouch layout editor, EN/ES launcher, web packager · ✅ v0.2.7: FPS counter, app icon, log export & gamepad support (remapping, menu navigation) |
+| **60 FPS on modest phones** | `████████░░` 85% | 🔄 **v0.2.8:** heavy training and Stalingrad at **60 FPS** (`14.2` and `15.7 ms/frame`) on Helio G85; the heaviest fights (Red Square) still run at **45–54 FPS** |
+| **Controls & launcher UX** | `████████░░` 80% | ✅ RetroTouch layout editor, EN/ES launcher, web packager · ✅ v0.2.7: FPS counter, app icon, log export & gamepad support (remapping, menu navigation) · ✅ v0.2.8: new touch layout, unstretched menus & HUD, loading screen with real progress |
 | **Full campaign verification** | `████░░░░░░` 40% | 🔄 Pre-release build — full end-to-end campaign playthroughs & 20:9 screen-scaling edge cases still being tested |
 
 <details>
@@ -53,8 +53,10 @@ CallofRecomp is an independent, open-source project focused on bringing the sing
 | --- | :---: | :---: | --- |
 | **v0.2.4** (baseline) | `11.5 FPS` (85 ms) | — | Initial Android public release (~22 FPS in light training) |
 | **v0.2.5** | `40.3–44.6 FPS` | `17.7–24.8 FPS` | Virtual x87 stack + value cache + entry pruning |
-| **v0.2.6** (current) | **`51.0 FPS`** (`18.0 ms`) | **`35.9 FPS`** (`27.1 ms`) | `double` x87 slots + 37 function-level hot CoDSP functions |
-| **Target** | **`60 FPS`** (`≤ 16.7 ms`) | **`60 FPS`** (`≤ 16.7 ms`) | Extending hot-function optimization across all 4 modules |
+| **v0.2.6** | `51.0 FPS` (`18.0 ms`) | `35.9 FPS` (`27.1 ms`) | `double` x87 slots + 37 function-level hot CoDSP functions |
+| **v0.2.7** | `51 FPS` (`17.1 ms`) | `40.1 FPS` (`24.2 ms`) | Nearly all of CoDSP translated function by function |
+| **v0.2.8** (current) | **`60.0 FPS`** (`14.2 ms`) | **`60.0 FPS`** (`15.7 ms`) | All modules function by function, direct calls, native hot loops, exact frame pacing |
+| **Target** | **`60 FPS`** (`≤ 16.7 ms`) | **`60 FPS`** (`≤ 16.7 ms`) | Next: hold it in the heaviest fights too |
 
 </details>
 
@@ -203,8 +205,8 @@ Proyecto independiente y de código abierto centrado en llevar la campaña de un
 | --- | :---: | --- |
 | **Pipeline de recompilación estática** | `██████████` 100% | ✅ Los 4 módulos de PC 1.5 (`CoDSP`, `gamex86`, `cgamex86`, `uix86`) traducidos y corriendo de forma nativa |
 | **Menús, carga y guardados** | `█████████░` 90% | ✅ Menús originales, carga de mapas, guardado manual y miniaturas verificados en teléfono real |
-| **60 FPS en teléfonos modestos** | `████████░░` 85% | 🔄 **v0.2.4 → v0.2.7:** Entrenamiento pesado **11,5 → 51 FPS** (`17,1 ms/frame`); Stalingrado **~40 FPS** (`24,3 ms/frame`) en Helio G85 |
-| **Controles y UX del lanzador** | `████████░░` 80% | ✅ Editor táctil RetroTouch, lanzador ES/EN, empaquetador web · ✅ v0.2.7: contador de FPS, icono propio, exportar logs y soporte de mando (reasignación, navegación de menús) |
+| **60 FPS en teléfonos modestos** | `████████░░` 85% | 🔄 **v0.2.8:** entrenamiento pesado y Stalingrado a **60 FPS** (`14,2` y `15,7 ms/frame`) en Helio G85; los combates más cargados (Plaza Roja) siguen entre **45 y 54 FPS** |
+| **Controles y UX del lanzador** | `████████░░` 80% | ✅ Editor táctil RetroTouch, lanzador ES/EN, empaquetador web · ✅ v0.2.7: contador de FPS, icono propio, exportar logs y soporte de mando (reasignación, navegación de menús) · ✅ v0.2.8: nueva distribución táctil, menús e indicadores sin estirar, pantalla de carga con avance real |
 | **Verificación completa de campaña** | `████░░░░░░` 40% | 🔄 Versión de prueba — faltan pruebas completas de principio a fin de la campaña y casos de escalado en pantallas 20:9 |
 
 <details>
@@ -214,8 +216,10 @@ Proyecto independiente y de código abierto centrado en llevar la campaña de un
 | --- | :---: | :---: | --- |
 | **v0.2.4** (base) | `11,5 FPS` (85 ms) | — | Primer release público estable (~22 FPS en entrenamiento ligero) |
 | **v0.2.5** | `40,3–44,6 FPS` | `17,7–24,8 FPS` | Pila x87 virtual + caché de valores + poda de entradas |
-| **v0.2.6** (actual) | **`51,0 FPS`** (`18,0 ms`) | **`35,9 FPS`** (`27,1 ms`) | Slots x87 en `double` + 37 funciones calientes de CoDSP a nivel de función |
-| **Meta** | **`60 FPS`** (`≤ 16,7 ms`) | **`60 FPS`** (`≤ 16,7 ms`) | Extender optimizaciones por función al resto de módulos |
+| **v0.2.6** | `51,0 FPS` (`18,0 ms`) | `35,9 FPS` (`27,1 ms`) | Slots x87 en `double` + 37 funciones calientes de CoDSP a nivel de función |
+| **v0.2.7** | `51 FPS` (`17,1 ms`) | `40,1 FPS` (`24,2 ms`) | Casi todo CoDSP traducido función por función |
+| **v0.2.8** (actual) | **`60,0 FPS`** (`14,2 ms`) | **`60,0 FPS`** (`15,7 ms`) | Todos los módulos función por función, llamadas directas, bucles calientes nativos y ritmo de fotogramas exacto |
+| **Meta** | **`60 FPS`** (`≤ 16,7 ms`) | **`60 FPS`** (`≤ 16,7 ms`) | Siguiente: mantenerlos también en los combates más cargados |
 
 </details>
 
