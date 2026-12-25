@@ -1,10 +1,12 @@
 # Estado del proyecto
 
-Actualizado: 2026-12-20.
+Actualizado: 2026-12-25.
 
 ## Objetivo vigente
 
 **Call of Duty 1.5 jugable a 60 FPS en teléfonos modestos.** El teléfono de referencia es el TECNO CK6n (Helio G85, Mali-G52). La APK 0.2.4 da ≈ 22 FPS con ≈ 44 ms de CPU por frame. Dónde investigar y en qué orden: [ROADMAP](ROADMAP.md).
+
+**2026-12-25, TECNO, cámara girando (`android_mapbench.py --spin`, 25–30 s al principio de cada misión):** Stalingrado 59,9 FPS / 15,7 ms, entrenamiento 60,0 / 13,3, Brecourt 60,0 / 13,4, Hurtgen 60,0 / 13,2, Pegasus de día 60,0 / 14,0, Plaza Roja 60,0 (p10 56,6) / 14,8, Burnville 59,6 / 14,7. **Falta:** el combate cargado de la Plaza Roja (autoguardado `redsquare-1`) baja a 52–58 FPS con 16,5–18 ms. `--crt-rounding` (arreglo de `floor`) sigue apagado, sin probar en el teléfono.
 
 **2026-12-20:** la pila x87 virtual con vcache (`pcode2c --x87-virtual-stack --x87-value-cache`) **dobla los FPS**: 21,4 → 42,2 FPS y 45,1 → 22,9 ms de CPU por frame, en un A/B/A/B válido con imagen idéntica. Falta probar el juego más allá de la escena fija antes de activarla por defecto. Sumándole la poda de entradas (`--fast-entry-chunks`, 31 chunks) llega a **47,0 FPS y 20,4 ms**: +11 % en otro A/B/A/B válido. Para 60 FPS quedan ≈ 3,7 ms por frame en la escena ligera. Escena pesada (`.local/fixtures/tecno-heavy/`: cuerpo a tierra bajo el alambre con fuego de ametralladora): **base 11,5 FPS / 85 ms → mejor actual 37,4 FPS / 26 ms (×3,2)**. El runner restaura el perfil de escena (config + partida) antes de cada fase (`--scene-profile`).
 

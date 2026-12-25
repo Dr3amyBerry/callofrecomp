@@ -182,8 +182,9 @@ class RegenerateTests(unittest.TestCase):
             _, off = regenerate.fnlevel_batches("codsp", listing, False, True)
             self.assertEqual(off, set(units))
 
-    def test_crt_units_are_opt_in(self):
-        self.assertIsNone(self._parse()["fnlevel_crt"])
+    def test_crt_units_are_default(self):
+        self.assertEqual(self._parse()["fnlevel_crt"], [])
+        self.assertIsNone(self._parse("--no-fnlevel-crt")["fnlevel_crt"])
         self.assertEqual(self._parse("--fnlevel-crt")["fnlevel_crt"], [])
         self.assertEqual(self._parse("--fnlevel-crt", "codsp")["fnlevel_crt"], ["codsp"])
         self.assertEqual(regenerate.crt_lists(None), {})
@@ -204,12 +205,12 @@ class RegenerateTests(unittest.TestCase):
             self.assertEqual(with_crt, units + extra)
             self.assertEqual(set(extra) & excluded, carriers)
 
-    def test_self_calls_and_pointer_starts_are_opt_in(self):
+    def test_self_calls_and_pointer_starts_are_default(self):
         codsp = regenerate.DEFAULT_PCODE2C_ARGS["codsp"]
-        self.assertFalse(self._parse()["fnlevel_self_calls"])
-        self.assertTrue(self._parse("--fnlevel-self-calls")["fnlevel_self_calls"])
-        self.assertFalse(self._parse()["fnlevel_starts"])
-        self.assertTrue(self._parse("--fnlevel-starts")["fnlevel_starts"])
+        self.assertTrue(self._parse()["fnlevel_self_calls"])
+        self.assertFalse(self._parse("--no-fnlevel-self-calls")["fnlevel_self_calls"])
+        self.assertTrue(self._parse()["fnlevel_starts"])
+        self.assertFalse(self._parse("--no-fnlevel-starts")["fnlevel_starts"])
         units, target = Path("u.txt"), regenerate.ENGINE_CALLS["gamex86"]
         default = regenerate.fnlevel_patch_args(codsp, True, True, units, True, True, chunks=True)
         both = regenerate.fnlevel_patch_args(codsp, True, True, units, True, True, chunks=True, self_calls=True,

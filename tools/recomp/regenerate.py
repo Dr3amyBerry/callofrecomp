@@ -143,14 +143,14 @@ FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 # Bisect with --fnlevel-list gamex86=analysis/fnlevel_hot_gamex86.txt.
 FNLEVEL_FUNCTIONS['gamex86'] = ROOT / 'analysis/fnlevel_main_gamex86.txt'
 FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
-# --fnlevel-crt (off by default, pending phone measurement): hot C runtime
+# --fnlevel-crt (default since 2026-12-25; off: --no-fnlevel-crt): hot C runtime
 # functions of each module. All: __getptd, sqrt (three of its functions pass ZF,
 # so ABI_EXCLUDE builds them without ABI flags) and the /GS check. CoDSP and
 # gamex86: __chkstk; CoDSP: tolower, rand; gamex86: atan2 (0x20085a8c and
 # 0x20085ae5 are its cases, reached through a table), stricmp, isdigit, isspace;
 # cgamex86: atof.
 FNLEVEL_CRT = {m: ROOT / f'analysis/fnlevel_crt_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
-# --fnlevel-starts (off by default, pending phone measurement): functions that
+# --fnlevel-starts (default since 2026-12-25; off: --no-fnlevel-starts): functions that
 # Ghidra left inside the range of another one and that the game only reaches
 # through pointers (syscall trampoline and dispatchers of the DLLs, script and
 # menu command tables), so they were entries in the middle of another unit:
@@ -287,10 +287,13 @@ def main(argv: list[str] | None = None) -> int:
                         help='bisecting: comma list of modules that use the swept lists (others keep the hot lists)')
     parser.add_argument('--fnlevel-list', action='append', default=[], metavar='MODULE=FILE',
                         help='bisecting: use this comma-separated function list for MODULE (no-ABI exclusions still apply)')
-    parser.add_argument('--fnlevel-crt', nargs='*', choices=sorted(FNLEVEL_CRT), metavar='MODULE',
+    parser.add_argument('--fnlevel-crt', nargs='*', default=[], choices=sorted(FNLEVEL_CRT), metavar='MODULE',
                         help='also the hot C runtime functions of analysis/fnlevel_crt_<module>.txt as units, in the '
-                             'given modules or, without a list, in all that have one (off by default until measured '
-                             'on the phone)')
+                             'given modules or, without a list, in all that have one (the default)')
+    parser.add_argument('--no-fnlevel-crt', dest='fnlevel_crt', action='store_const', const=None,
+                        help='the C runtime of every module stays chunk code')
+    # Default since 2026-12-25 with --fnlevel-starts and --fnlevel-crt. TECNO, Stalingrad: CPU -3 % (A/B/A/B),
+    # dispatcher and chunk code 24 % -> 2 % of the game thread; continue, die, level changes checked.
     parser.add_argument('--crt-rounding', action='store_true',
                         help='floor, ceil and modf of the four modules round down/up/toward zero as in the original '
                              'instead of to nearest (pcode2c --x87-rounding-control; off by default until checked '
@@ -323,15 +326,14 @@ def main(argv: list[str] | None = None) -> int:
                         help='CALLIND/BRANCHIND/jumps of units to a PC that starts no unit of their module (other '
                              'modules, library code) leave through the dispatcher (the default runs that chunk '
                              'nested: fnlevel.py --chunk-calls)')
-    parser.add_argument('--fnlevel-self-calls', action='store_true',
+    parser.add_argument('--fnlevel-self-calls', action=argparse.BooleanOptionalAction, default=True,
                         help='a CALL of a unit to one of its own entries (recursion) calls the unit again, so the '
                              'RET returns to its C caller (fnlevel.py --self-calls); without it every such RET '
-                             'unwinds the whole call chain into the dispatcher (off by default until measured on '
-                             'the phone)')
-    parser.add_argument('--fnlevel-starts', action='store_true',
+                             'unwinds the whole call chain into the dispatcher (default)')
+    parser.add_argument('--fnlevel-starts', action=argparse.BooleanOptionalAction, default=True,
                         help='also the functions of analysis/fnlevel_starts_<module>.txt as units (undeclared function '
                              'starts reached through pointers, the DLL syscall path among them), and the units of '
-                             'the game DLLs call those of the engine directly (off by default until measured on the phone)')
+                             'the game DLLs call those of the engine directly (default)')
     parser.add_argument('--fnlevel-inline-callees', type=int, default=FNLEVEL_INLINE_CALLEES, metavar='N',
                         help='CALLs between fnlevel units to a callee of at most N instructions run a p-code copy '
                              f'of it in the caller (fnlevel.py --inline-callees; default {FNLEVEL_INLINE_CALLEES})')
