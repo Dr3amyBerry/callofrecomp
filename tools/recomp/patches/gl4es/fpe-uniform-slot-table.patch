@@ -1,0 +1,268 @@
+diff --git a/src/gl/fpe.c b/src/gl/fpe.c
+index 507d74b..d56d972 100644
+--- a/src/gl/fpe.c
++++ b/src/gl/fpe.c
+@@ -1096,6 +1096,177 @@ int fpe_gettexture(int TMU) {
+     return target;
+ }
+ 
++// callofrecomp: fast no-op path for the builtin uniform uploads below.
++// realize_glenv offers every builtin uniform of the program to GoUniform* on
++// every draw; most values are unchanged, and GoUniform* then only finds the
++// uniform in the hash (kh_get), checks its type and compares the new value
++// with the program's uniform cache before calling noerrorShim(). cr_GoUniform*
++// do the same checks and the same bitwise compare inline, with the uniform_t
++// taken from program_t.cr_memo.slot (a memo of the hash, filled here and
++// cleared by clear_program() when the uniforms are freed). Only when every
++// check passes and the value is identical do they return after noerrorShim(),
++// exactly what GoUniform* would do; in any other case (absent uniform, wrong
++// type/size/count, changed value, transpose) they call GoUniform* itself,
++// which redoes everything from the start. No state other than the memo is
++// touched before that call, so the result is identical by construction.
++static inline uniform_t *cr_uniform_lookup(program_t *glprogram, GLint location) {
++    uniform_t *m;
++    if ((unsigned)location < CR_UNIFORM_SLOTS && (m = glprogram->cr_memo.slot[location]))
++        return m;
++    khint_t k = kh_get(uniformlist, glprogram->uniform, location);
++    if (k == kh_end(glprogram->uniform))
++        return NULL;
++    m = kh_value(glprogram->uniform, k);
++    if ((unsigned)location < CR_UNIFORM_SLOTS)
++        glprogram->cr_memo.slot[location] = m;
++    return m;
++}
++// Same results as n_uniform(), is_uniform_float() and is_uniform_int() (uniform.c).
++static inline int cr_n_uniform(GLenum type) {
++    switch (type) {
++        case GL_FLOAT: case GL_INT: case GL_BOOL: case GL_SAMPLER_2D: case GL_SAMPLER_CUBE:
++            return 1;
++        case GL_FLOAT_VEC2: case GL_INT_VEC2: case GL_BOOL_VEC2:
++            return 2;
++        case GL_FLOAT_VEC3: case GL_INT_VEC3: case GL_BOOL_VEC3:
++            return 3;
++        case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_BOOL_VEC4:
++            return 4;
++    }
++    return 0;
++}
++static inline int cr_is_uniform_float(GLenum type) {
++    switch (type) {
++        case GL_FLOAT: case GL_FLOAT_VEC2: case GL_FLOAT_VEC3: case GL_FLOAT_VEC4:
++        case GL_FLOAT_MAT2: case GL_FLOAT_MAT3: case GL_FLOAT_MAT4:
++            return 1;
++    }
++    return 0;
++}
++static inline int cr_is_uniform_int(GLenum type) {
++    switch (type) {
++        case GL_INT: case GL_INT_VEC2: case GL_INT_VEC3: case GL_INT_VEC4:
++        case GL_BOOL: case GL_BOOL_VEC2: case GL_BOOL_VEC3: case GL_BOOL_VEC4:
++        case GL_SAMPLER_2D: case GL_SAMPLER_CUBE:
++            return 1;
++    }
++    return 0;
++}
++// Bitwise equality of rsize bytes (rsize is a multiple of 4): memcmp(...)==0.
++static inline int cr_uniform_same(const void *cache, const void *value, int rsize) {
++    const unsigned char *a = (const unsigned char*)cache, *b = (const unsigned char*)value;
++    for (int i = 0; i < rsize; i += 4) {
++        uint32_t x, y;
++        memcpy(&x, a + i, 4);
++        memcpy(&y, b + i, 4);
++        if (x != y)
++            return 0;
++    }
++    return 1;
++}
++// (fv has ~50 call sites: the -1 test stays inline, the rest is one copy)
++static __attribute__((noinline)) void cr_GoUniformfv_located(program_t *glprogram, GLint location, int size, int count, const GLfloat *value) {
++    uniform_t *m;
++    if(count>=0 && (m = cr_uniform_lookup(glprogram, location))
++        && size==cr_n_uniform(m->type) && cr_is_uniform_float(m->type) && count<=m->size
++        && cr_uniform_same((char*)glprogram->cache.cache + m->cache_offs, value, (int)(sizeof(GLfloat)*size*count))) {
++        noerrorShim();
++        return;
++    }
++    GoUniformfv(glprogram, location, size, count, value);
++}
++static inline __attribute__((always_inline)) void cr_GoUniformfv(program_t *glprogram, GLint location, int size, int count, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    cr_GoUniformfv_located(glprogram, location, size, count, value);
++}
++static inline void cr_GoUniformiv(program_t *glprogram, GLint location, int size, int count, const GLint *value) {
++    if(location==-1) { noerrorShim(); return; }
++    uniform_t *m;
++    if(count>=0 && (m = cr_uniform_lookup(glprogram, location))
++        && size==cr_n_uniform(m->type) && cr_is_uniform_int(m->type) && count<=m->size
++        && cr_uniform_same((char*)glprogram->cache.cache + m->cache_offs, value, (int)(sizeof(GLint)*size*count))) {
++        noerrorShim();
++        return;
++    }
++    GoUniformiv(glprogram, location, size, count, value);
++}
++static inline void cr_GoUniformMatrix3fv(program_t *glprogram, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    uniform_t *m;
++    if(!transpose && count>=0 && (m = cr_uniform_lookup(glprogram, location))
++        && m->type==GL_FLOAT_MAT3 && count<=m->size
++        && cr_uniform_same((char*)glprogram->cache.cache + m->cache_offs, value, (int)(sizeof(GLfloat)*3*3*count))) {
++        noerrorShim();
++        return;
++    }
++    GoUniformMatrix3fv(glprogram, location, count, transpose, value);
++}
++static inline void cr_GoUniformMatrix4fv(program_t *glprogram, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) {
++    if(location==-1) { noerrorShim(); return; }
++    uniform_t *m;
++    if(!transpose && count>=0 && (m = cr_uniform_lookup(glprogram, location))
++        && m->type==GL_FLOAT_MAT4 && count<=m->size
++        && cr_uniform_same((char*)glprogram->cache.cache + m->cache_offs, value, (int)(sizeof(GLfloat)*4*4*count))) {
++        noerrorShim();
++        return;
++    }
++    GoUniformMatrix4fv(glprogram, location, count, transpose, value);
++}
++// Same result as GetUniformi() (uniform.c).
++static inline int cr_GetUniformi(program_t *glprogram, GLint location) {
++    if(location==-1) { noerrorShim(); return 0; }
++    uniform_t *m = cr_uniform_lookup(glprogram, location);
++    if(!m) return 0;
++    GLint ret;
++    memcpy(&ret, (char*)glprogram->cache.cache + m->cache_offs, sizeof(GLint));
++    return ret;
++}
++// Per-link counts of the per-texture-unit builtin loops below (locations only
++// change in fill_program(), after clear_program() has zeroed cr_memo).
++static void cr_memo_loops(program_t *glprogram) {
++    cr_program_memo_t *c = &glprogram->cr_memo;
++    c->texmat_any = 0;
++    for (int i=MAT_T0; i<=MAT_T15_IT; i++)
++        if(glprogram->builtin_matrix[i]!=-1) c->texmat_any = 1;
++    c->texenv_n = c->texgen_n = c->texsampler_n = 0;
++    for (int i=0; i<hardext.maxtex; i++) {
++        if(glprogram->builtin_texenvcolor[i]!=-1 || glprogram->builtin_texenvrgbscale[i]!=-1
++            || glprogram->builtin_texenvalphascale[i]!=-1)
++            c->texenv_n = i+1;
++        for (int j=0; j<4; j++)
++            if(glprogram->builtin_eye[j][i]!=-1 || glprogram->builtin_obj[j][i]!=-1)
++                c->texgen_n = i+1;
++        if(glprogram->builtin_texsampler[i]!=-1)
++            c->texsampler_n = i+1;
++    }
++    c->known = 1;
++}
++// Number of units a per-unit builtin loop must visit. Every GoUniform* call
++// ends with exactly one shim update (noerrorShim, errorShim or errorGL), and a
++// noerrorShim() that follows any of them is a no-op (gl4es.h: it only sets
++// type_error=1 when type_error!=0 and shim_error==GL_NO_ERROR, which none of
++// the three leaves behind). So the calls of the units past `last` (location -1,
++// i.e. a bare noerrorShim) change nothing once the loop has made one call; if
++// the loop would make only such calls, one noerrorShim() is their whole effect.
++enum { CR_LOOP_TEXENV, CR_LOOP_TEXGEN, CR_LOOP_TEXSAMPLER };
++static inline int cr_loop_count(program_t *glprogram, int loop) {
++    if(!glprogram->cr_memo.known) cr_memo_loops(glprogram);
++    const cr_program_memo_t *c = &glprogram->cr_memo;
++    int last = (loop==CR_LOOP_TEXENV)?c->texenv_n:(loop==CR_LOOP_TEXGEN)?c->texgen_n:c->texsampler_n;
++    if(!last && hardext.maxtex>0)
++        noerrorShim();
++    return last;
++}
++#undef GoUniformfv
++#undef GoUniformiv
++#undef GoUniformMatrix3fv
++#undef GoUniformMatrix4fv
++#define GoUniformfv cr_GoUniformfv
++#define GoUniformiv cr_GoUniformiv
++#define GoUniformMatrix3fv cr_GoUniformMatrix3fv
++#define GoUniformMatrix4fv cr_GoUniformMatrix4fv
++#define GetUniformi cr_GetUniformi
++
+ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch) {
+     // the handling of GL_BGRA size of GL_DOUBLE using 1 scratch in not ideal, and a waste when dealing with Buffers
+     // TODO: have the scratch buffer part of the VBO, and tag it dirty when buffer is changed (or always dirty for VBO 0)
+@@ -1276,6 +1447,9 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+             }
+         }
+         //Texture matrices
++        // callofrecomp: the loop does nothing when every location is -1
++        if(!glprogram->cr_memo.known) cr_memo_loops(glprogram);
++        if(glprogram->cr_memo.texmat_any)
+         for (int i=0; i<MAX_TEX; i++) {
+             if(glprogram->builtin_matrix[MAT_T0+i*4]!=-1 || glprogram->builtin_matrix[MAT_T0_I+i*4]!=-1
+                 || glprogram->builtin_matrix[MAT_T0_T+i*4]!=-1 || glprogram->builtin_matrix[MAT_T0_IT+i*4]!=-1)
+@@ -1412,7 +1586,10 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+     // texenv
+     if(glprogram->has_builtin_texenv)
+     {
+-        for (int i=0; i<hardext.maxtex; i++) {
++        // callofrecomp: units past the last real location only produce
++        // noerrorShim() calls (location -1); see cr_loop_count().
++        int n = cr_loop_count(glprogram, CR_LOOP_TEXENV);
++        for (int i=0; i<n; i++) {
+             GoUniformfv(glprogram, glprogram->builtin_texenvcolor[i], 4, 1, glstate->texenv[i].env.color);
+             // specific FPE
+             GoUniformfv(glprogram, glprogram->builtin_texenvrgbscale[i], 1, 1, &glstate->texenv[i].env.rgb_scale);
+@@ -1422,7 +1599,8 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+     // texgen
+     if(glprogram->has_builtin_texgen)
+     {
+-        for (int i=0; i<hardext.maxtex; i++) {
++        int n = cr_loop_count(glprogram, CR_LOOP_TEXGEN);  // callofrecomp
++        for (int i=0; i<n; i++) {
+             GoUniformfv(glprogram, glprogram->builtin_eye[0][i], 4, 1, glstate->texgen[i].S_E);
+             GoUniformfv(glprogram, glprogram->builtin_eye[1][i], 4, 1, glstate->texgen[i].T_E);
+             GoUniformfv(glprogram, glprogram->builtin_eye[2][i], 4, 1, glstate->texgen[i].R_E);
+@@ -1441,7 +1619,8 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+     }
+     if(glprogram->has_builtin_texsampler)
+     {
+-        for (int i=0; i<hardext.maxtex; i++)
++        int n = cr_loop_count(glprogram, CR_LOOP_TEXSAMPLER);  // callofrecomp
++        for (int i=0; i<n; i++)
+             GoUniformiv(glprogram, glprogram->builtin_texsampler[i], 1, 1, &i); // very basic stuff here, but sampler needs to be a uniform...
+     }
+     if(glprogram->has_builtin_texadjust)
+diff --git a/src/gl/program.c b/src/gl/program.c
+index 2eaeb02..fefddc6 100644
+--- a/src/gl/program.c
++++ b/src/gl/program.c
+@@ -521,6 +521,8 @@ static void clear_program(program_t *glprogram)
+             kh_del(uniformlist, glprogram->uniform, k);
+         )
+     }
++    // callofrecomp: the uniform_t and locations memoized by realize_glenv are gone
++    memset(&glprogram->cr_memo, 0, sizeof(glprogram->cr_memo));
+     glprogram->cache.size = 0;  // reset cache buffer
+ }
+ 
+diff --git a/src/gl/program.h b/src/gl/program.h
+index a788da4..76b3098 100644
+--- a/src/gl/program.h
++++ b/src/gl/program.h
+@@ -116,6 +116,16 @@ typedef struct {
+ } uniform_t;
+ 
+ KHASH_MAP_DECLARE_INT(uniformlist, uniform_t *);
++// callofrecomp: per-program memo used by realize_glenv (fpe.c).
++#define CR_UNIFORM_SLOTS 64
++typedef struct {
++    uniform_t *slot[CR_UNIFORM_SLOTS]; // location -> uniform_t* of the hash (NULL: ask the hash)
++    int known;          // the counts below are valid for the current link
++    int texmat_any;     // some builtin_matrix[MAT_T0..MAT_T15_IT] != -1
++    int texenv_n;       // 1 + last unit with a texenv color/rgbscale/alphascale location (0: none)
++    int texgen_n;       // 1 + last unit with a texgen eye/obj plane location (0: none)
++    int texsampler_n;   // 1 + last unit with a builtin_texsampler location (0: none)
++} cr_program_memo_t;
+ 
+ typedef struct {
+     void*           cache;  // buffer of the uniform size
+@@ -276,6 +286,9 @@ typedef struct {
+     GLint                           samplersCube[MAX_TEX];
+     // that will be an fpe_cache_t*
+     void*                           fpe_cache;
++    // callofrecomp: memo for realize_glenv (fpe.c), zeroed by clear_program()
++    // whenever the uniforms are freed (calloc/memset zero it at creation).
++    cr_program_memo_t               cr_memo;
+ } program_t;
+ 
+ KHASH_MAP_DECLARE_INT(programlist, program_t *);

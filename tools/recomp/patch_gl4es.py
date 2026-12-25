@@ -4,7 +4,8 @@
 1. Normalization patch (always): only the exact upstream array.c or its exact
    patched form is accepted. Revert using git apply --reverse with PATCH_FILE.
 2. Per-draw CPU fast paths (patches/gl4es/*.patch, on by default): each one is
-   pixel-identical by construction and touches one file. --fastpath selects
+   pixel-identical by construction and touches the file(s) listed for it
+   (patches on the same file change disjoint regions). --fastpath selects
    them: 'all', 'none' or a comma list of names; unselected ones are reverted,
    so switching back and forth works on the same checkout. Any file that is
    neither upstream nor exactly patched makes the run fail before writing.
@@ -17,7 +18,7 @@ PINNED_REVISION = 'ec16bedd8819c475326f4f1a3063772c6d986e06'
 PATCH_FILE = Path(__file__).resolve().parent / 'patches/gl4es-array-normalization.patch'
 TARGET = 'src/gl/array.c'
 FASTPATH_DIR = Path(__file__).resolve().parent / 'patches/gl4es'
-# name -> the single file it changes (patch files are LF; CRLF checkouts are matched).
+# name -> the file(s) it changes (patch files are LF; CRLF checkouts are matched).
 FASTPATH_PATCHES = {
     'loader-plain-static-once': 'src/gl/loader.h',
     'uniform-inline-cache-compare': 'src/gl/uniform.c',
@@ -29,7 +30,17 @@ FASTPATH_PATCHES = {
     # per draw, compiled in only with CODRECOMP_MEMCPY_STATS (--memcpy-stats);
     # without it drawing.c builds to the same object as upstream (#line kept).
     'client-array-copy-stats': 'src/gl/drawing.c',
+    # realize_glenv: unchanged builtin uniform uploads return inline (uniform_t
+    # memoized per program instead of the hash lookup) and the per-texture-unit
+    # loops stop after the program's last real location. Needs the program_t
+    # field and its reset in clear_program(), hence three files.
+    'fpe-uniform-slot-table': ('src/gl/program.h', 'src/gl/program.c', 'src/gl/fpe.c'),
 }
+
+
+def fastpath_files(name):
+    files = FASTPATH_PATCHES[name]
+    return (files,) if isinstance(files, str) else tuple(files)
 
 
 def git(root, *args, check=True, input=None):
@@ -95,7 +106,11 @@ def fastpath_names(spec):
 
 def fastpath_bytes(root, name):
     patch = (FASTPATH_DIR / f'{name}.patch').read_bytes().replace(b'\r\n', b'\n')
-    if b'\r\n' in (Path(root) / FASTPATH_PATCHES[name]).read_bytes():
+    crlf = {b'\r\n' in (Path(root) / path).read_bytes() for path in fastpath_files(name)}
+    if len(crlf) != 1:
+        raise RuntimeError(f'GL4ES fast path {name}: mixed line endings in '
+                           f'{", ".join(fastpath_files(name))}')
+    if crlf.pop():
         patch = patch.replace(b'\n', b'\r\n')
     return patch
 
@@ -107,7 +122,7 @@ def fastpath_state(root, name):
         return 'applied'
     if not git(root, 'apply', '--check', '-', check=False, input=patch).returncode:
         return 'clean'
-    raise RuntimeError(f'GL4ES {FASTPATH_PATCHES[name]} is neither upstream nor patched '
+    raise RuntimeError(f'GL4ES {", ".join(fastpath_files(name))} is neither upstream nor patched '
                        f'by {name}; refusing to touch it')
 
 

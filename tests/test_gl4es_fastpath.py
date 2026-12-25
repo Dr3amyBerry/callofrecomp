@@ -67,7 +67,8 @@ class FastPathPatchTests(unittest.TestCase):
     def setUpClass(cls):
         cls.module = load_module()
         cls.originals = {path: upstream_file(cls.module, path)
-                         for path in cls.module.FASTPATH_PATCHES.values()}
+                         for name in cls.module.FASTPATH_PATCHES
+                         for path in cls.module.fastpath_files(name)}
 
     def fixture(self, root, crlf=False):
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
@@ -175,7 +176,8 @@ class FastPathPatchTests(unittest.TestCase):
                               statements)
             self.assertIsNotNone(first, name)
         fpe = self.patched_sources()['src/gl/fpe.c']
-        self.assertEqual(fpe.count('if(location==-1) { noerrorShim(); return; }'), 5)
+        # 5 fpe_GoUniform* guards + 4 cr_GoUniform* fast paths (fpe-uniform-slot-table)
+        self.assertEqual(fpe.count('if(location==-1) { noerrorShim(); return; }'), 9)
 
     def test_uniform_cache_compare_matches_memcmp(self):
         compiler = host_compiler()
@@ -304,6 +306,274 @@ int main(void) {
         include = [f'-I{UPSTREAM / p}' for p in ('include', 'src', 'src/gl', 'src/util', 'src/glx')]
         self.run_c(compiler, harness, ['-DNOX11', '-DNOEGL', *include])
 
+    def test_slot_table_is_cleared_with_the_uniforms(self):
+        # The memo holds uniform_t pointers: clear_program() frees them, so the
+        # memo must be zeroed right there, and program_t gets it zeroed at
+        # creation (calloc) and on re-creation (memset).
+        sources = self.patched_sources()
+        program_c = sources['src/gl/program.c']
+        clear = function_text(program_c, 'static void clear_program(program_t *glprogram)')
+        free_at = clear.index('free(m->name); free(m);')
+        reset_at = clear.index('memset(&glprogram->cr_memo, 0, sizeof(glprogram->cr_memo));')
+        self.assertLess(free_at, reset_at)
+        self.assertIn('(program_t*)calloc(1, sizeof(program_t))', program_c)
+        self.assertIn('memset(glprogram, 0, sizeof(program_t));', program_c)
+        # Every fill_program() (where uniforms and builtin locations are made)
+        # comes right after a clear_program().
+        kinds = [m.group(1) for m in re.finditer(r'\n\s*(clear|fill)_program\(glprogram\);', program_c)]
+        self.assertEqual(kinds, ['clear', 'fill', 'clear', 'fill'])
+        self.assertIn('cr_program_memo_t               cr_memo;', sources['src/gl/program.h'])
+        fpe = sources['src/gl/fpe.c']
+        # realize_glenv is the only user of the redirected GoUniform*/GetUniformi.
+        after = fpe[fpe.index('#define GetUniformi cr_GetUniformi'):]
+        self.assertEqual(after.count('void realize_glenv('), 1)
+        tail = after[after.index('void realize_glenv('):]
+        tail = tail[len(function_text(tail, 'void realize_glenv(')):]
+        self.assertIsNone(re.search(r'\bGoUniform|\bGetUniformi\b', tail))
+
+    def uniform_harness_parts(self):
+        sources = self.patched_sources()
+        uniform, fpe = sources['src/gl/uniform.c'], sources['src/gl/fpe.c']
+        gl4es_h = subprocess.check_output(
+            ['git', '-C', str(UPSTREAM), 'show', f'{self.module.PINNED_REVISION}:src/gl/gl4es.h'],
+            text=True)
+        shims = ''.join(function_text(gl4es_h, f'static inline void {n}(') + '\n'
+                        for n in ('errorGL', 'errorShim', 'noerrorShim'))
+        go = ''.join(function_text(uniform, sig) + '\n' for sig in (
+            'int n_uniform(GLenum type)', 'int is_uniform_float(GLenum type)',
+            'int is_uniform_int(GLenum type)', 'static inline int uniform_cache_same(',
+            'void GoUniformfv(program_t *glprogram, GLint location,',
+            'void GoUniformiv(program_t *glprogram, GLint location,',
+            'void GoUniformMatrix3fv(program_t *glprogram, GLint location,',
+            'void GoUniformMatrix4fv(program_t *glprogram, GLint location,',
+            'int GetUniformi(program_t *glprogram, GLint location)'))
+        start = fpe.index('static inline uniform_t *cr_uniform_lookup(')
+        end = fpe.index('#undef GoUniformfv\n')
+        fast = fpe[start:end]
+        loops = fast[fast.index('// Per-link counts'):]
+        fast = fast[:fast.index('// Per-link counts')]
+        return shims, go, fast, loops
+
+    UNIFORM_PRELUDE = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "khash.h"
+typedef unsigned GLenum, GLuint; typedef int GLint, GLsizei; typedef float GLfloat; typedef unsigned char GLboolean;
+enum { GL_NO_ERROR = 0, GL_INVALID_ENUM = 0x500, GL_INVALID_VALUE = 0x501, GL_INVALID_OPERATION = 0x502,
+       GL_INT = 0x1404, GL_FLOAT = 0x1406, GL_FLOAT_VEC2 = 0x8B50, GL_FLOAT_VEC3, GL_FLOAT_VEC4, GL_INT_VEC2,
+       GL_INT_VEC3, GL_INT_VEC4, GL_BOOL, GL_BOOL_VEC2, GL_BOOL_VEC3, GL_BOOL_VEC4, GL_FLOAT_MAT2, GL_FLOAT_MAT3,
+       GL_FLOAT_MAT4, GL_SAMPLER_2D = 0x8B5E, GL_SAMPLER_CUBE = 0x8B60 };
+#define GL_FALSE 0
+#define GL_TRUE 1
+#define DBG(a)
+#define LOAD_GLES2(name)
+typedef struct {
+    GLuint internal_id; GLuint id; GLenum type; GLint size; char *name; int builtin;
+    uintptr_t cache_offs; int cache_size; uintptr_t parent_offs; int parent_size;
+} uniform_t;
+KHASH_MAP_INIT_INT(uniformlist, uniform_t *)
+#define CR_UNIFORM_SLOTS 64
+typedef struct { uniform_t *slot[CR_UNIFORM_SLOTS]; int known, texmat_any, texenv_n, texgen_n, texsampler_n; } cr_program_memo_t;
+typedef struct { void *cache; int cap; int size; } uniformcache_t;
+typedef struct { khash_t(uniformlist) *uniform; uniformcache_t cache; cr_program_memo_t cr_memo; } program_t;
+static struct { int type_error; GLenum shim_error; } gs_state, *glstate = &gs_state;
+/* driver calls are recorded, not executed */
+static unsigned char trace[1 << 16]; static size_t trace_n;
+static void rec(int kind, GLint loc, GLsizei count, const void *v, size_t n) {
+    if (trace_n + 16 + n > sizeof trace) trace_n = 0;
+    memcpy(trace + trace_n, &kind, 4); memcpy(trace + trace_n + 4, &loc, 4);
+    memcpy(trace + trace_n + 8, &count, 4); memcpy(trace + trace_n + 12, v, n); trace_n += 12 + n;
+}
+#define REC(k, T, w) static void k(GLint l, GLsizei c, const T *v) { rec(__LINE__, l, c, v, sizeof(T) * (w) * c); } \
+    static void (*gles_##k)(GLint, GLsizei, const T *) = k;
+REC(glUniform1fv, GLfloat, 1) REC(glUniform2fv, GLfloat, 2) REC(glUniform3fv, GLfloat, 3) REC(glUniform4fv, GLfloat, 4)
+REC(glUniform1iv, GLint, 1) REC(glUniform2iv, GLint, 2) REC(glUniform3iv, GLint, 3) REC(glUniform4iv, GLint, 4)
+static void glUniformMatrix3fv(GLint l, GLsizei c, GLboolean t, const GLfloat *v) { rec(30 + t, l, c, v, 36u * c); }
+static void glUniformMatrix4fv(GLint l, GLsizei c, GLboolean t, const GLfloat *v) { rec(40 + t, l, c, v, 64u * c); }
+static void (*gles_glUniformMatrix3fv)(GLint, GLsizei, GLboolean, const GLfloat *) = glUniformMatrix3fv;
+static void (*gles_glUniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat *) = glUniformMatrix4fv;
+static void matrix_transpose(const GLfloat *a, GLfloat *b) {
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) b[i * 4 + j] = a[j * 4 + i];
+}
+'''
+
+    def test_type_checks_match_uniform_c(self):
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        shims, go, fast, _ = self.uniform_harness_parts()
+        harness = self.UNIFORM_PRELUDE + shims + go + fast + r'''
+int main(void) {
+    for (unsigned t = 0; t < 0x10000; ++t) {
+        if (cr_n_uniform(t) != n_uniform(t)) return 1;
+        if (cr_is_uniform_float(t) != is_uniform_float(t)) return 2;
+        if (cr_is_uniform_int(t) != is_uniform_int(t)) return 3;
+    }
+    puts("65536 enums: cr_n_uniform / cr_is_uniform_* == uniform.c");
+    return 0;
+}
+'''
+        self.run_c(compiler, harness, self.gl4es_includes())
+
+    def test_fast_uniform_upload_is_observably_identical(self):
+        # Two copies of the same program; one gets GoUniform*/GetUniformi, the
+        # other cr_GoUniform*/cr_GetUniformi (with the slot memo), for random
+        # calls (absent/-1/wrong-type/oversized locations, transpose, values
+        # equal or not to the cache), interleaved with relinks that free and
+        # remake the uniforms (as clear_program()+fill_program() do). After every
+        # call: same cache bytes, same shim/type error state, same driver calls.
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        shims, go, fast, _ = self.uniform_harness_parts()
+        harness = self.UNIFORM_PRELUDE + shims + go + fast + r'''
+static uint32_t rng = 12345;
+static uint32_t next(void) { rng = rng * 1664525u + 1013904223u; return rng >> 8; }
+static const GLenum types[] = { GL_FLOAT, GL_FLOAT_VEC2, GL_FLOAT_VEC3, GL_FLOAT_VEC4, GL_INT, GL_INT_VEC2,
+    GL_INT_VEC3, GL_INT_VEC4, GL_BOOL, GL_BOOL_VEC4, GL_SAMPLER_2D, GL_SAMPLER_CUBE, GL_FLOAT_MAT2,
+    GL_FLOAT_MAT3, GL_FLOAT_MAT4 };
+static int tsize(GLenum t) { return t == GL_FLOAT_MAT2 ? 16 : t == GL_FLOAT_MAT3 ? 36 : t == GL_FLOAT_MAT4 ? 64 : 4 * (n_uniform(t) ? n_uniform(t) : 1); }
+/* (re)link: free every uniform, zero the memo, make a new random layout */
+static void relink(program_t *p, uint32_t seed) {
+    uniform_t *m; khint_t k;
+    kh_foreach_value(p->uniform, m, free(m->name); free(m); )
+    kh_clear(uniformlist, p->uniform);
+    memset(&p->cr_memo, 0, sizeof p->cr_memo);   /* clear_program() */
+    uint32_t save = rng; rng = seed;
+    int offs = 0, n = 1 + (int)(next() % 40);
+    for (int i = 0; i < n; i++) {
+        int loc = (int)(next() % 80), ret;     /* some beyond CR_UNIFORM_SLOTS */
+        GLenum t = types[next() % (sizeof types / sizeof *types)];
+        int size = 1 + (int)(next() % 3);
+        k = kh_put(uniformlist, p->uniform, loc, &ret);
+        if (!ret) { free(kh_value(p->uniform, k)->name); free(kh_value(p->uniform, k)); }
+        m = kh_value(p->uniform, k) = calloc(1, sizeof *m);
+        m->name = strdup("u"); m->id = (GLuint)(loc + 1000); m->type = t; m->size = size;
+        m->cache_offs = (uintptr_t)offs; m->cache_size = tsize(t) * size; offs += m->cache_size;
+    }
+    free(p->cache.cache); p->cache.cap = offs + 64; p->cache.cache = calloc(1, (size_t)p->cache.cap);
+    for (int i = 0; i < offs; i++) ((unsigned char *)p->cache.cache)[i] = (unsigned char)(next() % 3);
+    rng = save;
+}
+int main(void) {
+    program_t a = {0}, b = {0};
+    a.uniform = kh_init(uniformlist); b.uniform = kh_init(uniformlist);
+    static unsigned char ta[sizeof trace], tb[sizeof trace];
+    long calls = 0, writes = 0, hits = 0;
+    for (int round = 0; round < 400; round++) {
+        uint32_t seed = next();
+        relink(&a, seed); relink(&b, seed);
+        for (int step = 0; step < 2000; step++) {
+            int op = (int)(next() % 5), loc = (next() % 8 == 0) ? -1 : (int)(next() % 84);
+            int size = 1 + (int)(next() % 4), count = (next() % 16 == 0) ? -1 : 1 + (int)(next() % 3);
+            GLboolean tr = (GLboolean)(next() % 6 == 0);
+            if (next() % 2) {   /* half the calls: a well-formed upload to an existing uniform */
+                int j = (int)(next() % kh_size(a.uniform)), seen = 0;
+                uniform_t *m, *pick = NULL;
+                kh_foreach_value(a.uniform, m, if (seen++ == j) pick = m; )
+                GLenum t = pick->type;
+                loc = (int)pick->id - 1000;
+                op = t == GL_FLOAT_MAT3 ? 2 : t == GL_FLOAT_MAT4 ? 3 : is_uniform_int(t) ? 1 : 0;
+                size = n_uniform(t);
+                count = 1 + (int)(next() % pick->size);
+                tr = (GLboolean)(next() % 16 == 0);
+            }
+            union { GLfloat f[64]; GLint i[64]; unsigned char c[256]; } v;
+            if (next() % 4) {   /* mostly the value already in the cache */
+                khint_t k = kh_get(uniformlist, a.uniform, loc);
+                memset(&v, 0, sizeof v);
+                if (loc != -1 && k != kh_end(a.uniform)) {
+                    uniform_t *m = kh_value(a.uniform, k);
+                    int avail = a.cache.cap - (int)m->cache_offs;
+                    memcpy(&v, (char *)a.cache.cache + m->cache_offs, (size_t)(avail < 256 ? avail : 256));
+                }
+                if (next() % 3 == 0) v.c[next() % 64] ^= (unsigned char)(1u << (next() % 8));
+            } else for (int i = 0; i < 256; i++) v.c[i] = (unsigned char)(next() % 3);
+            gs_state.type_error = (int)(next() % 3); gs_state.shim_error = (next() % 4) ? 0 : GL_INVALID_ENUM;
+            int te = gs_state.type_error; GLenum se = gs_state.shim_error;
+            int ra = 0, rb = 0;
+            trace_n = 0;
+            switch (op) {
+            case 0: GoUniformfv(&a, loc, size, count, v.f); break;
+            case 1: GoUniformiv(&a, loc, size, count, v.i); break;
+            case 2: GoUniformMatrix3fv(&a, loc, count > 1 ? 1 : count, tr, v.f); break;
+            case 3: GoUniformMatrix4fv(&a, loc, count > 1 ? 1 : count, tr, v.f); break;
+            case 4: ra = GetUniformi(&a, loc); break;
+            }
+            size_t na = trace_n; memcpy(ta, trace, na);
+            int te_a = gs_state.type_error; GLenum se_a = gs_state.shim_error;
+            gs_state.type_error = te; gs_state.shim_error = se;
+            trace_n = 0;
+            switch (op) {
+            case 0: cr_GoUniformfv(&b, loc, size, count, v.f); break;
+            case 1: cr_GoUniformiv(&b, loc, size, count, v.i); break;
+            case 2: cr_GoUniformMatrix3fv(&b, loc, count > 1 ? 1 : count, tr, v.f); break;
+            case 3: cr_GoUniformMatrix4fv(&b, loc, count > 1 ? 1 : count, tr, v.f); break;
+            case 4: rb = cr_GetUniformi(&b, loc); break;
+            }
+            size_t nb = trace_n; memcpy(tb, trace, nb);
+            calls++; writes += na != 0; hits += op < 4 && loc != -1 && !na && se_a == se;
+            if (ra != rb) return 1;
+            if (te_a != gs_state.type_error || se_a != gs_state.shim_error) return 2;
+            if (na != nb || memcmp(ta, tb, na)) return 3;
+            if (a.cache.cap != b.cache.cap || memcmp(a.cache.cache, b.cache.cache, (size_t)a.cache.cap)) return 4;
+        }
+    }
+    printf("%ld calls (%ld driver uploads, %ld unchanged values), 400 relinks: identical cache, errors"
+           " and uploads\n", calls, writes, hits);
+    if (writes < calls / 20 || hits < calls / 10) return 9;   /* both paths must be exercised */
+    return 0;
+}
+'''
+        self.run_c(compiler, harness, self.gl4es_includes())
+
+    def test_truncated_unit_loops_leave_the_same_error_state(self):
+        # cr_loop_count(): a per-unit loop whose units past `last` only hold
+        # location -1. Exhaustive over the shim state (type_error 0..2,
+        # shim_error none/set), loop lengths and the event each executed call
+        # ends with (noerrorShim, errorShim(e), errorGL): running every unit
+        # versus running `last` units (+ one noerrorShim() when last == 0).
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        shims, _, _, loops = self.uniform_harness_parts()
+        count_fn = function_text(loops, 'static inline int cr_loop_count(')
+        self.assertIn('if(!last && hardext.maxtex>0)\n        noerrorShim();', count_fn)
+        harness = r'''
+#include <stdio.h>
+typedef unsigned GLenum;
+#define GL_NO_ERROR 0
+static struct { int type_error; GLenum shim_error; } gs_state, *glstate = &gs_state;
+''' + shims + r'''
+static void event(int e) { if (e == 0) noerrorShim(); else if (e == 1) errorShim(0x500 + e); else if (e == 2) errorShim(0x501); else errorGL(); }
+int main(void) {
+    long cases = 0;
+    for (int maxtex = 0; maxtex <= 6; maxtex++)
+    for (int last = 0; last <= maxtex; last++)
+    for (int t0 = 0; t0 < 3; t0++) for (int s0 = 0; s0 < 2; s0++)
+    for (int ev = 0; ev < (1 << (2 * (last ? last : 1))); ev++) {
+        /* full loop: units < last end with their recorded event, the rest are location -1 */
+        gs_state.type_error = t0; gs_state.shim_error = s0 ? 0x502 : 0;
+        for (int u = 0; u < maxtex; u++) event(u < last ? (ev >> (2 * u)) & 3 : 0);
+        int tf = gs_state.type_error; GLenum sf = gs_state.shim_error;
+        /* truncated */
+        gs_state.type_error = t0; gs_state.shim_error = s0 ? 0x502 : 0;
+        if (!last && maxtex > 0) noerrorShim();
+        for (int u = 0; u < last; u++) event((ev >> (2 * u)) & 3);
+        if (tf != gs_state.type_error || sf != gs_state.shim_error) return 1;
+        cases++;
+    }
+    printf("%ld loop shapes: identical shim state\n", cases);
+    return 0;
+}
+'''
+        self.run_c(compiler, harness, [])
+
+    def gl4es_includes(self):
+        return [f'-I{UPSTREAM / p}' for p in ('include', 'src', 'src/gl', 'src/util', 'src/glx')]
+
     def run_c(self, compiler, source_text, flags):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'harness.c'
@@ -314,6 +584,44 @@ int main(void) {
                                check=True)
                 result = subprocess.run([str(binary)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+ANGLE_ENV = ('GL4ES_FASTPATH_ANGLE_DIR', 'GL4ES_FASTPATH_BASE_LIB', 'GL4ES_FASTPATH_LIB')
+
+
+@unittest.skipUnless(all(os.environ.get(k) for k in ANGLE_ENV),
+                     'set ' + ', '.join(ANGLE_ENV) + ' to run the ANGLE pixel check')
+class FastPathAngle(unittest.TestCase):
+    """tests/gl4es_fastpath_angle_check.c built against two host GL4ES builds
+    (static libOPENGL32.a, e.g. the pinned checkout with --fastpath none or
+    without the patch under test, and with it) and run through ANGLE: every
+    frame's RGBA hash, the final image and the GLES calls per frame must be
+    identical; the null-driver CPU time per frame is printed."""
+
+    def run_check(self, lib, tmp, tag):
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        exe = Path(tmp) / f'check_{tag}.exe'
+        subprocess.run([compiler, '-O2', '-std=gnu11', str(ROOT / 'tests/gl4es_fastpath_angle_check.c'),
+                        lib, '-o', str(exe)], check=True)
+        ppm = Path(tmp) / f'{tag}.ppm'
+        run = subprocess.run([str(exe), os.environ['GL4ES_FASTPATH_ANGLE_DIR'], '10', '100', str(ppm)],
+                             capture_output=True, text=True, timeout=600)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn('SKIP', run.stdout)
+        lines = run.stdout.splitlines()
+        cpu = [l for l in lines if l.startswith('cpu_us_per_frame')]
+        return [l for l in lines if not l.startswith('cpu_us_per_frame')], ppm.read_bytes(), cpu
+
+    def test_frames_and_driver_calls_identical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, base_img, base_cpu = self.run_check(os.environ['GL4ES_FASTPATH_BASE_LIB'], tmp, 'base')
+            fast, fast_img, fast_cpu = self.run_check(os.environ['GL4ES_FASTPATH_LIB'], tmp, 'fast')
+        self.assertTrue(any(l.startswith('frame 9 ') for l in base), base)
+        self.assertEqual(base, fast)
+        self.assertEqual(base_img, fast_img)
+        print(f'\nbase {base_cpu} / fast {fast_cpu}')
 
 
 if __name__ == '__main__':
