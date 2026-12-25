@@ -85,9 +85,11 @@ Un PC desconocido va a la traducción actual completa, que se conserva como carr
 - **TECNO.** A/B/A/B con `tools/recomp/diagnostics/android_abab.py`: misma escena (partida de entrenamiento fijada), espera de asentamiento y SHA de partidas. Nunca se declaran FPS sin captura física comparable.
 - **Ojo con el «estado lento»:** tras cargar, durante un tiempo variable, la escena va a ≈ 17 FPS / 56 ms. Es carga del juego, no del traductor. El runner espera a que pase.
 
-## 5. Siguiente proyecto grande: multihilo (decidido el 2026-12-25)
+## 5. Después de los 60 FPS: expansión y luego multihilo (decidido el 2026-12-25)
 
-Cuando se cierre lo pendiente (K, W y su medición; tirones restantes), se aborda el **multihilo**: CoD 1 hace casi todo en un solo hilo y el combate pesado (25–35 ms/frame en el TECNO) no llegará a 60 FPS solo con optimizaciones en serie.
+Orden fijado: **60 FPS en el TECNO → release 0.2.8 → United Offensive (la expansión) → multihilo.** UO usa el mismo motor: el recompilador, el runtime, la app y los controles sirven tal cual; hay que rehacer lo atado a direcciones de CoDSP (HLE, hooks, chunks calientes). El multihilo va después para hacerlo una vez y que sirva a los dos juegos.
+
+**Multihilo**, cuando toque: CoD 1 hace casi todo en un solo hilo y el combate pesado (25–35 ms/frame en el TECNO) no llegará a 60 FPS solo con optimizaciones en serie.
 - Primero, estudiar qué partes se pueden separar sin cambiar el comportamiento observable. Candidatas: el backend del renderer (enviar los dibujados desde otro hilo, como el SMP de Quake III), el teselado/animación de modelos y el audio.
 - Regla: equivalencia observable, igual que el resto del proyecto; activable y con respaldo al modo de un hilo.
 
