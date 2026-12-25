@@ -125,11 +125,23 @@ void guest_debug_force_cheats(void) {
     if (mem32(GAMEX86_CHEATS_INTEGER) != 1u) wr(G(GAMEX86_CHEATS_INTEGER), 4, 1u);
 }
 
+/* Guest heap. Observable contract (tests/guest_heap_diff_smoke.c replays it
+ * against the previous list-based allocator): every block is a 16-byte header
+ * (requested size at base) followed by the payload, spans are 16-byte multiples
+ * carved first-fit by lowest address from the free space below heap_top and
+ * then from heap_top, adjacent free spans always coalesce, and the payload's
+ * first `size` bytes read as zero whatever the HEAP_ZERO_MEMORY flag says.
+ *
+ * Free spans live in a treap ordered by address and augmented with the largest
+ * span of each subtree, so first fit, neighbour lookup and coalescing are
+ * O(log n) instead of a walk of the whole free list. Treap priorities only
+ * shape the tree; they never change which span is chosen. */
 static uint32_t heap_top = HEAP_BASE;
 typedef struct heap_block {
-    uint32_t base, span, size;
-    struct heap_block *next;
-    uint32_t owner;
+    uint32_t base, span, size, owner;
+    uint32_t max_span, prio;          // free treap only
+    struct heap_block *next;          // live hash chain, spare node list
+    struct heap_block *left, *right;  // free treap only
 } heap_block;
 static uint32_t heap_handles[128], next_heap_handle = 0x00710001u;
 static int heap_handle_valid(uint32_t handle) {
@@ -137,52 +149,135 @@ static int heap_handle_valid(uint32_t handle) {
     for (unsigned i = 0; i < 128; i++) if (heap_handles[i] == handle && handle) return 1;
     return 0;
 }
-static heap_block *heap_live[4096], *heap_free;
-static unsigned heap_hash(uint32_t address) { return (address >> 4) & 4095; }
+#define HEAP_LIVE_BUCKETS 65536u
+static heap_block *heap_live[HEAP_LIVE_BUCKETS], *heap_free_root, *heap_spare;
+static uint32_t heap_prio_state = 0x9e3779b9u;
+static unsigned heap_hash(uint32_t address) { return (address >> 4) & (HEAP_LIVE_BUCKETS - 1); }
 static heap_block *heap_find(uint32_t address) {
     for (heap_block *b = heap_live[heap_hash(address)]; b; b = b->next)
         if (b->base + 16 == address) return b;
     return NULL;
 }
-uint32_t guest_heap_alloc(uint32_t size) {
+static heap_block *heap_node(void) {
+    heap_block *b = heap_spare;
+    if (b) { heap_spare = b->next; return b; }
+    enum { CHUNK = 1024 };
+    heap_block *chunk = malloc(CHUNK * sizeof *chunk);
+    if (!chunk) return NULL;
+    for (unsigned i = 1; i + 1 < CHUNK; i++) chunk[i].next = &chunk[i + 1];
+    chunk[CHUNK - 1].next = NULL; heap_spare = &chunk[1];
+    return chunk;
+}
+static void heap_release(heap_block *b) { b->next = heap_spare; heap_spare = b; }
+static uint32_t heap_max(const heap_block *t) { return t ? t->max_span : 0; }
+static void heap_pull(heap_block *t) {
+    uint32_t m = t->span, l = heap_max(t->left), r = heap_max(t->right);
+    if (l > m) m = l;
+    if (r > m) m = r;
+    t->max_span = m;
+}
+static heap_block *heap_merge(heap_block *a, heap_block *b) { // every key of a < every key of b
+    if (!a) return b;
+    if (!b) return a;
+    if (a->prio > b->prio) { a->right = heap_merge(a->right, b); heap_pull(a); return a; }
+    b->left = heap_merge(a, b->left); heap_pull(b); return b;
+}
+static void heap_split(heap_block *t, uint32_t key, heap_block **lo, heap_block **hi) {
+    if (!t) { *lo = *hi = NULL; return; }
+    if (t->base < key) { heap_split(t->right, key, &t->right, hi); heap_pull(t); *lo = t; }
+    else { heap_split(t->left, key, lo, &t->left); heap_pull(t); *hi = t; }
+}
+static heap_block *heap_insert(heap_block *t, heap_block *n) {
+    if (!t) return n;
+    if (n->prio > t->prio) { heap_split(t, n->base, &n->left, &n->right); heap_pull(n); return n; }
+    if (n->base < t->base) t->left = heap_insert(t->left, n); else t->right = heap_insert(t->right, n);
+    heap_pull(t); return t;
+}
+static heap_block *heap_erase(heap_block *t, uint32_t key) {
+    if (t->base == key) return heap_merge(t->left, t->right);
+    if (key < t->base) t->left = heap_erase(t->left, key); else t->right = heap_erase(t->right, key);
+    heap_pull(t); return t;
+}
+static void heap_refresh(heap_block *t, uint32_t key) { // span of the node at key changed
+    if (key < t->base) heap_refresh(t->left, key);
+    else if (key > t->base) heap_refresh(t->right, key);
+    heap_pull(t);
+}
+static heap_block *heap_first_fit(uint32_t span) { // lowest-address free span >= span
+    heap_block *t = heap_free_root;
+    if (heap_max(t) < span) return NULL;
+    for (;;) {
+        if (heap_max(t->left) >= span) t = t->left;
+        else if (t->span >= span) return t;
+        else t = t->right;
+    }
+}
+/* Zero [p, p + size) before guest_commit: pages committed only now were never
+ * writable, so they already read as zero and are left untouched. */
+static void heap_clear(uint32_t p, uint32_t size) {
+    uint32_t end = p + size;
+    while (p < end) {
+        uint8_t c = committed[p >> 12];
+        uint32_t stop = p;
+        do stop = (stop & ~4095u) + 4096; while (stop < end && committed[stop >> 12] == c);
+        if (stop > end) stop = end;
+        if (c) memset(G(p), 0, stop - p);
+        p = stop;
+    }
+}
+// `keep` leading payload bytes are about to be overwritten by the caller.
+static uint32_t heap_alloc(uint32_t size, uint32_t keep) {
     uint64_t span64 = 16 + (((uint64_t)(size ? size : 1) + 15) & ~15ull);
     if (span64 > HEAP_SIZE) return 0;
     uint32_t span = (uint32_t)span64;
-    heap_block *b = NULL;
-    heap_block **link = &heap_free;
-    while (*link && (*link)->span < span) link = &(*link)->next;
-    if (*link) {
-        b = *link;
-        if (b->span > span) {
-            heap_block *rest = malloc(sizeof *rest);
-            if (!rest) return 0;
-            *rest = (heap_block){b->base + span, b->span - span, 0, b->next};
-            *link = rest;
-        } else *link = b->next;
+    heap_block *b, *f = heap_first_fit(span);
+    if (f) {
+        if (f->span > span) {
+            if (!(b = heap_node())) return 0;
+            b->base = f->base; f->base += span; f->span -= span;
+            heap_refresh(heap_free_root, f->base);
+        } else { heap_free_root = heap_erase(heap_free_root, f->base); b = f; }
     } else {
         if ((uint64_t)heap_top + span > (uint64_t)HEAP_BASE + HEAP_SIZE) return 0;
-        b = malloc(sizeof *b); if (!b) return 0;
+        if (!(b = heap_node())) return 0;
         b->base = heap_top; heap_top += span;
     }
     b->span = span; b->size = size; b->owner = 0x00710000u;
     uint32_t p = b->base + 16;
     unsigned hash = heap_hash(p); b->next = heap_live[hash]; heap_live[hash] = b;
+    if (keep < size) heap_clear(p + keep, size - keep);
     guest_commit(b->base, span); wr(G(b->base), 4, size);
-    memset(G(p), 0, size); return p;
+    return p;
 }
+uint32_t guest_heap_alloc(uint32_t size) { return heap_alloc(size, 0); }
 int guest_heap_free(uint32_t address) {
     heap_block **live = &heap_live[heap_hash(address)];
     while (*live && (*live)->base + 16 != address) live = &(*live)->next;
     if (!*live) return 0;
-    heap_block *b = *live; *live = b->next; b->size = 0;
-    heap_block **link = &heap_free, *previous = NULL;
-    while (*link && (*link)->base < b->base) { previous = *link; link = &(*link)->next; }
-    b->next = *link; *link = b;
-    if (b->next && b->base + b->span == b->next->base) {
-        heap_block *next = b->next; b->span += next->span; b->next = next->next; free(next);
+    heap_block *b = *live, *pred = NULL, *succ = NULL; *live = b->next;
+    for (heap_block *t = heap_free_root; t;) {
+        if (t->base < b->base) { pred = t; t = t->right; } else { succ = t; t = t->left; }
     }
-    if (previous && previous->base + previous->span == b->base) {
-        previous->span += b->span; previous->next = b->next; free(b);
+    int join_next = succ && b->base + b->span == succ->base;
+    int join_prev = pred && pred->base + pred->span == b->base;
+    if (join_prev) {
+        pred->span += b->span;
+        if (join_next) {
+            pred->span += succ->span;
+            heap_free_root = heap_erase(heap_free_root, succ->base);
+            heap_release(succ);
+        }
+        heap_refresh(heap_free_root, pred->base);
+        heap_release(b);
+    } else if (join_next) {
+        succ->base = b->base; succ->span += b->span; // still between pred and succ's successor
+        heap_refresh(heap_free_root, succ->base);
+        heap_release(b);
+    } else {
+        b->size = 0; b->left = b->right = NULL; b->max_span = b->span;
+        heap_prio_state ^= heap_prio_state << 13; heap_prio_state ^= heap_prio_state >> 17;
+        heap_prio_state ^= heap_prio_state << 5; b->prio = heap_prio_state;
+        heap_free_root = heap_insert(heap_free_root, b);
     }
     return 1;
 }
@@ -196,9 +291,10 @@ uint32_t guest_heap_realloc(uint32_t address, uint32_t size, uint32_t flags) {
         b->size = size; wr(G(b->base), 4, size); return address;
     }
     if (flags & 0x10) return 0; // HEAP_REALLOC_IN_PLACE_ONLY
-    uint32_t p = guest_heap_alloc(size); if (!p) return 0;
+    uint32_t copy = b->size < size ? b->size : size;
+    uint32_t p = heap_alloc(size, copy); if (!p) return 0;
     heap_find(p)->owner = b->owner;
-    memcpy(G(p), G(address), b->size < size ? b->size : size);
+    memcpy(G(p), G(address), copy);
     guest_heap_free(address); return p;
 }
 
@@ -211,7 +307,7 @@ uint32_t guest_heap_create(void) {
 }
 int guest_heap_destroy(uint32_t handle) {
     if (!heap_handle_valid(handle) || handle == 0x00710000u) return 0;
-    for (unsigned i = 0; i < 4096; i++) {
+    for (unsigned i = 0; i < HEAP_LIVE_BUCKETS; i++) {
         heap_block *b = heap_live[i];
         while (b) {
             heap_block *next = b->next;
