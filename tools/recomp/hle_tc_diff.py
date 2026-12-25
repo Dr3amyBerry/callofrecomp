@@ -63,10 +63,19 @@ SETUP = r"""{
   st32(mem[0], S + 0xbcu, rng() %% 4u ? 0u : rng() %% 8u ? 1u + rng() %% 2u : word());
   st32(mem[0], S + 0xc0u, 0x3000u + 4u * (rng() %% 64u));
   st32(mem[0], S + 0xccu, rng() %% 6u ? 0u : 1u + rng() %% 0x100u);
-  /* bundle 1: nothing, or a tcGen that leaves the buffers alone (buffer 1 folds onto buffer 0) */
-  { const uint32_t g1s[] = {5u, 0x16u, 0x40u}; st32(mem[0], S + 0x168u, rng() %% 5u ? 0u : g1s[rng() %% 3u]); }
-  st32(mem[0], S + 0x184u, rng() %% 3u ? 0u : 1u);
-  st32(mem[0], S + 0x230u, 0u);
+  /* bundles 1..7 (the game: 1..7 lightmap without tcMod, the loop runs to its bound): mostly
+     tcGen 2/3 without tcMod, ending at a random bundle with tcGen 0 or at the bound; sometimes a
+     tcGen that leaves the buffers alone or a tcMod. Every buffer and both tess arrays fold onto
+     0x8c60 / 0x0c40, so the copies of the reference land on the same bytes. */
+  { const uint32_t end = rng() %% 3u ? 1u + rng() %% 8u : 1u; const uint32_t odd[] = {5u, 0x16u, 0x40u};
+    for (uint32_t k = 1u; k < 8u; k++) {
+      uint32_t g = k < end ? 2u + rng() %% 2u : 0u, m = 0u;
+      if (k < end && rng() %% 12u == 0u) g = odd[rng() %% 3u];
+      if (k < end && rng() %% 12u == 0u) m = 1u;
+      if (k == end && rng() %% 8u == 0u) g = odd[rng() %% 3u];
+      st32(mem[0], S + 0xa0u + 0xc8u * k, g); st32(mem[0], S + 0xbcu + 0xc8u * k, m);
+      st32(mem[0], S + 0xc0u + 0xc8u * k, 0x3000u + 4u * (rng() %% 64u));
+    } }
   st32(mem[0], S + 0x90u, 2u);
   const uint32_t flag = rng() %% 10u < 7u ? 1u : rng() %% 2u ? 0u : word();
   st32(mem[0], 0x11e075cu, flag);
@@ -90,7 +99,7 @@ SETUP = r"""{
   const int fresh = ld32(mem[0], 0x15349a0u) == %(tcp)du && ld32(mem[0], 0x15345a4u) == 0u;
   tc_gl[1] = (st0 == 1u && fresh && rng() %% 2u) ? (tc_reg){2u, 0x1406u, 0u, rng() %% 2u ? 0x1670c40u : 0x1650c40u} : tc_gl[0];
   tc_calls[0] = tc_calls[1] = tc_other[0] = tc_other[1] = 0;
-  tc_E = E; tc_n = n; tc_flag = flag; tc_mt = ld32(mem[0], S + 0xccu); tc_st0 = st0;
+  tc_S = S; tc_E = E; tc_n = n; tc_flag = flag; tc_mt = ld32(mem[0], S + 0xccu); tc_st0 = st0;
   tc_src = g0 == 2u ? 0x1670c40u : 0x1650c40u;
   memcpy(tc_init, mem[0], sizeof tc_init);
 }"""
@@ -101,8 +110,8 @@ typedef struct { uint32_t size, type, stride, ptr; } tc_reg;
 static tc_reg tc_gl[2];
 static int tc_calls[2], tc_other[2];
 static uint8_t tc_init[MEMSZ + 64];
-static uint32_t tc_E, tc_n, tc_flag, tc_mt, tc_src, tc_st0;
-static unsigned long tc_transformed, tc_restored, tc_poisoned, tc_untouched, tc_fast_single;
+static uint32_t tc_S, tc_E, tc_n, tc_flag, tc_mt, tc_src, tc_st0;
+static unsigned long tc_more, tc_transformed, tc_restored, tc_poisoned, tc_untouched, tc_fast_single;
 static uint32_t th_tcp(uint32_t esp) {
   const int w = MEM == mem[1];
   uint32_t unit; memcpy(&unit, MEM + (0x15345a4u & 0xffffu), 4);
@@ -116,8 +125,10 @@ static int tc_allowed(unsigned z) {
   if (n8 < 0x4000u && ((z - 0x8c60u) & 0xffffu) < n8)          /* buffer: untouched by the candidate */
     return mem[1][z] == tc_init[z];
   if (((z - ((tc_E - 44u) & 0xffffu)) & 0xffffu) < 20u) return 1;   /* dead argument words */
-  if (z >= 0x8c40u && z < 0x8c44u)                               /* texcoordsPtr[0] */
-    return ld32(mem[0], 0x8c40u) == 0x16e8c60u && ld32(mem[1], 0x8c40u) == tc_src;
+  if (z >= 0x8c40u && z < 0x8c60u) {                             /* texcoordsPtr[k] */
+    const uint32_t k = (z - 0x8c40u) / 4u, w = 0x8c40u + 4u * k;
+    const uint32_t g = ld32(tc_init, tc_S + 0xa0u + 0xc8u * k), src = g == 2u ? 0x1670c40u : 0x1650c40u;
+    return (g == 2u || g == 3u) && ld32(mem[0], w) == 0x16e8c60u + 0x20000u * k && ld32(mem[1], w) == src; }
   return 0; }
 static int tc_same_mem(unsigned *at) {
   for (unsigned z = 0; z < MEMSZ + 64; z++)
@@ -133,6 +144,15 @@ static int tc_final(int t) {
   if (tc_calls[0] || tc_other[0]) why = "reference called the thunk";
   else if (tc_other[1]) why = "candidate registered on another client unit";
   else if (n8 < 0x4000u && !tc_eq(rp, cp, n8)) why = "data behind texcoordsPtr[0] differ";
+  else { for (uint32_t k = 0u; k < 8u && !why && tc_flag != 0u; k++) {  /* bundles the reference copied */
+      const uint32_t g = ld32(tc_init, tc_S + 0xa0u + 0xc8u * k);
+      if (g == 0u) break;
+      if ((g == 2u || g == 3u) && ld32(mem[0], 0x8c40u + 4u * k) == 0x16e8c60u + 0x20000u * k && n8 < 0x4000u
+          && !tc_eq(0x16e8c60u + 0x20000u * k, ld32(mem[1], 0x8c40u + 4u * k), n8)) why = "data of a copied bundle differ"; }
+    for (uint32_t k = 1u; k < 8u && !why; k++) {
+      const uint32_t a = ld32(mem[0], 0x8c40u + 4u * k), b = ld32(mem[1], 0x8c40u + 4u * k);
+      if (a != b) { tc_more++; if (n8 < 0x4000u && !tc_eq(a, b, n8)) why = "data behind texcoordsPtr[k] differ"; } } }
+  if (why) {}  /* the remaining checks only without an earlier failure */
   else if (tc_flag == 0u) { if (st != 0u || tc_calls[1]) why = "no fast path: state must be 0 and no GL call"; }
   else if (tc_mt != 0u) { if (st != 2u || tc_calls[1]) why = "multitexture: state must be 2 and no GL call"; }
   else {
@@ -164,15 +184,22 @@ MUTANTS = [
     ('EDX left by the thunk (restore)', 'HLE_SET(0x0, S); HLE_SET(0x4, ecx0); HLE_SET(0x8, edx0);', 'HLE_SET(0x0, S); HLE_SET(0x4, ecx0);'),
     ('ECX left by the thunk', 'HLE_SET(0x0, flag); HLE_SET(0x4, 0u); HLE_SET(0x8, edx0);',
      'HLE_SET(0x0, flag); HLE_SET(0x8, edx0);'),
-    ('texcoordsPtr[1] not written', 'hle_st32(GR(0x16e8c44u), 0x1708c60u);', ''),
     ('flags of add from E', 'hle_flags_add(guest_regs, E - 8u, 8u);', 'hle_flags_add(guest_regs, E, 8u);'),
     ('redirect not remembered', 'codsp_hle_tc_state = 1u;', 'codsp_hle_tc_state = 0u;'),
     ('fast-path flag ignored', 'if (flag == 0u) { codsp_hle_tc_state = 0u; HLE_FALLBACK(); }',
      'if (flag == 0u) { codsp_hle_tc_state = 0u; }'),
     ('client unit not checked', 'hle_ld32(GR(0x15345a4u)) == 0u && fp', 'fp'),
     ('registration size not checked', '&& size0 == 2u && gl_ok', '&& gl_ok'),
-    ('frame local [E-8] not updated', 'hle_st32(GR(E - 4u), 0x1708c60u); hle_st32(GR(E - 8u), S + 0x174u);',
-     'hle_st32(GR(E - 4u), 0x1708c60u);'),
+    ('frame local [E-8] not updated', 'hle_st32(GR(E - 8u), S + 0xacu + 0xc8u * K);', ''),
+    ('bundle k: texture array for every tcGen', "hle_ld32(GR(S + 0xa0u + 0xc8u * k)) == 2u ? 0x1670c40u : 0x1650c40u)",
+     '0x1670c40u)'),
+    # (the plan is read before and after the call: these change both readings)
+    ('bundle k: tcMod not checked', "(g != 2u && g != 3u) || hle_ld32(GR(S + 0xbcu + 0xc8u * K", "(g != 2u && g != 3u) || 0 && (GR(S + 0xbcu + 0xc8u * K"),
+    ('bundle k: other tcGen accepted', "(g != 2u && g != 3u) || hle_ld32(GR(S + 0xbcu + 0xc8u * K", "hle_ld32(GR(S + 0xbcu + 0xc8u * K"),
+    ('bundle k: pointer left at the (uncopied) buffer',
+     "hle_ld32(GR(S + 0xa0u + 0xc8u * k)) == 2u ? 0x1670c40u : 0x1650c40u)", '0x16e8c60u + 0x20000u * k)'),
+    ('texcoordsPtr[K] not written', 'if (K < 8u) hle_st32(GR(0x16e8c40u + 4u * K), 0x16e8c60u + 0x20000u * K);', ''),
+    ('loop bound 7', '< 8u; K', '< 7u; K'),
     ('restore with the wrong size', 'hle_st32(GR(E - 16u), size0);', 'hle_st32(GR(E - 16u), 2u);'),
 ]
 
@@ -189,8 +216,8 @@ def patch_harness(text):
         ('if (pcs[0] == SENTINEL) { returned++; break; }',
          'if (pcs[0] == SENTINEL) { if (!tc_final(t)) { mismatches++; break; } returned++; break; }'),
         ('  return mismatches ? 1 : 0;\n}',
-         '  printf("tc: fast_single=%lu transformed=%lu restored=%lu poisoned=%lu untouched=%lu\\n",'
-         ' tc_fast_single, tc_transformed, tc_restored, tc_poisoned, tc_untouched);\n'
+         '  printf("tc: fast_single=%lu transformed=%lu more_bundles=%lu restored=%lu poisoned=%lu untouched=%lu\\n",'
+         ' tc_fast_single, tc_transformed, tc_more, tc_restored, tc_poisoned, tc_untouched);\n'
          '  return mismatches ? 1 : 0;\n}'),
     ]
     for old, new in reps:
@@ -240,8 +267,8 @@ def main():
     if args.mutants:
         base = codsp_tc.COMPUTE_TEXCOORDS.body
         for name, old, new in MUTANTS:
-            if base.count(old) != 1:
-                print(f'mutant {name!r}: pattern not found once'); bad = 1; continue
+            if not base.count(old):
+                print(f'mutant {name!r}: pattern not found'); bad = 1; continue
             _, results = run(args.pcode, args.pe, trials=args.trials, seed=args.seed, abi_flags=False, cc=cc,
                              body=base.replace(old, new), opts=opts[:1])
             caught = all(rc != 0 and 'compile failed' not in out for _, rc, out in results)

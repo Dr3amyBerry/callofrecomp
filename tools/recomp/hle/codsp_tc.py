@@ -45,6 +45,20 @@ game's own non-fast path leaves it), the GL texcoord pointer of unit 0
 names the source (likewise), and the call leaves its 5 argument words in
 dead stack below the frame ([E-44, E-24), E = ESP at entry).
 
+The loop runs over up to 8 bundles until a tcGen 0; on the TECNO the
+stages of the fast path carry tcGen lightmap without tcMod in bundles 1..7
+too, so the x86 copies the lightmap array into svars.texcoords[1..7] (7 of
+the 8 copies per call; texcoords 4f5940 counters, Stalingrad 2026-12-25).
+When every bundle before the first tcGen 0 (or the loop bound) is tcGen 2/3
+without tcMod, those copies go too: texcoordsPtr[k] = the tess array, as the
+game's non-fast path sets it. No GL registration names svars.texcoords[k]
+(0x16e8c60 + 0x20000 k: k >= 1 never appears as a constant in the PE; the
+loop builds it), and texcoordsPtr[k] for k >= 1 is read only by 0x4f3d80
+(multitexture, called by 0x4f5de0 after its own 0x4f5940 call) and by the
+VBO iterators (0x503ab0/0x5042b0/0x504f20/0x5059b0, each after its own
+0x4f5940 call), all for reading. Otherwise bundles 1..7 run translated from
+0x4f5b96 after bundle 0.
+
 Later calls in the same fast-path region that are not transformed (a
 dlight or fog stage with another tcGen, tcMods) must find the registration
 the game made: codsp_hle_tc_state remembers a redirect (1), and such a call
@@ -73,8 +87,8 @@ build_android.py --memcpy-stats; printed with profile/frame_stats by
 runtime/memcpy_stats.c): codsp_hle_tc_stats[], per bundle by tcGen kind x
 fast path x tcMod present (bundles, bytes the x86 copies or fills), then
 calls, transformed calls and bytes, restores, poisonings, avoidable copies
-(fast path, bundle 0, tcGen 2/3, no tcMod) and how many of them were not
-transformed. Layout in CODSP_TC_STATS_LAYOUT below.
+(fast path, any bundle, tcGen 2/3, no tcMod; avoidable_kept = calls with
+bundle 0 such that were not transformed). Layout in CODSP_TC_STATS_LAYOUT below.
 
 Verified by tools/recomp/hle_tc_diff.py (fnlevel_diff harness, realistic
 stage/tess states, a recording qglTexCoordPointer thunk, memory compared bit
@@ -133,7 +147,7 @@ static void codsp_tc_count(const uint8_t *guest_mem, uint32_t s, uint32_t flag) 
     else if (kind == 5u) bytes = 8u * n;
     const unsigned i = ((kind * 2u + fast) * 2u + mod) * 2u;
     codsp_hle_tc_stats[i]++; codsp_hle_tc_stats[i + 1u] += bytes;
-    if (k == 0u && kind <= 1u && fast && !mod) { codsp_hle_tc_stats[61]++; codsp_hle_tc_stats[62] += 8u * n; }
+    if (kind <= 1u && fast && !mod) { codsp_hle_tc_stats[61]++; codsp_hle_tc_stats[62] += 8u * n; }
   }
 }
 #define CODSP_TC_COUNT(s, flag) codsp_tc_count(guest_mem, (s), (flag))
@@ -164,23 +178,38 @@ const uint32_t size0 = hle_ld32(GR(hle_ld32(GR(hle_ld32(GR(0x17f0c70u)) + 0x154u
 const uint32_t fp = hle_ld32(GR(0x15349a0u));
 const int gl_ok = hle_ld32(GR(0x15345a4u)) == 0u && fp >= GUEST_THUNK_BASE;
 const uint32_t src = g0 == 2u ? 0x1670c40u : 0x1650c40u;
+/* Bundles 1..K-1 that the x86 also copies on the fast path (tcGen 2/3, no tcMod) and K:
+   the first bundle with tcGen 0, or 8 (the loop bound). multi: no other bundle before K. */
+uint32_t K = 1u; int multi = 1;
+for (; K < 8u; K++) {
+  const uint32_t g = hle_ld32(GR(S + 0xa0u + 0xc8u * K));
+  if (g == 0u) break;
+  if ((g != 2u && g != 3u) || hle_ld32(GR(S + 0xbcu + 0xc8u * K)) != 0u) { multi = 0; break; }
+}
+const uint32_t tl = multi ? 0xc8u * (K < 8u ? K : 7u) + 0x20u : 0xccu;  /* stage words the x86 reads */
+const uint32_t nb = multi ? K : 1u;                                    /* buffers the x86 fills */
 int ok = (g0 == 2u || g0 == 3u) && m0 == 0u && size0 == 2u && gl_ok && guest_regs[0x20a] == 0u && n <= 0x4000u
-         && hle_ld32(GR(0x4f5cccu + 4u * g0)) == (g0 == 2u ? 0x4f59c0u : 0x4f598au)
+         && hle_ld32(GR(0x4f5cccu + 8u)) == 0x4f59c0u && hle_ld32(GR(0x4f5cccu + 12u)) == 0x4f598au
          && hle_ld32(GR(0x4f5cccu)) == 0x4f5cc2u;
-if (ok) {  /* ranges: frame+arguments F, stage T, table P, buffer B, source, and the words read */
+if (ok) {  /* ranges: frame+arguments F, stage T, table P, buffers B_k, sources, and the words read */
   const uint32_t n8 = 8u * n;
   const uint8_t *F = GR(E - 44u), *T = GR(S + 0xa0u), *P = GR(0x16e8c40u);
-  ok = HLE_SPAN(E - 44u, 48u) && HLE_SPAN(S + 0xa0u, 0xccu) && HLE_SPAN(0x16e8c40u, 8u)
-       && hle_apart(T, 0xccu, F, 48u) && hle_apart(T, 0xccu, P, 8u) && hle_apart(F, 48u, P, 8u)
+  ok = HLE_SPAN(E - 44u, 48u) && HLE_SPAN(S + 0xa0u, tl) && HLE_SPAN(0x16e8c40u, 0x20u)
+       && hle_apart(T, tl, F, 48u) && hle_apart(T, tl, P, 0x20u) && hle_apart(F, 48u, P, 0x20u)
        && hle_apart(F, 48u, GR(0x11e075cu), 4u) && hle_apart(F, 48u, GR(0x17f0c88u), 4u)
-       && hle_apart(F, 48u, GR(0x4f5cccu), 0x58u) && hle_apart(P, 8u, GR(0x11e075cu), 4u)
-       && hle_apart(P, 8u, GR(0x17f0c88u), 4u) && hle_apart(P, 8u, GR(0x4f5cccu), 0x58u);
-  if (ok && n8) {
-    const uint8_t *B = GR(0x16e8c60u), *X = GR(src);
-    ok = HLE_SPAN(0x16e8c60u, n8) && HLE_SPAN(src, n8) && hle_apart(B, n8, T, 0xccu) && hle_apart(B, n8, F, 48u)
-         && hle_apart(B, n8, P, 8u) && hle_apart(B, n8, X, n8) && hle_apart(B, n8, GR(0x11e075cu), 4u)
-         && hle_apart(B, n8, GR(0x17f0c88u), 4u) && hle_apart(B, n8, GR(0x4f5cccu), 0x58u)
-         && hle_apart(X, n8, F, 48u) && hle_apart(X, n8, P, 8u);
+       && hle_apart(F, 48u, GR(0x4f5cccu), 0x58u) && hle_apart(P, 0x20u, GR(0x11e075cu), 4u)
+       && hle_apart(P, 0x20u, GR(0x17f0c88u), 4u) && hle_apart(P, 0x20u, GR(0x4f5cccu), 0x58u);
+  for (uint32_t j = 0; ok && n8 && j < 2u; j++) {  /* both tess arrays (bundles may mix them) */
+    const uint32_t xa = j ? 0x1650c40u : 0x1670c40u;
+    const uint8_t *X = GR(xa);
+    ok = HLE_SPAN(xa, n8) && hle_apart(X, n8, F, 48u) && hle_apart(X, n8, P, 0x20u);
+    for (uint32_t k = 0; ok && k < nb; k++) {
+      const uint32_t ba = 0x16e8c60u + 0x20000u * k;
+      const uint8_t *B = GR(ba);
+      ok = HLE_SPAN(ba, n8) && hle_apart(B, n8, T, tl) && hle_apart(B, n8, F, 48u) && hle_apart(B, n8, P, 0x20u)
+           && hle_apart(B, n8, X, n8) && hle_apart(B, n8, GR(0x11e075cu), 4u)
+           && hle_apart(B, n8, GR(0x17f0c88u), 4u) && hle_apart(B, n8, GR(0x4f5cccu), 0x58u);
+    }
   }
 }
 if (!ok) {
@@ -220,13 +249,25 @@ if (!fnl_tcall(guest_regs, guest_mem)) {
   HLE_SET(0x10, E - 24u);
   HLE_TRANSLATED(0x4f5b96u); return;
 }
-CODSP_TC_STAT(57, 1u); CODSP_TC_STAT(58, 8u * (unsigned long long)n);
-if (PC != 0x4f5b96u) return;
+CODSP_TC_STAT(57, 1u);
+if (PC != 0x4f5b96u) { CODSP_TC_STAT(58, 8u * (unsigned long long)n); return; }
 HLE_SET(0x0, flag); HLE_SET(0x4, 0u); HLE_SET(0x8, edx0);  /* the x86 state at 0x4f5b96 */
-if (hle_ld32(GR(S + 0xbcu)) != 0u || hle_ld32(GR(S + 0x168u)) != 0u) { HLE_TRANSLATED(0x4f5b96u); return; }
-/* 0x4f5b96: no tcMod; next bundle (tcGen 0): 0x4f5cc2 */
-hle_st32(GR(E - 4u), 0x1708c60u); hle_st32(GR(E - 8u), S + 0x174u);
-hle_st32(GR(0x16e8c44u), 0x1708c60u);
+/* the same plan read again after the call (the runtime's thunks write no guest memory) */
+uint32_t K2 = 1u; int multi2 = hle_ld32(GR(S + 0xbcu)) == 0u;
+for (; multi2 && K2 < 8u; K2++) {
+  const uint32_t g = hle_ld32(GR(S + 0xa0u + 0xc8u * K2));
+  if (g == 0u) break;
+  if ((g != 2u && g != 3u) || hle_ld32(GR(S + 0xbcu + 0xc8u * K2)) != 0u) multi2 = 0;
+}
+if (!multi || !multi2 || K2 != K) { CODSP_TC_STAT(58, 8u * (unsigned long long)n); HLE_TRANSLATED(0x4f5b96u); return; }
+CODSP_TC_STAT(58, 8u * (unsigned long long)n * K);
+/* 0x4f5b96 for bundles 0..K-1: no tcMod; bundles 1..K-1 as bundle 0, without the copy
+   (texcoordsPtr[k] = the tess array, as the game's non-fast path; no GL registration
+   names svars.texcoords[k]); then bundle K has tcGen 0 (0x4f5cc2) or the loop ends */
+for (uint32_t k = 1u; k < K; k++)
+  hle_st32(GR(0x16e8c40u + 4u * k), hle_ld32(GR(S + 0xa0u + 0xc8u * k)) == 2u ? 0x1670c40u : 0x1650c40u);
+hle_st32(GR(E - 4u), 0x16e8c60u + 0x20000u * K); hle_st32(GR(E - 8u), S + 0xacu + 0xc8u * K);
+if (K < 8u) hle_st32(GR(0x16e8c40u + 4u * K), 0x16e8c60u + 0x20000u * K);
 HLE_SET(0x1c, hle_ld32(GR(E - 24u))); HLE_SET(0x18, hle_ld32(GR(E - 20u)));
 HLE_SET(0x14, hle_ld32(GR(E - 16u))); HLE_SET(0xc, hle_ld32(GR(E - 12u)));
 HLE_SET(0x0, 0u);
