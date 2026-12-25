@@ -131,9 +131,9 @@ ABI_EXCLUDE = ROOT / 'analysis/fnlevel_abi_exclude.txt'
 # N, --no-fnlevel-inline-callees turns it off.
 FNLEVEL_INLINE_CALLEES = 64
 FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
-# 0.2.7: CoDSP uses every swept unit except its C/C++ library (>= 0x51a800, a
-# unit there broke std::string during save loading), plus the verified hot CRT
-# units. A/B/A/B 2026-12-22: training 17.71 -> 17.14 ms, Stalingrad -9.4 %.
+# 0.2.7: CoDSP uses every swept unit except its C/C++ library (>= 0x51a800: its
+# math functions pass ZF to each other and were built with ABI flags, see
+# abi_flags_check.py --carriers), plus the verified hot CRT units. A/B/A/B 2026-12-22: training 17.71 -> 17.14 ms, Stalingrad -9.4 %.
 FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 # 2026-12-24: gamex86 and cgamex86 the same way: every swept unit below their
 # statically linked MSVC CRT (gamex86 >= 0x200747c0, cgamex86 >= 0x3003d850:
@@ -143,6 +143,9 @@ FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 # Bisect with --fnlevel-list gamex86=analysis/fnlevel_hot_gamex86.txt.
 FNLEVEL_FUNCTIONS['gamex86'] = ROOT / 'analysis/fnlevel_main_gamex86.txt'
 FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
+# --fnlevel-crt (off by default, pending phone measurement): hot C runtime leaves
+# of CoDSP: __getptd, tolower/toupper, rand, floor, __chkstk and the /GS check.
+FNLEVEL_CRT = {'codsp': ROOT / 'analysis/fnlevel_crt_codsp.txt'}
 # --fnlevel-all: every function accepted by tools/recomp/fnlevel_sweep.py.
 FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
 
@@ -160,9 +163,12 @@ def read_hex_list(path: Path) -> list[str]:
     return [u for u in re.split(r'[,\s]+', path.read_text(encoding='utf-8')) if u]
 
 
-def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool) -> tuple[list[str], set[str]]:
-    """(units, units patched without --abi-flags) for one module."""
+def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool,
+                    extra: Path | None = None) -> tuple[list[str], set[str]]:
+    """(units, units patched without --abi-flags) for one module; `extra`: a second list (--fnlevel-crt)."""
     units = read_hex_list(listing)
+    if extra is not None:
+        units += [u for u in read_hex_list(extra) if u not in units]
     if not abi_flags:
         return units, set(units)
     excluded = set(read_hex_list(ABI_EXCLUDE))
@@ -244,6 +250,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='bisecting: comma list of modules that use the swept lists (others keep the hot lists)')
     parser.add_argument('--fnlevel-list', action='append', default=[], metavar='MODULE=FILE',
                         help='bisecting: use this comma-separated function list for MODULE (no-ABI exclusions still apply)')
+    parser.add_argument('--fnlevel-crt', action='store_true',
+                        help='CoDSP also gets the hot C runtime functions of analysis/fnlevel_crt_codsp.txt as units '
+                             '(off by default until measured on the phone)')
     parser.add_argument('--no-hle', dest='hle', action='store_false',
                         help='fnlevel units without the hand-written C of tools/recomp/hle/<module>.py '
                              '(the default applies it to the units it covers)')
@@ -333,7 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             if name == module:
                 lists[module], use_all = Path(path), True
         if not args.no_default_args and module in lists:
-            units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, use_all)
+            units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, use_all,
+                                              FNLEVEL_CRT.get(module) if args.fnlevel_crt else None)
             # @file: thousands of addresses do not fit a Windows command line
             with tempfile.TemporaryDirectory() as tmp:
                 every = None

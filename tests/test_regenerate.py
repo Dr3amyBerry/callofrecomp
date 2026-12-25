@@ -182,6 +182,19 @@ class RegenerateTests(unittest.TestCase):
             _, off = regenerate.fnlevel_batches("codsp", listing, False, True)
             self.assertEqual(off, set(units))
 
+    def test_crt_units_are_opt_in(self):
+        self.assertFalse(self._parse()["fnlevel_crt"])
+        self.assertTrue(self._parse("--fnlevel-crt")["fnlevel_crt"])
+        main, crt = regenerate.FNLEVEL_FUNCTIONS["codsp"], regenerate.FNLEVEL_CRT["codsp"]
+        extra = regenerate.read_hex_list(crt)
+        self.assertEqual(len(extra), 11)
+        units, _ = regenerate.fnlevel_batches("codsp", main, True, False)
+        self.assertFalse(set(extra) & set(units))
+        with_crt, excluded = regenerate.fnlevel_batches("codsp", main, True, False, crt)
+        self.assertEqual(with_crt, units + extra)
+        self.assertFalse(set(extra) & excluded)   # none passes flags to another function
+        self.assertLessEqual(set(extra), set(regenerate.read_hex_list(regenerate.FNLEVEL_ALL["codsp"])))
+
 
 if __name__ == "__main__":
     unittest.main()
