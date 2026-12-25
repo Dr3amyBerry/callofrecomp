@@ -718,12 +718,42 @@ if (rng() % 8u) {   /* a heap of 1..300 entries over a 286-symbol tree, depths s
 }
 """)
 
+# 0x42af00, the save buffer's "room for ESI more bytes" helper, called before
+# every write of the script-variable and game-state serialization (130 call
+# sites): ECX = used [0x885e8c], [0x885e90] = used + ESI; if
+# [0x885e78] + used + ESI > [0x885e64] (signed) it raises an error
+# (0x42a510, 0x42e660): HLE_FALLBACK, nothing written yet. Else
+# EAX = [0x13f9e38] + used, EDX = [0x13f9e38], flags of that cmp. The body
+# is copied at the call sites (fnlevel.py --unit-calls), so the gain is the
+# unit call it saves. Fixed global addresses: no aliasing to check beyond
+# what the x86 order already gives (all reads happen as on x86, the one store
+# goes to [0x885e90], which nothing here reads).
+SAVE_ROOM = HleFunction(0x42af00, r"""
+const uint32_t used = hle_ld32(GR(0x885e8cu)), extra = hle_ld32(GR(0x885e78u));
+const uint32_t want = used + HLE_REG(0x18), end = extra + want, lim = hle_ld32(GR(0x885e64u));
+if ((int32_t)end > (int32_t)lim) HLE_FALLBACK();
+hle_st32(GR(0x885e90u), want);
+const uint32_t base = hle_ld32(GR(0x13f9e38u));
+HLE_SET(0x0, base + used); HLE_SET(0x4, used); HLE_SET(0x8, base);
+hle_dz_flags_sub(guest_regs, end, lim);
+HLE_RET(0u);
+""", 0, '0x42af00 save buffer reserve (ESI bytes)', support=_CORE,
+    test_setup=r"""
+if (rng() % 4u) {   /* the four globals near each other, room mostly available */
+  const uint32_t used = rng() % 0x8000u;
+  st32(mem[0], 0x885e8cu, used); st32(mem[0], 0x885e78u, rng() % 0x100u);
+  st32(mem[0], 0x885e64u, rng() % 8u ? used + 0x1000u + rng() % 0x1000u : used + rng() % 8u);
+  SETR(0x18, rng() % 8u ? 1u + rng() % 8u : rng());
+}
+""")
+
 UNITS = [
     HleUnit(0x498b70, (LONGEST_MATCH,), 'zlib longest_match'),
     HleUnit(0x498fc0, DEFLATE_FAST, 'zlib deflate_fast'),
     HleUnit(0x49d250, (COMPRESS_BLOCK,), 'zlib compress_block'),
     HleUnit(0x497bd0, (ADLER32,), 'zlib adler32'),
     HleUnit(0x49bf00, (PQDOWNHEAP,), 'zlib pqdownheap'),
+    HleUnit(0x42af00, (SAVE_ROOM,), 'save buffer reserve'),
 ]
 
 # Join the module's registry (hle.registry('codsp') reads codsp.UNITS).
