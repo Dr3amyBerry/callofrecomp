@@ -108,6 +108,21 @@ public final class LauncherActivity extends Activity {
             new int[]{Color.rgb(36, 43, 28), Color.rgb(22, 26, 18)});
         scroll.setBackground(background);
         scroll.addView(layout);
+        // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars
+        // (the background still runs behind them). Older versions report zero insets here.
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            int l, t, r, b;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout());
+                l = i.left; t = i.top; r = i.right; b = i.bottom;
+            } else {
+                l = insets.getSystemWindowInsetLeft(); t = insets.getSystemWindowInsetTop();
+                r = insets.getSystemWindowInsetRight(); b = insets.getSystemWindowInsetBottom();
+            }
+            layout.setPadding(dp(20) + l, dp(28) + t, dp(20) + r, dp(28) + b);
+            return insets;
+        });
 
         // Header: original reticle mark, title and version.
         LinearLayout header = new LinearLayout(this);
