@@ -191,7 +191,7 @@ DEFAULT_PCODE2C_ARGS = {
 
 def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls: Path | None,
                        indirect: bool = False, thunks: bool = False, inline: int = 0,
-                       abi_exclude: Path | None = None) -> list[str]:
+                       abi_exclude: Path | None = None, chunks: bool = False) -> list[str]:
     """Options of `fnlevel.py patch` for one batch of a module translated with module_args.
 
     indirect: --indirect-unit-calls (only with unit calls); thunks: also
@@ -205,9 +205,12 @@ def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls:
             *([] if hle else ['--no-hle']),
             *([] if direct else ['--no-direct-calls']),
             *([REP_STRING_FAST] if REP_STRING_FAST in module_args else []),
+            # the units of hooked functions call the hook at their entry (fnlevel.build_unit)
+            *[a for a in module_args if a.startswith('--entry-hook=')],
             *(['--unit-calls', f'@{unit_calls}'] if unit_calls is not None and direct else []),
             *(['--indirect-unit-calls'] if indirect else []),
             *(['--thunk-calls'] if indirect and thunks else []),
+            *(['--chunk-calls'] if indirect and chunks else []),
             *(['--inline-callees', str(inline)] if inline and unit_calls is not None and direct else []),
             *(['--abi-exclude', f'@{abi_exclude}'] if inline and abi_exclude is not None
               and unit_calls is not None and direct else [])]
@@ -257,6 +260,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-fnlevel-thunk-calls', dest='fnlevel_thunk_calls', action='store_false',
                         help='CALLIND/BRANCHIND of units to host thunks (imports: OpenGL, CRT, kernel32) leave '
                              'through the dispatcher (the default runs the thunk in place: fnlevel.py --thunk-calls)')
+    # Default since 2026-12-25 (exact: runtime guest_chunk_call is guest_run's page
+    # shortcut, nested like fnl_call; fnlevel_diff, 0 mismatches). Profile of the
+    # TECNO, Stalingrad: ~10 % of the game thread was dispatcher round trips and
+    # chunk wrappers after units left at calls into other modules (game/cgame
+    # imports and exports) and library code reached through pointers.
+    parser.add_argument('--no-fnlevel-chunk-calls', dest='fnlevel_chunk_calls', action='store_false',
+                        help='CALLIND/BRANCHIND/jumps of units to a PC that starts no unit of their module (other '
+                             'modules, library code) leave through the dispatcher (the default runs that chunk '
+                             'nested: fnlevel.py --chunk-calls)')
     parser.add_argument('--fnlevel-inline-callees', type=int, default=FNLEVEL_INLINE_CALLEES, metavar='N',
                         help='CALLs between fnlevel units to a callee of at most N instructions run a p-code copy '
                              f'of it in the caller (fnlevel.py --inline-callees; default {FNLEVEL_INLINE_CALLEES})')
@@ -336,7 +348,8 @@ def main(argv: list[str] | None = None) -> int:
                                     '--pe', str(binary), '--functions', f'@{listing}', '--c-dir', str(args.out),
                                     *fnlevel_patch_args(module_args, abi, args.hle, every,
                                                         args.fnlevel_indirect_calls, args.fnlevel_thunk_calls,
-                                                        args.fnlevel_inline_callees, noabi)],
+                                                        args.fnlevel_inline_callees, noabi,
+                                                        args.fnlevel_chunk_calls)],
                                    check=True, stdout=subprocess.DEVNULL)
             hle_units = sorted(f'{lo:x}' for lo in hle_registry(module) if f'{lo:x}' in units) if args.hle else []
             print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags, '
@@ -348,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
                           and args.fnlevel_indirect_calls and '--fast-direct-calls' in module_args,
                           'fnlevel_thunk_calls': bool(units) and args.fnlevel_unit_calls
                           and args.fnlevel_indirect_calls and args.fnlevel_thunk_calls
+                          and '--fast-direct-calls' in module_args,
+                          'fnlevel_chunk_calls': bool(units) and args.fnlevel_unit_calls
+                          and args.fnlevel_indirect_calls and args.fnlevel_chunk_calls
                           and '--fast-direct-calls' in module_args,
                           'fnlevel_inline_callees': args.fnlevel_inline_callees if units and args.fnlevel_unit_calls
                           and '--fast-direct-calls' in module_args else 0}

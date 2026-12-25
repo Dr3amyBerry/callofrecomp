@@ -828,7 +828,7 @@ CONV = re.compile(r'\b(f2d|d2f)\(')
 
 def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
                name=None, static=True, direct_calls=True, unit_calls=None, hle_resume=frozenset(),
-               rep_fast=False, indirect=None, jump_tables=None):
+               rep_fast=False, indirect=None, jump_tables=None, entry_hooks=None):
     """C lines of one function unit plus statistics.
 
     fn_insns: the function's instructions (address order); entries: the
@@ -845,11 +845,26 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     jump_tables ({switch `jmp` address: case targets}, pcode2c.jump_tables):
     a switch BRANCHIND of the function goes straight to the entry labels of
     the cases that are unit entries (FnGen._switch_exit).
+    entry_hooks ({guest address: C function}, pcode2c --entry-hook): a hook at
+    the function start runs whenever the unit is entered there (fnl_entry with
+    PC at the start: the dispatcher, unit calls, tail calls, indirect jumps),
+    with every register in guest_regs, as the chunk runs it at its label. A
+    hook anywhere else, or a direct jump back to a hooked start, is refused
+    (ValueError). Hooked starts are never copied into callers (unit_callees).
     """
     body = [(a, n, [(mn, o, list(ins)) for mn, o, ins in ops]) for a, n, ops in fn_insns]
     if not body:
         raise ValueError('empty function')
     lo = body[0][0]
+    hook = (entry_hooks or {}).get(lo)
+    if entry_hooks:
+        inside = {a for a, _, _ in body}
+        stray = sorted(a for a in entry_hooks if a in inside and a != lo)
+        if stray:
+            raise ValueError(f'function {lo:x}: entry hook inside the body at {stray[0]:x}')
+        if hook and any(mn in ('BRANCH', 'CBRANCH') and ins and ins[0][0] == 'm' and ins[0][1] == lo
+                        for _, _, ops in body for mn, _, ins in ops):
+            raise ValueError(f'function {lo:x}: a direct jump back to its hooked start')
     pure = frozenset(k for k, v in userops.items() if unit_callother(v))
     unit_linkage = unit_calls is not None
     unit_calls = (unit_calls or {}) if direct_calls else {}
@@ -940,7 +955,11 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     text = ([f'{head} {fn}(uint8_t *restrict guest_regs, '
              'uint8_t *restrict guest_mem) {', '#define GR(a) (guest_mem + (uint32_t)(a))']
             + decls + [f' static const {ctype} fnl_idx[{span}] = {{{table}}};'] + lines
-            + ['fnl_entry:', ' ' + load_code(live_at_entry), *dispatch, *cases,
+            + ['fnl_entry:', *([f' if (PC == 0x{lo:x}u) {{ extern void {hook}(uint8_t *, uint8_t *); '
+                                 'FNL_ESCAPE(guest_regs, guest_mem); '
+                                 f'{hook}(guest_regs, guest_mem); FNL_ESCAPE(guest_regs, guest_mem); }}']
+                               if hook else []),
+               ' ' + load_code(live_at_entry), *dispatch, *cases,
                                default, ' } }', '}',
                                '#undef GR', ''])
     text = [CONV.sub(r'fnl_\1(', l.replace('R+', 'guest_regs+').replace('G(', 'GR('))
@@ -1307,7 +1326,7 @@ class CallSummaries:
 
 
 def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True, copies=None,
-                 pure_ops=None, no_abi=frozenset()):
+                 pure_ops=None, no_abi=frozenset(), hooked=frozenset()):
     """{target: callee} for build_unit(unit_calls=...): every unit start in `units`.
 
     callee: {'name': C function, 'summary': CallSummaries result or None,
@@ -1315,7 +1334,8 @@ def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True, c
     for the entry at its start, or None, 'copy': inline_body of the unit (at
     most `copies` instructions for a leaf, copies // 2 for a unit with calls;
     needs summaries) or None, 'abi': False for
-    the units of no_abi (translated without ABI flags)}.
+    the units of no_abi (translated without ABI flags)}. Units starting at an
+    entry hook (hooked) are never copied: the hook runs at the unit's entry.
     A unit with an HLE body at its start keeps its call-site copy unless it
     is a loop-free leaf (is_leaf, loop_free): straight-line code inlined as p-code
     keeps the caller's registers and x87 stack in place, which the call-site
@@ -1331,7 +1351,7 @@ def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True, c
             f = next((f for f in unit.functions if f.entry == t), None)
             if f is not None:
                 inline = hle.callsite_copy(ident, unit, f)
-        if copies and summaries is not None and (unit is None or inline is not None):
+        if copies and summaries is not None and (unit is None or inline is not None) and t not in hooked:
             try:
                 copy = inline_body(summaries.fn_of(t), t, copies, pure_ops)
             except ValueError:
@@ -1356,10 +1376,12 @@ def unit_hash(pc, bits):
     return ((pc * 0x9E3779B1) & 0xffffffff) >> (32 - bits)
 
 
-def unit_table(ident, units, thunks=False):
+def unit_table(ident, units, thunks=False, chunks=False):
     """(C lines, build_unit `indirect`) of the module's unit table (fnl_ufind)
     and of `<ident>_fnl_icall`, the call through it that unit sites use.
     thunks: --thunk-calls, the sites also run host thunks in place (fnl_tcall).
+    chunks: --chunk-calls, a PC that starts no unit of the module runs its
+    chunk nested (fnl_icall_chunk: guest_chunk_call) instead of returning 0.
 
     Open addressing with linear probing, at most half full; slot order is
     deterministic (units inserted in address order)."""
@@ -1375,7 +1397,7 @@ def unit_table(ident, units, thunks=False):
             h = (h + 1) & (size - 1)
         keys[h], fns[h] = t, f'{ident}_fnl_{t:x}'
     ind = {'keys': f'{ident}_fnl_ukeys', 'fns': f'{ident}_fnl_ufns', 'bits': bits, 'call': f'{ident}_fnl_icall',
-           'thunks': bool(thunks)}
+           'thunks': bool(thunks), 'chunks': bool(chunks)}
     lines = [UTAB_BEGIN, '#include "fnlevel_rt.h"']
     lines += [f'extern FNL_UNIT void {f}(uint8_t *restrict, uint8_t *restrict);' for f in fns if f]
     lines.append(f'static const uint32_t {ind["keys"]}[{size}] = {{')
@@ -1386,7 +1408,8 @@ def unit_table(ident, units, thunks=False):
               '/* one out-of-line lookup and call for every site of the module */',
               f'FNL_HIDDEN __attribute__((noinline)) int {ind["call"]}(uint8_t *restrict guest_regs, '
               'uint8_t *restrict guest_mem) {',
-              f' return fnl_icall({ind["keys"]}, {ind["fns"]}, {bits}u, guest_regs, guest_mem);', '}', UTAB_END]
+              f' return {"fnl_icall_chunk" if chunks else "fnl_icall"}({ind["keys"]}, {ind["fns"]}, {bits}u, '
+              'guest_regs, guest_mem);', '}', UTAB_END]
     return lines, ind
 
 
@@ -1430,12 +1453,18 @@ CASE_LINE = re.compile(r'^  case 0x([0-9a-f]+)u: goto L_([0-9a-f]+);$')
 GOTO = re.compile(r'goto L_([0-9a-f]+);')
 
 
-def patch_chunk_units(lines, ident, ci, units, chunk_range=None):
+def patch_chunk_units(lines, ident, ci, units, chunk_range=None, secondary=()):
     """patch_fast_chunk for several units of one chunk in a single pass.
 
     units: [(unit lines, unit entries, lo, name or None)]. An entry claimed by
     several units (overlapping body ranges) goes to the unit that starts
     there, else to the lowest unit containing it. Returns (lines, {lo: hit}).
+
+    secondary: [(unit entries, lo, name or None)] of extern units (UNIT_ATTR,
+    --unit-calls) that start in another chunk but have entries in this one (a
+    function cut by a chunk boundary, secondary_units): those entries enter
+    the unit too, after the entries of `units`, instead of the chunk's
+    translation of the rest of the function. Their hits are in the result.
     """
     fast = f'{ident}_chunk_{ci}_fast_spaces'
     body = f'{ident}_chunk_{ci}_fast_body'
@@ -1455,11 +1484,17 @@ def patch_chunk_units(lines, ident, ci, units, chunk_range=None):
         for e in unit_entries:
             owner.setdefault(e, lo)
     owner.update({lo: lo for lo in fn_of})
+    secondary = sorted((u for u in secondary if u[1] not in fn_of), key=lambda u: u[1])
+    for unit_entries, lo, name in secondary:
+        fn_of[lo] = name or f'{ident}_fnl_{lo:x}'
+        for e in unit_entries:
+            owner.setdefault(e, lo)
+    primary = {u[2] for u in units}
     hits = {lo: [] for lo in fn_of}
 
     def enter(m):
         e = int(m[1], 16)
-        if e not in fn_of:
+        if e not in primary:
             return m[0]
         return f'{{ PC=0x{e:x}u; {fn_of[e]}(guest_regs, guest_mem); goto dyn; }}'
     patched = lines[:s + 1]
@@ -1475,7 +1510,7 @@ def patch_chunk_units(lines, ident, ci, units, chunk_range=None):
         patched.append(l)
     patched += lines[end:]
     for lo, hit in hits.items():
-        if lo not in hit:
+        if lo in primary and lo not in hit:
             raise ValueError(f'function {lo:x} is not a dispatch entry of chunk {ci}')
     exit_check = ''
     if chunk_range:
@@ -1484,6 +1519,12 @@ def patch_chunk_units(lines, ident, ci, units, chunk_range=None):
     cases = [f'  case 0x{e:x}u: {fn_of[lo]}(guest_regs, guest_mem);{exit_check} continue;'
              for lo in fn_of for e in sorted(hits[lo])]
     unit_text = [l for u in units for l in u[0]]
+    if not units and not any(hits.values()):
+        return lines, {}
+    externs = [f'extern {UNIT_ATTR} {fn_of[lo]}(uint8_t *restrict, uint8_t *restrict);'
+               for _, lo, _ in secondary if hits[lo]]
+    if externs:  # FNL_UNIT: a part may hold no unit of its own before this chunk
+        unit_text += ['#include "fnlevel_rt.h"', *externs]
     hits = {lo: sorted(h) for lo, h in hits.items()}
     if wrapped:
         w = next(i for i in range(end, len(patched)) if patched[i].startswith(head))
@@ -1496,6 +1537,26 @@ def patch_chunk_units(lines, ident, ci, units, chunk_range=None):
                f'  default: {body}(guest_regs, guest_mem); return;', ' }', '}', '']
     patched[end + 1:end + 1] = wrapper
     return patched[:s] + unit_text + patched[s:], hits
+
+
+def secondary_units(units, chunk_of, starts=frozenset()):
+    """{chunk: [(unit entries, lo, name)]} for patch_chunk_units(secondary=...).
+
+    units: [(unit entries, lo, name or None)]. A function cut by a chunk
+    boundary is one unit (function_insns), entered at all its entries, but
+    only the chunk of its start used to dispatch to it: a return to a call
+    site beyond the boundary (after the stack was unwound to the dispatcher,
+    e.g. by a call that left the unit) ran the rest of the function as chunk
+    code. Every other chunk holding entries of the unit gets them here.
+    starts: unit starts of the module; never claimed as secondary entries
+    (a unit starting there owns them, whichever batch patches it)."""
+    out = {}
+    for unit_entries, lo, name in units:
+        ci = chunk_of[lo]
+        mine = [e for e in unit_entries if e in chunk_of and chunk_of[e] != ci and e not in starts]
+        for cj in sorted({chunk_of[e] for e in mine}):
+            out.setdefault(cj, []).append(([e for e in mine if chunk_of[e] == cj], lo, name))
+    return out
 
 
 def chunk_range(insns, ci):
@@ -1621,6 +1682,13 @@ def main():
         p.add_argument('--thunk-calls', action='store_true',
                        help='with --indirect-unit-calls: a CALLIND/BRANCHIND to a host thunk (imports) runs it '
                             'in place (guest_thunk_call) and the unit continues at the return address')
+        p.add_argument('--chunk-calls', action='store_true',
+                       help='with --indirect-unit-calls: a CALLIND/BRANCHIND/jump whose target starts no unit of '
+                            'the module (another module, library code) runs the chunk guest_run would run for it, '
+                            'nested (runtime guest_chunk_call), and the unit continues at the return address')
+        p.add_argument('--entry-hook', action='append', default=[], metavar='ADDR=C_FUNCTION',
+                       help='the entry hooks of the module translation (pcode2c --entry-hook): a unit starting '
+                            'at ADDR calls C_FUNCTION(guest_regs, guest_mem) when entered there')
         p.add_argument('--inline-callees', type=int, default=0, metavar='N',
                        help='with --unit-calls: a CALL to a unit of at most N reachable instructions '
                             '(half that with calls; no indirect jumps, every path ends in RET) runs a copy of its p-code in the '
@@ -1660,6 +1728,9 @@ def main():
     if not args.no_switch_dispatch:
         from pe_inspect import PEFile
         kw['jump_tables'] = {a: t for a, t in pcode2c.jump_tables(insns, PEFile(args.pe)).items() if t}
+    hooks = pcode2c.parse_entry_hooks(args.entry_hook)
+    if hooks:
+        kw['entry_hooks'] = hooks
     if args.unit_calls:
         all_units = [int(x, 16) for x in read_functions(args.unit_calls)]
         missing = sorted(set(los) - set(all_units))
@@ -1673,14 +1744,16 @@ def main():
         kw['unit_calls'] = unit_callees(ident, all_units, summaries, registry, inline_hle=not args.no_inline_hle,
                                         copies=args.inline_callees,
                                         pure_ops=frozenset(k for k, v in userops.items() if unit_callother(v)),
-                                        no_abi=no_abi)
+                                        no_abi=no_abi, hooked=frozenset(hooks))
         kw['resume'] = {lo: u.entries() for lo, u in registry.items()}
         if args.indirect_unit_calls and not args.no_direct_calls:
-            table, kw['indirect'] = unit_table(ident, all_units, thunks=args.thunk_calls)
+            table, kw['indirect'] = unit_table(ident, all_units, thunks=args.thunk_calls, chunks=args.chunk_calls)
     elif args.indirect_unit_calls:
         raise SystemExit('--indirect-unit-calls needs --unit-calls')
     if args.thunk_calls and not args.indirect_unit_calls:
         raise SystemExit('--thunk-calls needs --indirect-unit-calls')
+    if args.chunk_calls and not args.indirect_unit_calls:
+        raise SystemExit('--chunk-calls needs --indirect-unit-calls')
     table = table if kw.get('indirect') else None
     if args.cmd == 'emit':
         out = ['// Generated by tools/recomp/fnlevel.py. Do not commit.', '#include "recomp_rt.h"', '']
@@ -1720,12 +1793,23 @@ def main():
             raise SystemExit(f'{part_of[ci]} already contains the unit for {lo:x}')
         by_chunk.setdefault(ci, []).append((unit, unit_entries, lo, None))
         infos[lo] = info
-    for ci, units in sorted(by_chunk.items()):
+    # extern units only: the wrapper of another part must reach the unit
+    second = (secondary_units([(e, lo, None) for units in by_chunk.values() for _, e, lo, _ in units], chunk_of,
+                              frozenset(all_units)) if args.unit_calls else {})
+    for ci in sorted(set(by_chunk) | set(second)):
+        units = by_chunk.get(ci, [])
+        if ci not in part_of:
+            raise SystemExit(f'chunk {ci} has no fast translation; regenerate with --fast-entry-chunks including {ci}')
         p = part_of[ci]
-        texts[p], hits = patch_chunk_units(texts[p], ident, ci, units, chunk_range=chunk_range(insns, ci))
+        texts[p], hits = patch_chunk_units(texts[p], ident, ci, units, chunk_range=chunk_range(insns, ci),
+                                           secondary=second.get(ci, ()))
         for lo, hit in hits.items():
+            if chunk_of[lo] != ci:
+                infos[lo]['secondary_entries'] = infos[lo].get('secondary_entries', 0) + len(hit)
+                continue
             infos[lo].update(chunk=ci, part=p.name, patched_entries=len(hit))
-            print(infos[lo])
+    for lo in sorted(infos):
+        print(infos[lo])
     if table:  # every batch writes the same table (same --unit-calls list) into the first part
         texts[parts[0]] = put_unit_table(texts[parts[0]], table)
     out_dir = args.out_dir or args.c_dir

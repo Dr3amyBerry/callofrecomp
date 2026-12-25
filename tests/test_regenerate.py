@@ -82,7 +82,11 @@ class RegenerateTests(unittest.TestCase):
         self.assertFalse(self._parse("--no-fnlevel-unit-calls")["fnlevel_unit_calls"])
 
     def test_fnlevel_patch_args(self):
-        codsp = regenerate.DEFAULT_PCODE2C_ARGS["codsp"]
+        hooks = [a for a in regenerate.DEFAULT_PCODE2C_ARGS["codsp"] if a.startswith("--entry-hook=")]
+        self.assertEqual(len(hooks), 5)
+        self.assertEqual(regenerate.fnlevel_patch_args(regenerate.DEFAULT_PCODE2C_ARGS["codsp"], True, True, None)[-5:],
+                         hooks)  # the UI aspect hooks reach the units of the hooked functions
+        codsp = [a for a in regenerate.DEFAULT_PCODE2C_ARGS["codsp"] if a not in hooks]
         units = Path("u.txt")
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, None),
                          ["--x87-double-slots", "--x87-vstack-cfg", "--abi-flags", "--rep-string-fast"])
@@ -101,6 +105,10 @@ class RegenerateTests(unittest.TestCase):
         self.assertNotIn("--indirect-unit-calls", regenerate.fnlevel_patch_args(cgame, True, True, units, True))
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, units, True, True)[-4:],
                          ["--unit-calls", "@u.txt", "--indirect-unit-calls", "--thunk-calls"])
+        self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, units, True, True, chunks=True)[-5:],
+                         ["--unit-calls", "@u.txt", "--indirect-unit-calls", "--thunk-calls", "--chunk-calls"])
+        self.assertNotIn("--chunk-calls", regenerate.fnlevel_patch_args(codsp, True, True, units, False, True,
+                                                                         chunks=True))
         self.assertNotIn("--thunk-calls", regenerate.fnlevel_patch_args(codsp, True, True, units, False, True))
         self.assertNotIn("--thunk-calls", regenerate.fnlevel_patch_args(cgame, True, True, units, True, True))
         no_cfg = [a for a in codsp if a != "--x87-vstack-cfg"]

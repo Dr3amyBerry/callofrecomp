@@ -57,11 +57,12 @@ GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
-static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, icall_hits, thunk_hits, thunk_miss, switch_hits;
+static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, icall_hits, thunk_hits, thunk_miss, switch_hits, chunk_hits;
 #define HLE_HIT() (hle_hits++)
 #define HLE_FAST() (hle_fast++)
 #define FNL_ICALL_HIT() (icall_hits++)
 #define FNL_SWITCH_HIT() (switch_hits++)
+#define FNL_CHUNK_HIT() (chunk_hits++)
 /* units run with recomp_miss 0: a thunk call must not leave it set (thunk_miss counts violations) */
 #define FNL_THUNK_HIT() (thunk_hits++, thunk_miss += recomp_miss != 0)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
@@ -169,6 +170,19 @@ static int in_module(uint32_t pc) {
   for (int i = 0; i < NCHUNKS; i++) if (pc >= starts[i] && pc < ends[i]) return i;
   return -1;
 }
+/* --chunk-calls: the candidate's chunk for PC, nested, as runtime/guest.c's
+   guest_chunk_call runs it (the run loop below is guest_run). */
+/* entry hooks (pcode2c --entry-hook, as the UI aspect hooks of runtime/guest.c):
+   rewrite the first stack argument from the registers and memory they see */
+static unsigned long hook_hits;
+void fnl_test_hook(uint8_t *r, uint8_t *m) {
+  uint32_t esp, v; memcpy(&esp, r + 0x10, 4); hook_hits++;
+  memcpy(&v, m + ((esp + 4u) & 0xffffu), 4); v = v * 3u + (uint32_t)r[0x1];
+  memcpy(m + ((esp + 4u) & 0xffffu), &v, 4); }
+__attribute__((noinline)) int guest_chunk_call(void) {
+  int i = in_module(PC);
+  if (i < 0 || th_pc(PC) || recomp_depth >= 200) return 0;
+  recomp_depth++; recomp_miss = 0; tab[1][i](); recomp_depth--; recomp_miss = 0; return 1; }
 static int steps;
 static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step or memory budget, 4: #DE */
   memcpy(R, regs[w], 0x2000); MEM = mem[w]; PC = pcs[w];
@@ -182,7 +196,9 @@ static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step 
     if ((i = in_module(PC)) < 0) break;
     if (++steps > 20000) return 3;
     recomp_miss = 0; recomp_depth = 0; tab[w][i]();
-    if (recomp_miss && PC >= starts[i] && PC < ends[i]) { memcpy(regs[w], R, 0x2000); pcs[w] = PC; return 2; }
+    /* a thunk address inside the range of a chunk that mixes code and stubs (chunk_size below the
+       function) is no miss: the loop runs the thunk first, as guest_run does */
+    if (recomp_miss && !th_pc(PC) && PC >= starts[i] && PC < ends[i]) { memcpy(regs[w], R, 0x2000); pcs[w] = PC; return 2; }
   }
   memcpy(regs[w], R, 0x2000); pcs[w] = PC;
   return 0;
@@ -317,8 +333,8 @@ FNL_MAIN_ATTR int main(void) {
     }
   }
   if (thunk_miss) { fprintf(stderr, "recomp_miss left set by %%lu thunk calls\n", thunk_miss); mismatches++; }
-  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu hle_fast=%%lu icall_hits=%%lu thunk_hits=%%lu switch_hits=%%lu mismatches=%%d\n",
-         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, hle_fast, icall_hits, thunk_hits, switch_hits, mismatches);
+  printf("trials=%%d rounds=%%d resumed=%%d distinct_return_sites=%%d/%%d returned=%%d left=%%d capped=%%d trapped=%%d miss=%%d hle_runs=%%lu hle_fast=%%lu icall_hits=%%lu thunk_hits=%%lu switch_hits=%%lu chunk_hits=%%lu hook_hits=%%lu mismatches=%%d\n",
+         %(trials)d, rounds, resumed, distinct, NRETS, returned, left, capped, trapped, miss, hle_hits, hle_fast, icall_hits, thunk_hits, switch_hits, chunk_hits, hook_hits, mismatches);
   return mismatches ? 1 : 0;
 }
 """
@@ -327,7 +343,7 @@ FNL_MAIN_ATTR int main(void) {
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
             direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
             hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False, thunk_calls=False,
-            pe=None, switch_dispatch=True):
+            pe=None, switch_dispatch=True, chunk_calls=False, entry_hooks=None):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -345,7 +361,14 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     indirect_calls (with unit_calls): `fnlevel.py --indirect-unit-calls`, the
     unit table of all units appended to the candidate. thunk_calls (with
     indirect_calls): `fnlevel.py --thunk-calls`, units run the harness thunks
-    in place.
+    in place. chunk_calls (with indirect_calls): `fnlevel.py --chunk-calls`,
+    a target that starts no unit runs its candidate chunk nested (the
+    harness guest_chunk_call). With unit_calls, entries of a unit that lie
+    in another chunk (a chunk size below the function size) enter the unit
+    from that chunk's wrapper too, as `fnlevel.py patch` does (secondary_units).
+    entry_hooks ({address: C function}): pcode2c --entry-hook on both sides
+    and fnlevel.build_unit entry_hooks on the candidate (the harness defines
+    fnl_test_hook: it rewrites the first stack argument and counts hook_hits).
     pe: a harness PE with the module's image bytes (harness_pe): both sides
     get the switch cases of its jump tables as entries, as in a real build,
     and the candidate units go straight to them (fnlevel.build_unit
@@ -353,6 +376,8 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     """
     userops = userops or {}
     pe = pe or PE
+    present = {a for a, _, _ in insns}
+    entry_hooks = {a: f for a, f in (entry_hooks or {}).items() if a in present} or None
     tables = {a: t for a, t in pcode2c.jump_tables(insns, pe).items() if t}
     saved = pcode2c.CHUNK
     pcode2c.CHUNK = chunk_size
@@ -363,7 +388,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
                 insns, userops, pe, 'T.exe', ident, parts=1, x87_virtual_stack=True,
                 x87_value_cache=values, fast_entry_chunks='all', function_entries=function_entries,
                 fast_direct_calls=direct_calls, x87_double_slots=fnlevel.DSLOTS,
-                rep_string_fast=rep_fast and ident == 'can')
+                rep_string_fast=rep_fast and ident == 'can', entry_hooks=entry_hooks)
             unsupported = {k: v for k, v in unsupported.items() if not fnlevel.unit_callother(k)}
             if unsupported:
                 raise ValueError(f'unsupported ops {unsupported}')
@@ -380,15 +405,16 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             fns = dict(units)
             calls = fnlevel.unit_callees('can', fns, fnlevel.CallSummaries(fns.__getitem__, fns), hle_units,
                                          pure_ops=frozenset(k for k, v in userops.items() if fnlevel.unit_callother(v)),
-                                         no_abi=frozenset(u for u in fns if not (unit_abi or {}).get(u, abi_flags)))
+                                         no_abi=frozenset(u for u in fns if not (unit_abi or {}).get(u, abi_flags)),
+                                         hooked=frozenset(entry_hooks or ()))
             if indirect_calls:
-                table, indirect = fnlevel.unit_table('can', fns, thunks=thunk_calls)
+                table, indirect = fnlevel.unit_table('can', fns, thunks=thunk_calls, chunks=chunk_calls)
         info, unit_entries, infos, by_chunk = {}, [], {}, {}
         for ulo, fn in units:
             unit, ue, uinfo = fnlevel.build_unit(
                 fn, entries, chunk_of, 'can', userops, values=values, abi_flags=(unit_abi or {}).get(ulo, abi_flags),
                 direct_calls=direct_calls, unit_calls=calls, rep_fast=rep_fast, indirect=indirect,
-                jump_tables=tables if switch_dispatch else None,
+                jump_tables=tables if switch_dispatch else None, entry_hooks=entry_hooks,
                 hle_resume=frozenset(hle_units[ulo].entries()) if ulo in hle_units and calls is not None else ())
             if ulo in hle_units:
                 unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo])
@@ -397,11 +423,17 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             infos[ulo] = uinfo
             if ulo == lo:
                 info, unit_entries = uinfo, ue
-        for ci, group in sorted(by_chunk.items()):
-            out[1], hits = fnlevel.patch_chunk_units(out[1], 'can', ci, group,
-                                                     chunk_range=fnlevel.chunk_range(insns, ci))
+        second = (fnlevel.secondary_units([(ue, ulo, None) for g in by_chunk.values() for _, ue, ulo, _ in g],
+                                          chunk_of, frozenset(u for u, _ in units)) if unit_calls else {})
+        for ci in sorted(set(by_chunk) | set(second)):
+            out[1], hits = fnlevel.patch_chunk_units(out[1], 'can', ci, by_chunk.get(ci, []),
+                                                     chunk_range=fnlevel.chunk_range(insns, ci),
+                                                     secondary=second.get(ci, ()))
             for ulo, hit in hits.items():
-                infos[ulo]['patched_entries'] = len(hit)
+                if chunk_of[ulo] != ci:
+                    infos[ulo]['secondary_entries'] = infos[ulo].get('secondary_entries', 0) + len(hit)
+                else:
+                    infos[ulo]['patched_entries'] = len(hit)
         if table:
             out[1] = fnlevel.put_unit_table(out[1], table)
         if len(units) > 1:
@@ -549,7 +581,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
                callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
                indirect_calls=False, target_pct=20, thunk_calls=False, hle_starts_only=False,
-               pe=None, switch_dispatch=True, unit_abi=None):
+               pe=None, switch_dispatch=True, unit_abi=None, chunk_calls=False, entry_hooks=None):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -606,7 +638,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           hle_units={t: u for t, u in hle_units.items() if t != lo},
                                           rep_fast=rep_fast, indirect_calls=indirect_calls,
                                           thunk_calls=thunk_calls, pe=pe, switch_dispatch=switch_dispatch,
-                                          unit_abi=unit_abi)
+                                          unit_abi=unit_abi, chunk_calls=chunk_calls, entry_hooks=entry_hooks)
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:
@@ -636,7 +668,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
 def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None, directory=None,
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
                      callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False,
-                     thunk_calls=False, hle_starts_only=False, pe=None, switch_dispatch=True):
+                     thunk_calls=False, hle_starts_only=False, pe=None, switch_dispatch=True, chunk_calls=False,
+                     hooked=()):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
@@ -663,7 +696,8 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                                    callees=extra, hle_units=units, unit_calls=unit_calls, rep_fast=rep_fast,
                                    chunk_size=chunk_size, indirect_calls=indirect_calls,
                                    thunk_calls=thunk_calls, hle_starts_only=hle_starts_only,
-                                   pe=hpe, switch_dispatch=switch_dispatch)
+                                   pe=hpe, switch_dispatch=switch_dispatch, chunk_calls=chunk_calls,
+                                   entry_hooks={t: 'fnl_test_hook' for t in hooked} or None)
         yield lo, info, results
 
 
@@ -707,6 +741,11 @@ def main():
     ap.add_argument('--thunk-calls', action='store_true',
                     help='with --indirect-calls: candidate with --thunk-calls; harness thunk addresses '
                          '(cdecl, stdcall, float return, register clobber) join the target words')
+    ap.add_argument('--chunk-calls', action='store_true',
+                    help='with --indirect-calls: candidate with --chunk-calls (a target that starts no unit '
+                         'runs its chunk nested)')
+    ap.add_argument('--hooked', default='',
+                    help='functions (hex list) with an entry hook (the harness fnl_test_hook) on both sides')
     ap.add_argument('--hle-starts', action='store_true',
                     help='with --hle: every trial starts at an HLE entry of the function')
     ap.add_argument('--chunk-size', type=int, help='instructions per chunk (default: the function size)')
@@ -739,7 +778,10 @@ def main():
                                               indirect_calls=args.indirect_calls,
                                               thunk_calls=args.thunk_calls,
                                               hle_starts_only=args.hle_starts,
-                                              pe=args.pe, switch_dispatch=not args.no_switch_dispatch):
+                                              pe=args.pe, switch_dispatch=not args.no_switch_dispatch,
+                                              chunk_calls=args.chunk_calls,
+                                              hooked=[int(x, 16) for x in fnlevel.read_functions(args.hooked)]
+                                              if args.hooked else ()):
         print(f'{lo:x} {info}')
         for opt, rc, out in results:
             print(f'{lo:x} {opt} rc={rc} {out.strip()[:2000]}')

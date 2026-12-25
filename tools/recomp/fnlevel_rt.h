@@ -141,6 +141,35 @@ __attribute__((always_inline, unused)) static inline int fnl_icall(const uint32_
     return fnl_ucall(fn, r, m);
 }
 
+// Chunk calls (fnlevel.py --chunk-calls, with --indirect-unit-calls): a
+// CALLIND, BRANCHIND or jump whose target starts no unit of this module (code
+// of another module: game/cgame imports and exports; library code of this
+// module) runs the chunk that guest_run would run for PC, nested, through
+// guest_chunk_call (runtime/guest.c: same page index, same depth bound as
+// fnl_call), instead of leaving the unit; afterwards PC tells, exactly as
+// after fnl_call, whether the caller continues at its return site or leaves.
+// 0 (PC unchanged, nothing run) when guest_run would not take its page
+// shortcut for PC (exit PC, thunks, hooked entries, unknown PC) or at the
+// depth bound: the unit then leaves through the dispatcher as before.
+int guest_chunk_call(void);
+#ifndef FNL_CHUNK_HIT
+#define FNL_CHUNK_HIT() ((void)0)  // fnlevel_diff counts chunk calls
+#endif
+__attribute__((always_inline, unused)) static inline int fnl_icall_chunk(const uint32_t *keys,
+                                                                       const fnl_unit_fn *fns, unsigned bits,
+                                                                       uint8_t *restrict r, uint8_t *restrict m) {
+    const fnl_unit_fn fn = fnl_ufind(keys, fns, bits, PC);
+    if (fn) {
+        FNL_ICALL_HIT();
+        return fnl_ucall(fn, r, m);
+    }
+    FNL_ESCAPE(r, m);
+    if (!guest_chunk_call())
+        return 0;
+    FNL_CHUNK_HIT();
+    return 1;
+}
+
 // Thunk calls (fnlevel.py --thunk-calls, with --indirect-unit-calls): a
 // CALLIND/BRANCHIND whose target PC is a host thunk (imports: OpenGL, msvcrt,
 // kernel32 ...) runs it in place through guest_thunk_call (runtime/guest.c),

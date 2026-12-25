@@ -713,6 +713,91 @@ class UnitCallTests(unittest.TestCase):
         self.assertGreater(made['tail_calls'], 3, made)
         self.assertGreater(made['chunk_tail_calls'], 1, made)
 
+    def test_chunk_calls_match_the_translation(self):
+        """--chunk-calls: CALLIND/BRANCHIND/jumps to PCs that start no unit (the chunk-code callee,
+        entries in the middle of units) run the chunk nested; the caller continues in the unit."""
+        hits = 0
+        for seed, abi in [(s, False) for s in range(390, 394)] + [(s, True) for s in range(394, 397)]:
+            rng = random.Random(seed)
+            insns, count = build_module(rng, abi=abi)
+            callees = [a for a, _, _ in insns[count:]]
+            for k in rng.sample(range(count - 1), 4):  # call [global]: any unit start, entry or chunk code
+                a = insns[k][0]
+                insns[k] = (a, 1, push_ret(a + 1) + [('LOAD', u(0x80), [LOADSP, c(0x3000 + 4 * rng.randrange(8))]),
+                                                     ('CALLIND', None, [u(0x80)])])
+            units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:-1]]
+            srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=abi,
+                                                          units=units, unit_calls=True, indirect_calls=True,
+                                                          chunk_calls=True, unit_abi=dict.fromkeys(callees, False))
+            self.assertIn('fnl_icall_chunk(', srcs[1])
+            # mid-function entries read the caller's flags: only without the ABI assumption
+            # (abi_flags_check: no MSVC call target or return site reads them)
+            results = run_sources(self, insns, count, srcs, n, entries, seed, abi,
+                                  targets=callees * 2 + ([] if abi else entries), target_pct=30)
+            hits += min(stat(out, "chunk_hits") for _, _, out in results)
+        self.assertGreater(hits, 50)
+
+    def test_entry_hooks_run_at_unit_entry(self):
+        """pcode2c --entry-hook on the function and a callee: the units call the hook when entered
+        at their start (dispatcher, unit calls, indirect calls), the chunk at its label."""
+        hits = 0
+        for seed, abi in [(410, False), (411, True), (412, False), (413, True)]:
+            rng = random.Random(seed)
+            insns, count = build_module(rng, abi=abi)
+            callees = [a for a, _, _ in insns[count:]]
+            hooks = {0x1000: 'fnl_test_hook', callees[0]: 'fnl_test_hook'}
+            units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]]
+            srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=abi,
+                                                          units=units, unit_calls=True, indirect_calls=True,
+                                                          chunk_calls=True, unit_abi=dict.fromkeys(callees, False),
+                                                          entry_hooks=hooks)
+            self.assertEqual(srcs[1].count('fnl_test_hook(guest_regs, guest_mem)'), 2)
+            results = run_sources(self, insns, count, srcs, n, entries, seed, abi,
+                                  targets=callees * 2, target_pct=30)
+            hits += min(stat(out, "hook_hits") for _, _, out in results)
+        self.assertGreater(hits, 200)
+        with self.assertRaises(ValueError):  # a hook inside the body is not supported
+            fnlevel.build_unit(insns[:count], {0x1000}, {}, 't', {}, entry_hooks={0x1001: 'h'})
+
+    def test_chunk_calls_off_leaves_the_output_unchanged(self):
+        insns, count = build_module(random.Random(398))
+        callees = [a for a, _, _ in insns[count:]]
+        units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]]
+        args = dict(units=units, unit_calls=True, indirect_calls=True, unit_abi=dict.fromkeys(callees, False))
+        plain = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], **args)
+        off = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], chunk_calls=False, **args)
+        self.assertEqual(plain[0], off[0])
+        self.assertNotIn('fnl_icall_chunk', plain[0][1])
+
+    def test_unit_cut_by_a_chunk_boundary_is_entered_from_both_chunks(self):
+        """A function longer than a chunk: the entries in its second chunk enter the unit too."""
+        entered = 0
+        for seed, abi in [(400, False), (401, True), (402, False), (403, True)]:
+            insns, count = build_module(random.Random(seed), abi=abi)
+            callees = [a for a, _, _ in insns[count:]]
+            size = count // 2
+            units = [(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]]
+            srcs, info, n, entries = fnlevel_diff.sources(insns, 0x1000, size, [0x1000, *callees], abi_flags=abi,
+                                                          units=units, unit_calls=True,
+                                                          unit_abi=dict.fromkeys(callees, False))
+            second = [e for e in entries if e >= 0x1000 + size and e < 0x1000 + count]
+            if second:
+                self.assertEqual(info.get('secondary_entries'), len(second), info)
+                self.assertIn(f'case 0x{second[0]:x}u: can_fnl_1000(guest_regs, guest_mem); if (PC - ', srcs[1])
+                entered += 1
+            cc = find_cc()
+            if not cc:
+                self.skipTest("C compiler not available")
+            text = "\n".join(srcs) + fnlevel_diff.harness(
+                insns, size, n, entries, fnlevel_diff.return_sites(insns[:count]), trials=300, seed=seed,
+                abi_flags=abi, starts_at=[0x1000] + second)
+            with tempfile.TemporaryDirectory() as d:
+                for opt, rc, out in fnlevel_diff.compile_and_run(cc, d, f"cut{seed}", text):
+                    self.assertEqual(rc, 0, f"seed {seed} {opt}: {out[:3000]}")
+        self.assertGreater(entered, 1)
+        plain = fnlevel_diff.sources(insns, 0x1000, size, [0x1000, *callees], units=units)
+        self.assertNotIn('secondary_entries', plain[1])  # static units (no --unit-calls): start chunk only
+
     def test_indirect_unit_calls_off_leaves_the_output_unchanged(self):
         insns, count = build_module(random.Random(350))
         callees = [a for a, _, _ in insns[count:]]

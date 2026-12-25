@@ -1127,6 +1127,32 @@ __attribute__((noinline)) int guest_thunk_call(void) {
     return 1;
 }
 
+// fnlevel units (--chunk-calls): a CALLIND/BRANCHIND/jump to a PC that starts
+// no unit of the unit's own module (an import or export of another module,
+// library code) runs the chunk guest_run would run for PC, nested, and
+// returns 1; the unit then continues if PC is its return site, else it
+// leaves with that PC, exactly as after a direct chunk call (fnl_call). Only
+// the page shortcut of guest_run: pages holding the exit PC, thunks or
+// hooked entries are never FULL/SPLIT (code_index_rebuild), so those PCs,
+// unknown ones and the depth bound (FNL_CALL_DEPTH) return 0 with nothing
+// done and the unit leaves through guest_run as before. A chunk that missed
+// inside its own range is left to guest_run, which runs it again and reports
+// it (recomp_miss is cleared as fnl_call clears it). noinline: like
+// guest_thunk_call, it reaches R/MEM through the globals.
+__attribute__((noinline)) int guest_chunk_call(void) {
+    if (trace_fault || recomp_depth >= 200)
+        return 0;
+    const recomp_chunk *chunk = dispatch_index_fast_chunk(&code_index, all_chunks, PC);
+    if (!chunk)
+        return 0;
+    recomp_depth++;
+    recomp_miss = 0;
+    chunk->fn();
+    recomp_depth--;
+    recomp_miss = 0;
+    return 1;
+}
+
 void guest_run(void) {
 #if defined(CODRECOMP_DISPATCH_ENTRY_CACHE)
     dispatch_entry_recent entry_recent = { .owner = &code_index, .last_chunk = -1 };
