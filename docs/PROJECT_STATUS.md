@@ -20,7 +20,13 @@ Actualizado: 2026-12-25.
 | Idioma de la app | Español en dispositivos `es-*`, inglés en el resto (`756cc8c`). Launcher y controles verificados en inglés en el TECNO. Los textos del juego vienen de los PK3 del usuario. |
 | Instalación | Solo los binarios 1.5 exactos (Deluxe Edition en español); SHA-256 en el README. |
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
-| Tests | 409 Python (11 omitidos), tests JVM de Android y CTest. |
+| Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
+
+## Versión 0.2.8 (preparada el 2026-12-25, sin publicar)
+
+- Actualización comprobada en el TECNO: 0.2.7 oficial → 0.2.8 encima, `files/profile/main` idéntico (SHA) tras instalar; misma clave.
+- Una pasada por versión, cámara girando al principio de la misión: Stalingrado 40,1 → 60,0 FPS (24,2 → 15,7 ms de CPU), entrenamiento 51,6 → 60,0 (16,0 → 13,5 ms).
+- El C generado es idéntico, archivo a archivo, al de la build probada en el juego.
 
 ## Versión 0.2.6 (2026-12-21)
 

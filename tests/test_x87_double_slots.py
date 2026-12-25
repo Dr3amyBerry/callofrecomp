@@ -546,7 +546,8 @@ def real_text(insns, funcs, lo, hi, userops, kwargs, trials, seed):
         rets=''.join(f'{r}u,' for r in rets), nrets=len(rets),
         entries=','.join(f'{e}u' for e in starts_at), nentries=len(starts_at),
         abi=0, sentinel=0xfffe0000, seed=seed, trials=trials, special=0,
-        excl_lo='', excl_hi='', nexcl=0)
+        excl_lo='', excl_hi='', nexcl=0,
+        targets='', ntargets=0, target_pct=0, setups='', jt_init='')
     return ref + '\n' + can + h
 
 
