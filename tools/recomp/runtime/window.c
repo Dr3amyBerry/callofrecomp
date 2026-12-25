@@ -576,6 +576,7 @@ K(GetDeviceGammaRamp) {
     return 1;
 }
 
+static double limiter_want_ms, limiter_over_ms;  // frame stats: host cap sleep asked / overslept
 K(SwapBuffers) {
     (void)esp;
     static int stats = -1;
@@ -626,23 +627,28 @@ K(SwapBuffers) {
         Uint64 delay = use_vsync ? 0 : frame_delay_ticks_limit(previous, now, frequency,
             (unsigned)target_limit);
         Uint64 deadline = now + delay;
+        const int limited = delay != 0;
+        if (limited) limiter_want_ms += (double)delay * 1000 / frequency;
         while (delay) {
             Uint64 ms = delay * 1000 / frequency;
-#ifdef __ANDROID__
-            /* Yield the final fraction too; busy polling wastes battery/heat. */
-            SDL_Delay(ms > 1 ? (Uint32)(ms - 1) : 1);
-#else
-            SDL_Delay(ms > 1 ? (Uint32)(ms - 1) : 0);
-#endif
+            /* Sleep while at least ~2 ms remain; yield (no sleep) through the
+             * last stretch: SDL_Delay(1) oversleeps by up to a millisecond on
+             * Android, and every frame paid it. */
+            if (ms >= 2) SDL_Delay((Uint32)(ms - 1));
+            else SDL_Delay(0);  /* yield only */
             now = SDL_GetPerformanceCounter();
             delay = now < deadline ? deadline - now : 0;
         }
+        /* The cap measures release to release. Stamping the end of the swap
+         * instead added the swap time (1-2 ms on phones) to every frame:
+         * 60 FPS became ~54 on the Samsung A25 with 4 ms of slack left. */
+        if (limited && now > deadline) limiter_over_ms += (double)(now - deadline) * 1000 / frequency;
+        previous = now;
         native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
         guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
         SDL_GL_SwapWindow(win);
         if (stats) end_tick = SDL_GetPerformanceCounter();
-        previous = SDL_GetPerformanceCounter();
     } else if (win) {
         native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
         guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
@@ -760,9 +766,11 @@ K(SwapBuffers) {
             if (ms < minimum) minimum = ms;
             if (ms > maximum) maximum = ms;
             if (now - start >= frequency) {
-                printf("frame stats: fps=%.1f ms avg=%.2f min=%.2f max=%.2f cpu=%.2f swap=%.2f pace=%.2f hitches=%u worst=%.1f\n",
+                printf("frame stats: fps=%.1f ms avg=%.2f min=%.2f max=%.2f cpu=%.2f swap=%.2f pace=%.2f hitches=%u worst=%.1f cap_sleep=%.2f cap_over=%.2f\n",
                     frames * 1000 / sum, sum / frames, minimum, maximum,
-                    cpu_sum / frames, swap_sum / frames, pace_sum / frames, hitch_count, hitch_worst);
+                    cpu_sum / frames, swap_sum / frames, pace_sum / frames, hitch_count, hitch_worst,
+                    limiter_want_ms / frames, limiter_over_ms / frames);
+                limiter_want_ms = limiter_over_ms = 0;
                 hitch_count = 0; hitch_worst = 0;
                 fflush(stdout);
                 frames = 0; sum = maximum = cpu_sum = swap_sum = pace_sum = 0;
