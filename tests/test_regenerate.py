@@ -183,18 +183,26 @@ class RegenerateTests(unittest.TestCase):
             self.assertEqual(off, set(units))
 
     def test_crt_units_are_opt_in(self):
-        self.assertFalse(self._parse()["fnlevel_crt"])
-        self.assertTrue(self._parse("--fnlevel-crt")["fnlevel_crt"])
-        main, crt = regenerate.FNLEVEL_FUNCTIONS["codsp"], regenerate.FNLEVEL_CRT["codsp"]
-        extra = regenerate.read_hex_list(crt)
-        self.assertEqual(len(extra), 11)
-        units, _ = regenerate.fnlevel_batches("codsp", main, True, False)
-        self.assertFalse(set(extra) & set(units))
-        with_crt, excluded = regenerate.fnlevel_batches("codsp", main, True, False, crt)
-        self.assertEqual(with_crt, units + extra)
-        # sqrt passes ZF between these three: with ABI flags it takes the NaN path for ordinary numbers
-        self.assertEqual(set(extra) & excluded, {"52e610", "52e62d", "52f8e8"})
-        self.assertLessEqual(set(extra), set(regenerate.read_hex_list(regenerate.FNLEVEL_ALL["codsp"])))
+        self.assertIsNone(self._parse()["fnlevel_crt"])
+        self.assertEqual(self._parse("--fnlevel-crt")["fnlevel_crt"], [])
+        self.assertEqual(self._parse("--fnlevel-crt", "codsp")["fnlevel_crt"], ["codsp"])
+        self.assertEqual(regenerate.crt_lists(None), {})
+        self.assertEqual(regenerate.crt_lists([]), regenerate.FNLEVEL_CRT)
+        self.assertEqual(set(regenerate.crt_lists(["gamex86"])), {"gamex86"})
+        # sqrt passes ZF between three functions: with ABI flags it takes the NaN path for ordinary numbers
+        expected = {"codsp": (11, {"52e610", "52e62d", "52f8e8"}),
+                    "gamex86": (18, {"20084540", "2008455d", "20085798"}),
+                    "cgamex86": (27, {"3004d690", "3004d6ad", "3004e8d8"})}
+        self.assertEqual(set(regenerate.FNLEVEL_CRT), set(expected))
+        for module, (count, carriers) in expected.items():
+            main, crt = regenerate.FNLEVEL_FUNCTIONS[module], regenerate.FNLEVEL_CRT[module]
+            extra = regenerate.read_hex_list(crt)
+            self.assertEqual(len(extra), count)
+            units, _ = regenerate.fnlevel_batches(module, main, True, False)
+            self.assertFalse(set(extra) & set(units))
+            with_crt, excluded = regenerate.fnlevel_batches(module, main, True, False, crt)
+            self.assertEqual(with_crt, units + extra)
+            self.assertEqual(set(extra) & excluded, carriers)
 
     def test_crt_rounding_is_opt_in(self):
         self.assertFalse(self._parse()["crt_rounding"])

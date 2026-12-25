@@ -143,10 +143,13 @@ FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 # Bisect with --fnlevel-list gamex86=analysis/fnlevel_hot_gamex86.txt.
 FNLEVEL_FUNCTIONS['gamex86'] = ROOT / 'analysis/fnlevel_main_gamex86.txt'
 FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
-# --fnlevel-crt (off by default, pending phone measurement): hot C runtime leaves
-# of CoDSP: __getptd, tolower, rand, sqrt (three of its functions pass ZF, so
-# ABI_EXCLUDE builds them without ABI flags), __chkstk and the /GS check.
-FNLEVEL_CRT = {'codsp': ROOT / 'analysis/fnlevel_crt_codsp.txt'}
+# --fnlevel-crt (off by default, pending phone measurement): hot C runtime
+# functions of each module. All: __getptd, sqrt (three of its functions pass ZF,
+# so ABI_EXCLUDE builds them without ABI flags) and the /GS check. CoDSP and
+# gamex86: __chkstk; CoDSP: tolower, rand; gamex86: atan2 (0x20085a8c and
+# 0x20085ae5 are its cases, reached through a table), stricmp, isdigit, isspace;
+# cgamex86: atof.
+FNLEVEL_CRT = {m: ROOT / f'analysis/fnlevel_crt_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
 # --crt-rounding (off by default, pending the in-game check on the phone): the
 # FRNDINT that the MSVC floor, ceil and modf of each module run after loading a
 # control word that rounds down/up/toward zero (helper 0x525201 of CoDSP and its
@@ -168,6 +171,11 @@ def read_hex_list(path: Path) -> list[str]:
     if not path.is_file():
         return []
     return [u for u in re.split(r'[,\s]+', path.read_text(encoding='utf-8')) if u]
+
+
+def crt_lists(modules: list[str] | None) -> dict[str, Path]:
+    """FNLEVEL_CRT of the modules --fnlevel-crt names (none given: all of them; option absent: none)."""
+    return {} if modules is None else {m: p for m, p in FNLEVEL_CRT.items() if not modules or m in modules}
 
 
 def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool,
@@ -257,9 +265,10 @@ def main(argv: list[str] | None = None) -> int:
                         help='bisecting: comma list of modules that use the swept lists (others keep the hot lists)')
     parser.add_argument('--fnlevel-list', action='append', default=[], metavar='MODULE=FILE',
                         help='bisecting: use this comma-separated function list for MODULE (no-ABI exclusions still apply)')
-    parser.add_argument('--fnlevel-crt', action='store_true',
-                        help='CoDSP also gets the hot C runtime functions of analysis/fnlevel_crt_codsp.txt as units '
-                             '(off by default until measured on the phone)')
+    parser.add_argument('--fnlevel-crt', nargs='*', choices=sorted(FNLEVEL_CRT), metavar='MODULE',
+                        help='also the hot C runtime functions of analysis/fnlevel_crt_<module>.txt as units, in the '
+                             'given modules or, without a list, in all that have one (off by default until measured '
+                             'on the phone)')
     parser.add_argument('--crt-rounding', action='store_true',
                         help='floor, ceil and modf of the four modules round down/up/toward zero as in the original '
                              'instead of to nearest (pcode2c --x87-rounding-control; off by default until checked '
@@ -356,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
                 lists[module], use_all = Path(path), True
         if not args.no_default_args and module in lists:
             units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, use_all,
-                                              FNLEVEL_CRT.get(module) if args.fnlevel_crt else None)
+                                              crt_lists(args.fnlevel_crt).get(module))
             # @file: thousands of addresses do not fit a Windows command line
             with tempfile.TemporaryDirectory() as tmp:
                 every = None
