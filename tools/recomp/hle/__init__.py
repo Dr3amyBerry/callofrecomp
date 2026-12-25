@@ -269,3 +269,4 @@ def apply(unit_lines, unit_entries, ident, unit):
 from . import codsp_anim  # noqa: E402,F401  (skeleton helpers; extends codsp.UNITS)
 from . import codsp_save, gamex86_save  # noqa: E402,F401  (save game: zlib deflate, struct RLE; extend codsp/gamex86.UNITS)
 from . import codsp_sound  # noqa: E402,F401  (zlib inflate_fast; codsp.py imports INFLATE_FAST from it)
+from . import codsp_tc  # noqa: E402,F401  (ComputeTexCoords 0x4f5940 without the avoidable texcoord copy; extends codsp.UNITS)
