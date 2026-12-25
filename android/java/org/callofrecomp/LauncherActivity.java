@@ -103,7 +103,7 @@ public final class LauncherActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(20), dp(28), dp(20), dp(28));
         ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
+        scroll.setFillViewport(true); scroll.setClipToPadding(true);
         GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{Color.rgb(36, 43, 28), Color.rgb(22, 26, 18)});
         scroll.setBackground(background);
@@ -120,7 +120,9 @@ public final class LauncherActivity extends Activity {
                 l = insets.getSystemWindowInsetLeft(); t = insets.getSystemWindowInsetTop();
                 r = insets.getSystemWindowInsetRight(); b = insets.getSystemWindowInsetBottom();
             }
-            layout.setPadding(dp(20) + l, dp(28) + t, dp(20) + r, dp(28) + b);
+            // Pad the scroll view itself (clipping to the padding) so scrolled content never slides
+            // under the bars, while its background still fills behind them.
+            v.setPadding(l, t, r, b);
             return insets;
         });
 
