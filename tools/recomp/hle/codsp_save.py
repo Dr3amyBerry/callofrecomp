@@ -577,10 +577,153 @@ HLE_RET(0u);
 }
 """))
 
+# adler32 (0x497bd0), cdecl (adler, buf, len), returns EAX. E = ESP at
+# entry: push esi, edi; s1 = adler & 0xffff (ECX), s2 = adler >> 16 (EDI);
+# buf == 0: EAX = 1 (flags of `test esi,esi`). Else push ebx; len == 0:
+# EAX = s2 << 16 | s1. Else push ebp and chunks of min(len, 5552) bytes:
+# s1 += b, s2 += s1 per byte (32-bit wrap), then s1 %= 65521, s2 %= 65521.
+# Exit: EAX = s2 << 16 | s1, ECX = s1, EDX = s2 (the last remainder),
+# pops, flags of `or eax, ecx`. The sums are kept mod 2^32 exactly as the
+# x86 does (16 bytes at a time: s2 += 16 s1 + sum (16 - i) b_i, which is the
+# same value mod 2^32), with the same chunk boundaries, so any adler gives
+# the x86 result. Fast path: buf host-contiguous and apart from the frame.
+ADLER32 = HleFunction(0x497bd0, r"""
+const uint32_t E = HLE_REG(0x10);
+if (!HLE_SPAN(E - 0x10u, 0x1cu)) { HLE_TRANSLATED(0x497bd0u); return; }
+const uint32_t adler = hle_ld32(GR(E + 4u)), buf = hle_ld32(GR(E + 8u)), len = hle_ld32(GR(E + 0xcu));
+if (buf != 0u && len != 0u && (len > 0x40000000u || !HLE_SPAN(buf, len) || !hle_apart(GR(buf), len, GR(E - 0x10u), 0x1cu))) {
+  HLE_TRANSLATED(0x497bd0u); return; }
+uint32_t s1 = adler & 0xffffu, s2 = adler >> 16;
+hle_st32(GR(E - 4u), HLE_REG(0x18)); hle_st32(GR(E - 8u), HLE_REG(0x1c));
+if (buf == 0u) {
+  HLE_SET(0x0, 1u); HLE_SET(0x4, s1); hle_dz_flags_logic(guest_regs, 0u);
+  HLE_RET(0u); return;
+}
+hle_st32(GR(E - 0xcu), HLE_REG(0xc));
+if (len != 0u) {
+  HLE_FAST();
+  hle_st32(GR(E - 0x10u), HLE_REG(0x14));
+  const uint8_t *p = GR(buf);
+  uint32_t left = len;
+  while (left) {
+    uint32_t k = left < 0x15b0u ? left : 0x15b0u;
+    left -= k;
+    for (; k >= 16u; k -= 16u, p += 16) {
+      uint32_t sum = 0, wsum = 0;
+      for (uint32_t i = 0; i < 16u; i++) { sum += p[i]; wsum += (16u - i) * p[i]; }
+      s2 += 16u * s1 + wsum; s1 += sum;
+    }
+    for (; k; k--) { s1 += *p++; s2 += s1; }
+    s1 %= 0xfff1u; s2 %= 0xfff1u;
+  }
+  HLE_SET(0x8, s2);
+}
+const uint32_t r = s2 << 16 | s1;
+HLE_SET(0x0, r); HLE_SET(0x4, s1); hle_dz_flags_logic(guest_regs, r);
+HLE_RET(0u);
+""", 0, '0x497bd0 zlib adler32 (adler, buf, len)', callsite=False, support=_CORE,
+    test_setup=r"""
+if (rng() % 8u) {
+  const uint32_t len = rng() % 4u ? rng() % 12000u : rng() % 40u, buf = 0x1000u + rng() % 0x400u;
+  for (uint32_t i = 0; i < len && i < 0xa000u; i++) mem[0][(buf + i) & 0xffffu] = (uint8_t)(rng() % 3u ? rng() : 0xffu);
+  st32(mem[0], esp + 4u, rng() % 4u ? (rng() % 0xfff1u) << 16 | rng() % 0xfff1u : rng());
+  st32(mem[0], esp + 8u, rng() % 16u ? buf : 0u); st32(mem[0], esp + 0xcu, len < 0xa000u ? len : 0xa000u);
+}
+""")
+
+# pqdownheap (0x49bf00): EAX = s, EDI = tree, [E+4] = k. E = ESP at entry:
+# push ecx (the local v = heap[k] at [E-4]), ebx, ebp, esi. While
+# j = 2k <= heap_len: pick the smaller child (Freq, then depth), stop when
+# v is not larger, else heap[k] = heap[j] and k = j ([E+4] rewritten);
+# heap[k] = v. Every guest access is done in the x86 order through GR (the
+# heap, the tree, the depths and heap_len may alias: heap_len is read again
+# after every move and v again from its stack slot, as on x86); the gain is the call it saves (the body is
+# copied at its call sites in build_tree). Exit: ECX = v (pop ecx), EDX and
+# the flags of the exit path (32-bit cmp of j and heap_len, 16-bit cmp of the
+# two frequencies, or 8-bit cmp of the depths), EBX/EBP/ESI popped.
+PQDOWNHEAP = HleFunction(0x49bf00, r"""
+const uint32_t E = HLE_REG(0x10), s = HLE_REG(0x0), tree = HLE_REG(0x1c);
+hle_st32(GR(E - 4u), HLE_REG(0x4));
+uint32_t edx = hle_ld32(GR(s + 0x1448u));
+hle_st32(GR(E - 8u), HLE_REG(0xc)); hle_st32(GR(E - 0xcu), HLE_REG(0x14)); hle_st32(GR(E - 0x10u), HLE_REG(0x18));
+uint32_t k = hle_ld32(GR(E + 4u));
+uint32_t v = hle_ld32(GR(s + 0xb54u + 4u * k));   /* EBP */
+uint32_t j = k + k, a, b, esi;
+hle_st32(GR(E - 4u), v);
+if ((int32_t)j > (int32_t)edx) {   /* 0x49bfb9 */
+  hle_dz_flags_sub(guest_regs, j, edx);
+  hle_st32(GR(s + 0xb54u + 4u * k), v);
+  esi = hle_ld32(GR(E - 0x10u));
+  goto out;
+}
+for (;;) {
+  if ((int32_t)j < (int32_t)edx) {
+    const uint32_t r = hle_ld32(GR(s + 0xb58u + 4u * j)), l = hle_ld32(GR(s + 0xb54u + 4u * j));
+    a = hle_ld16(GR(tree + 4u * r)); b = hle_ld16(GR(tree + 4u * l));
+    edx = (edx & 0xffff0000u) | a;
+    if (a < b) j++;
+    else if (a == b) {
+      const uint32_t dr = hle_ld8(GR(r + s + 0x1450u));
+      edx = (edx & 0xffffff00u) | dr;
+      if (!(dr > hle_ld8(GR(s + l + 0x1450u)))) j++;
+    }
+    v = hle_ld32(GR(E - 4u));   /* 0x49bf54: mov ebp, [esp+0xc] */
+  }
+  {
+    const uint32_t c = hle_ld32(GR(s + 0xb54u + 4u * j));
+    a = hle_ld16(GR(tree + 4u * v)); b = hle_ld16(GR(tree + 4u * c));
+    edx = (edx & 0xffff0000u) | a;
+    if (a < b) {   /* 0x49bf99 via jb */
+      const uint32_t d = (a - b) & 0xffffu;
+      guest_regs[0x200] = 1; guest_regs[0x202] = !(__builtin_popcount(d & 0xffu) & 1); guest_regs[0x206] = 0;
+      guest_regs[0x207] = d >> 15; guest_regs[0x20b] = ((a ^ b) & (a ^ d) & 0x8000u) != 0;
+      k = hle_ld32(GR(E + 4u)); esi = hle_ld32(GR(E - 0x10u)); hle_st32(GR(s + 0xb54u + 4u * k), v);
+      goto out;
+    }
+    if (a == b) {
+      const uint32_t dv = hle_ld8(GR(s + v + 0x1450u)), dc = hle_ld8(GR(c + s + 0x1450u));
+      if (dv <= dc) {   /* 0x49bfa9 */
+        const uint32_t d = (dv - dc) & 0xffu;
+        guest_regs[0x200] = dv < dc; guest_regs[0x202] = !(__builtin_popcount(d) & 1); guest_regs[0x206] = d == 0u;
+        guest_regs[0x207] = d >> 7; guest_regs[0x20b] = ((dv ^ dc) & (dv ^ d) & 0x80u) != 0;
+        edx = hle_ld32(GR(E + 4u)); esi = hle_ld32(GR(E - 0x10u)); hle_st32(GR(s + 0xb54u + 4u * edx), v);
+        goto out;
+      }
+    }
+    /* 0x49bf7e: move the child up */
+    hle_st32(GR(s + 0xb54u + 4u * hle_ld32(GR(E + 4u))), c);
+    edx = hle_ld32(GR(s + 0x1448u));
+    hle_st32(GR(E + 4u), j);
+    j <<= 1;
+    if ((int32_t)j > (int32_t)edx) {   /* 0x49bf99 via jle not taken */
+      hle_dz_flags_sub(guest_regs, j, edx);
+      k = hle_ld32(GR(E + 4u)); esi = hle_ld32(GR(E - 0x10u)); hle_st32(GR(s + 0xb54u + 4u * k), v);
+      goto out;
+    }
+  }
+}
+out:
+HLE_SET(0x4, hle_ld32(GR(E - 4u))); HLE_SET(0x8, edx);
+HLE_SET(0x18, esi); HLE_SET(0x14, hle_ld32(GR(E - 0xcu))); HLE_SET(0xc, hle_ld32(GR(E - 8u)));
+HLE_RET(0u);
+""", 0, '0x49bf00 zlib pqdownheap (EAX s, EDI tree, k)', support=_CORE,
+    test_setup=r"""
+if (rng() % 8u) {   /* a heap of 1..300 entries over a 286-symbol tree, depths small */
+  const uint32_t s = 0x1000u + 4u * (rng() % 16u), n = 1u + rng() % 300u, tree = rng() % 4u ? s + 0x8cu : 0x5000u;
+  st32(mem[0], s + 0x1448u, rng() % 16u ? n : rng() % 700u);
+  for (uint32_t i = 0; i <= n + 1u; i++) st32(mem[0], s + 0xb54u + 4u * i, rng() % 16u ? rng() % 286u : rng());
+  for (uint32_t i = 0; i < 286u; i++) { mem[0][(tree + 4u * i) & 0xffffu] = (uint8_t)(rng() % 6u); mem[0][(tree + 4u * i + 1u) & 0xffffu] = (uint8_t)(rng() % 3u ? 0u : rng());
+                                        mem[0][(s + 0x1450u + i) & 0xffffu] = (uint8_t)(rng() % 4u); }
+  SETR(0x0, s); SETR(0x1c, tree); st32(mem[0], esp + 4u, 1u + rng() % (n / 2u + 1u));
+}
+""")
+
 UNITS = [
     HleUnit(0x498b70, (LONGEST_MATCH,), 'zlib longest_match'),
     HleUnit(0x498fc0, DEFLATE_FAST, 'zlib deflate_fast'),
     HleUnit(0x49d250, (COMPRESS_BLOCK,), 'zlib compress_block'),
+    HleUnit(0x497bd0, (ADLER32,), 'zlib adler32'),
+    HleUnit(0x49bf00, (PQDOWNHEAP,), 'zlib pqdownheap'),
 ]
 
 # Join the module's registry (hle.registry('codsp') reads codsp.UNITS).
