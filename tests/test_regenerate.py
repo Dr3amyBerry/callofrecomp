@@ -196,6 +196,15 @@ class RegenerateTests(unittest.TestCase):
         self.assertEqual(set(extra) & excluded, {"52e610", "52e62d", "52f8e8"})
         self.assertLessEqual(set(extra), set(regenerate.read_hex_list(regenerate.FNLEVEL_ALL["codsp"])))
 
+    def test_crt_rounding_is_opt_in(self):
+        self.assertFalse(self._parse()["crt_rounding"])
+        self.assertTrue(self._parse("--crt-rounding")["crt_rounding"])
+        self.assertEqual(set(regenerate.CRT_ROUNDING), set(regenerate.MODULES))
+        # the units must be translated from the same p-code as their module
+        option = "--x87-rounding-control=" + regenerate.CRT_ROUNDING["codsp"]
+        args = regenerate.fnlevel_patch_args(["--fast-direct-calls", option], True, True, None)
+        self.assertIn(option, args)
+
 
 if __name__ == "__main__":
     unittest.main()

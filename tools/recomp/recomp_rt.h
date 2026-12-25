@@ -107,7 +107,8 @@ static inline u128 popc(u128 v) { return __builtin_popcountll((uint64_t)v) + __b
 
 // Floats: 4 = binary32, 8 = binary64, 10 = Intel binary80 (explicit J bit).
 // Arithmetic still uses double precision/range. Binary80 narrowing uses nearest
-// ties-to-even; x87 control-word rounding and unmasked exceptions are not modeled.
+// ties-to-even; x87 control-word rounding (except x87_frndint_rc) and unmasked
+// exceptions are not modeled.
 static inline uint64_t x87_round_shift(uint64_t value, unsigned shift) {
     if (shift > 64) return 0;
     if (shift == 64) return value > UINT64_C(0x8000000000000000);
@@ -228,6 +229,16 @@ static inline double x87_fpatan(double y, double x) { return atan2(y, x); }
 static inline double x87_fscale(double a, double b) { return ldexp(a, (int)b); }
 static inline double x87_fsqrt(double a) { return sqrt(a); }
 static inline double x87_frndint(double a) { return nearbyint(a); }
+// FRNDINT that honours the rounding field of the guest control word: only the
+// sites given to pcode2c --x87-rounding-control (CRT floor/ceil/modf).
+static inline double x87_frndint_rc(double a, unsigned cw) {
+    switch (cw >> 10 & 3) {
+    case 1: return floor(a);
+    case 2: return ceil(a);
+    case 3: return trunc(a);
+    default: return nearbyint(a);
+    }
+}
 
 // x87 register stack layout. Ghidra's SLEIGH keeps ST0..ST7 at R+0x1100+16*k
 // (no TOP). By default each slot holds an Intel binary80. With

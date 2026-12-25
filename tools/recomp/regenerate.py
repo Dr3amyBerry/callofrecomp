@@ -147,6 +147,12 @@ FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
 # of CoDSP: __getptd, tolower, rand, sqrt (three of its functions pass ZF, so
 # ABI_EXCLUDE builds them without ABI flags), __chkstk and the /GS check.
 FNLEVEL_CRT = {'codsp': ROOT / 'analysis/fnlevel_crt_codsp.txt'}
+# --crt-rounding (off by default, pending the in-game check on the phone): the
+# FRNDINT that the MSVC floor, ceil and modf of each module run after loading a
+# control word that rounds down/up/toward zero (helper 0x525201 of CoDSP and its
+# twins). They are the only FRNDINT/FIST(P) of the game that execute with another
+# rounding mode than nearest; without the option floor(38.87) returns 39.
+CRT_ROUNDING = {'codsp': '0x525207', 'gamex86': '0x2007a04a', 'cgamex86': '0x300475f5', 'uix86': '0x4001cc72'}
 # --fnlevel-all: every function accepted by tools/recomp/fnlevel_sweep.py.
 FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
 
@@ -216,7 +222,7 @@ def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls:
             *([] if direct else ['--no-direct-calls']),
             *([REP_STRING_FAST] if REP_STRING_FAST in module_args else []),
             # the units of hooked functions call the hook at their entry (fnlevel.build_unit)
-            *[a for a in module_args if a.startswith('--entry-hook=')],
+            *[a for a in module_args if a.startswith(('--entry-hook=', '--x87-rounding-control='))],
             *(['--unit-calls', f'@{unit_calls}'] if unit_calls is not None and direct else []),
             *(['--indirect-unit-calls'] if indirect else []),
             *(['--thunk-calls'] if indirect and thunks else []),
@@ -254,6 +260,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--fnlevel-crt', action='store_true',
                         help='CoDSP also gets the hot C runtime functions of analysis/fnlevel_crt_codsp.txt as units '
                              '(off by default until measured on the phone)')
+    parser.add_argument('--crt-rounding', action='store_true',
+                        help='floor, ceil and modf of the four modules round down/up/toward zero as in the original '
+                             'instead of to nearest (pcode2c --x87-rounding-control; off by default until checked '
+                             'in the game on the phone)')
     parser.add_argument('--no-hle', dest='hle', action='store_false',
                         help='fnlevel units without the hand-written C of tools/recomp/hle/<module>.py '
                              '(the default applies it to the units it covers)')
@@ -314,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
             module_args = [a for a in module_args if a != X87_VSTACK_CFG]
         if not args.x87_status_liveness:
             module_args = [a for a in module_args if a != X87_STATUS_LIVENESS]
+        if args.crt_rounding:
+            module_args = [*module_args, f'--x87-rounding-control={CRT_ROUNDING[module]}']
         binary = find_binary(args.game_dir, pe_name)
         if sha256(binary) != baselines[pe_name]['sha256']:
             raise SystemExit(f'{pe_name}: SHA-256 does not match the supported 1.5 baseline')

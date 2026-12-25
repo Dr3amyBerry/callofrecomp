@@ -134,7 +134,7 @@ def _flag_bytes(v):
 # parts translated with pcode2c --x87-double-slots.
 DSLOTS = False
 PURE_CALLOTHER = frozenset({'fsin', 'fcos', 'fptan', 'fpatan', 'fscale', 'fsqrt', 'f2xm1',
-                            'fyl2x', 'frndint', 'log2', 'LOCK', 'UNLOCK'})
+                            'fyl2x', 'frndint', pcode2c.FRNDINT_RC, 'log2', 'LOCK', 'UNLOCK'})
 
 
 def unit_callother(name):
@@ -1565,8 +1565,10 @@ def chunk_range(insns, ci):
     return c[0][0], c[-1][0] + c[-1][1]
 
 
-def load_module(pcode, pe_path):
+def load_module(pcode, pe_path, rounding=()):
+    """rounding: FRNDINT addresses of pcode2c --x87-rounding-control"""
     insns, userops, funcs = pcode2c.parse(Path(pcode))
+    insns, userops = pcode2c.rounding_control(insns, userops, rounding)
     from pe_inspect import PEFile
     pe = PEFile(Path(pe_path))
     entries = pcode2c.entry_points(insns, funcs, [pe.image_base + pe.entry_rva] +
@@ -1689,6 +1691,8 @@ def main():
         p.add_argument('--entry-hook', action='append', default=[], metavar='ADDR=C_FUNCTION',
                        help='the entry hooks of the module translation (pcode2c --entry-hook): a unit starting '
                             'at ADDR calls C_FUNCTION(guest_regs, guest_mem) when entered there')
+        p.add_argument('--x87-rounding-control', default='', metavar='ADDR[,ADDR]',
+                       help='the FRNDINT list of the module translation (pcode2c --x87-rounding-control)')
         p.add_argument('--inline-callees', type=int, default=0, metavar='N',
                        help='with --unit-calls: a CALL to a unit of at most N reachable instructions '
                             '(half that with calls; no indirect jumps, every path ends in RET) runs a copy of its p-code in the '
@@ -1717,7 +1721,8 @@ def main():
     DSLOTS = args.x87_double_slots
     pcode2c.Gen.x87_cfg_default = args.x87_vstack_cfg
     los = [int(x, 16) for x in read_functions(args.functions)]
-    insns, userops, funcs, entries, chunk_of = load_module(args.pcode, args.pe)
+    insns, userops, funcs, entries, chunk_of = load_module(
+        args.pcode, args.pe, pcode2c.parse_addresses(args.x87_rounding_control))
     bodies = parse_bodies(args.pcode)
     ident = ''.join(c if c.isalnum() else '_' for c in args.pe.stem.lower())
     kw = dict(values=not args.no_value_cache, abi_flags=args.abi_flags, direct_calls=not args.no_direct_calls)

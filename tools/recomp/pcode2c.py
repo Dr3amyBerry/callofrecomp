@@ -70,6 +70,42 @@ def parse(path: Path):
     return insns, userops, funcs
 
 
+X87_CW = ('r', 0x10a0, 2)  # FPUControlWord in Ghidra's register space
+FRNDINT_RC = 'frndint_rc'  # userop added by rounding_control
+
+
+def parse_addresses(spec):
+    """'0x525207,0x525300' -> [0x525207, 0x525300]"""
+    return [int(v, 16) for v in re.split(r'[,\s]+', spec or '') if v]
+
+
+def rounding_control(insns, userops, addrs):
+    """(insns, userops) with the FRNDINT at each address rounding as the control word says.
+
+    Ghidra's ROUND has no rounding mode, so FRNDINT is always translated as
+    round-to-nearest. That is what the game code runs with, but the MSVC
+    floor/ceil/modf load a control word with another RC first. Only the FRNDINT
+    they run needs this; every other one keeps ROUND.
+    """
+    addrs = set(addrs)
+    if not addrs:
+        return insns, userops
+    op = max(userops, default=0) + 1
+    out, done = [], set()
+    for addr, length, ops in insns:
+        if addr in addrs:
+            rounds = [i for i, (mn, _, _) in enumerate(ops) if mn == 'ROUND']
+            if len(rounds) != 1 or ops[rounds[0]][2][0] != ops[rounds[0]][1]:
+                raise ValueError(f'{addr:x} is not a FRNDINT')
+            _, st0, _ = ops[rounds[0]]
+            ops = [*ops[:rounds[0]], ('CALLOTHER', st0, [('c', op, 4), st0, X87_CW]), *ops[rounds[0] + 1:]]
+            done.add(addr)
+        out.append((addr, length, ops))
+    if done != addrs:
+        raise ValueError('no instruction at ' + ', '.join(f'{a:x}' for a in sorted(addrs - done)))
+    return out, {**userops, op: FRNDINT_RC}
+
+
 def temporary_layout(ops):
     """Compact byte aliases, only when each read is defined on every entry path.
 
@@ -491,6 +527,8 @@ class Gen:
             return self.wr(out, m(f'(u128)(__int128)ftrunc({fa(0)})'))
         if mnem == 'CALLOTHER':
             name = self.userops.get(ins[0][1], f'op{ins[0][1]}')
+            if name == FRNDINT_RC:
+                return self.wr(out, f'd2f(x87_{name}({fa(1)},(unsigned){self.rd(ins[2])}),{osz})')
             args = ', '.join(self.fval(v) if self.dslots else f'f2d({self.rd(v)},{v[2]})'
                              for v in ins[1:])
             if name in ('LOCK', 'UNLOCK'):
@@ -1723,6 +1761,9 @@ def main() -> int:
     ap.add_argument('--rep-string-fast', action='store_true',
                     help='REP MOVS/STOS with ECX != 0, DF = 0 and contiguous, non-overlapping guest ranges '
                          'as one memmove/fill (registers left as the element loop leaves them); OFF')
+    ap.add_argument('--x87-rounding-control', default='', metavar='ADDR[,ADDR]',
+                    help='FRNDINT instructions (hex addresses) that round as the x87 control word says '
+                         'instead of always to nearest (rounding_control); OFF')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -1769,6 +1810,10 @@ def main() -> int:
     if args.module_flag_liveness and args.keep_dead_flags:
         ap.error('--module-flag-liveness conflicts with --keep-dead-flags')
     insns, userops, funcs = parse(args.pcode)
+    try:
+        insns, userops = rounding_control(insns, userops, parse_addresses(args.x87_rounding_control))
+    except ValueError as error:
+        ap.error(f'--x87-rounding-control: {error}')
     limits = {'r': 0x2000, 'u': 0x400000}  # must match R[] / U[] in runtime/guest.c
     for _, _, ops in insns:
         for _, o, ins in ops:

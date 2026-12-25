@@ -669,17 +669,19 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
                      callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False,
                      thunk_calls=False, hle_starts_only=False, pe=None, switch_dispatch=True, chunk_calls=False,
-                     hooked=()):
+                     hooked=(), rounding=()):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
     `hle_module` supplies the HLE units of whichever functions have one.
     pe: path of the module's binary (switch tables, verify_one).
+    rounding: FRNDINT addresses of pcode2c --x87-rounding-control (both sides).
     """
     import shutil
     cc = cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     opts = opts or bitwise_opts(cc)
     insns, userops, funcs = pcode2c.parse(Path(pcode))
+    insns, userops = pcode2c.rounding_control(insns, userops, rounding)
     bodies = fnlevel.parse_bodies(pcode)
     units = hle.registry(hle_module) if hle_module else {}
     hpe = harness_pe(pe) if pe else None
@@ -753,6 +755,8 @@ def main():
                     help="the module's binary: its switch tables give both sides their case entries and the "
                          'candidate units go straight to them (fnlevel.py switch dispatch); 3 trials in 4 hold '
                          'the tables in the folded window')
+    ap.add_argument('--x87-rounding-control', default='', metavar='ADDR[,ADDR]',
+                    help='both sides with pcode2c --x87-rounding-control')
     ap.add_argument('--no-switch-dispatch', action='store_true',
                     help='with --pe: case entries on both sides, candidate units without the switch dispatch')
     args = ap.parse_args()
@@ -780,6 +784,7 @@ def main():
                                               hle_starts_only=args.hle_starts,
                                               pe=args.pe, switch_dispatch=not args.no_switch_dispatch,
                                               chunk_calls=args.chunk_calls,
+                                              rounding=pcode2c.parse_addresses(args.x87_rounding_control),
                                               hooked=[int(x, 16) for x in fnlevel.read_functions(args.hooked)]
                                               if args.hooked else ()):
         print(f'{lo:x} {info}')
