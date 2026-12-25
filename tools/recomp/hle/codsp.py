@@ -146,22 +146,45 @@ HLE_RET(0u);
 # otherwise the translation (HLE_TRANSLATED). Arithmetic is that of
 # XFORM_POINT_NORMAL and of the x87 code below, operation by operation.
 
-# Matrix rows of 16 bytes at host pointer `mp`, as doubles (float loads widen exactly).
+# Pairs of doubles (y, z lanes) for the x87 vertex loops: the y and z
+# coordinates of a point, a normal and a weighted point go through the same
+# operations in the same operand order, so each pair is one 2-lane operation
+# (binary64 per lane, as the scalar code); the x coordinate stays scalar
+# (its sums run in another order). hle_ld2f widens two floats exactly,
+# hle_cvt2f narrows two doubles with round to nearest (as FSTP m32).
+_TESS_VEC = r"""
+#ifndef HLE_TESS_VEC
+#define HLE_TESS_VEC
+typedef double hle_d2 __attribute__((vector_size(16)));
+typedef float hle_f2 __attribute__((vector_size(8)));
+static inline hle_d2 hle_ld2f(const uint8_t *p) { hle_f2 f; memcpy(&f, p, 8); return __builtin_convertvector(f, hle_d2); }
+static inline void hle_st2f(uint8_t *p, hle_f2 f) { memcpy(p, &f, 8); }
+static inline hle_f2 hle_cvt2f(hle_d2 d) { return __builtin_convertvector(d, hle_f2); }
+static inline hle_d2 hle_wid2(hle_f2 f) { return __builtin_convertvector(f, hle_d2); }
+static inline hle_d2 hle_dup2(double d) { return (hle_d2){d, d}; }
+#endif
+"""
+
+# Matrix rows of 16 bytes at host pointer `mp` as doubles (float loads widen
+# exactly): column 0 scalar, columns 1..2 as pairs mK = (mK1, mK2).
 _MATRIX = r"""
-const double m00 = hle_ldf(mp), m01 = hle_ldf(mp + 4), m02 = hle_ldf(mp + 8);
-const double m10 = hle_ldf(mp + 0x10), m11 = hle_ldf(mp + 0x14), m12 = hle_ldf(mp + 0x18);
-const double m20 = hle_ldf(mp + 0x20), m21 = hle_ldf(mp + 0x24), m22 = hle_ldf(mp + 0x28);
-const double m30 = hle_ldf(mp + 0x30), m31 = hle_ldf(mp + 0x34), m32 = hle_ldf(mp + 0x38);"""
+m00 = hle_ldf(mp); m10 = hle_ldf(mp + 0x10); m20 = hle_ldf(mp + 0x20); m30 = hle_ldf(mp + 0x30);
+m0 = hle_ld2f(mp + 4); m1 = hle_ld2f(mp + 0x14); m2 = hle_ld2f(mp + 0x24); m3 = hle_ld2f(mp + 0x34);"""
 
 # XFORM_POINT_NORMAL's operations with P = (px, py, pz), N = (nx, ny, nz): the
-# float point (ox, oy, oz) for EDI and normal (rx, ry, rz) for ESI, stored later.
+# float point (ox, oyz) for EDI and normal (rx, ryz) for ESI, stored later.
+# Per lane, oyz is `a = py * mK1; b = m2K * pz; a = b + a; b = m0K * px; a = b + a;
+# a = a + m3K` (K = 1, 2) and ryz `a = m0K * nx; b = m2K * nz; a = b + a; b = ..;
+# a = b + a` with b = ny * m11 for y but m12 * ny for z (the multiply of
+# lanes (ny, m12) by (m11, ny) keeps each lane's operand order).
 _POINT_NORMAL = r"""
 a = py * m10; b = px * m00; a = b + a; b = m20 * pz; a = b + a; a = a + m30; ox = (float)a;
-a = py * m11; b = m21 * pz; a = b + a; b = m01 * px; a = b + a; a = a + m31; oy = (float)a;
-a = py * m12; b = m22 * pz; a = b + a; b = m02 * px; a = b + a; a = a + m32; oz = (float)a;
+A = hle_dup2(py) * m1; B = m2 * hle_dup2(pz); A = B + A; B = m0 * hle_dup2(px); A = B + A; A = A + m3;
+oyz = hle_cvt2f(A);
 a = ny * m10; b = nx * m00; a = b + a; b = nz * m20; a = b + a; rx = (float)a;
-a = m01 * nx; b = m21 * nz; a = b + a; b = ny * m11; a = b + a; ry = (float)a;
-a = m02 * nx; b = m22 * nz; a = b + a; b = m12 * ny; a = b + a; rz = (float)a;"""
+A = m0 * hle_dup2(nx); B = m2 * hle_dup2(nz); A = B + A;
+B = __builtin_shufflevector(hle_dup2(ny), m1, 0, 3) * __builtin_shufflevector(m1, hle_dup2(ny), 0, 3); A = B + A;
+ryz = hle_cvt2f(A);"""
 
 # Common epilogue of both loops (S = ESP after `add esp, 0x14`): pop edi, esi,
 # ebp, ebx; add esp, 8 (its flags are the last ones); ret.
@@ -204,16 +227,20 @@ if (cnt != 0u) {
     HLE_TRANSLATED(0x507063u); return; }
   HLE_FAST();
   hle_st32(GR(s + 0x14u), m);
+  double m00, m10, m20, m30;
+  hle_d2 m0, m1, m2, m3;
 @MATRIX@
   const uint8_t *v = in;
   for (uint32_t i = cnt; i; i--, v += 0x18, q1 += 0xc, q2 += 0xc) {
     const double nx = hle_ldf(v), ny = hle_ldf(v + 4), nz = hle_ldf(v + 8);
     const double px = hle_ldf(v + 0xc), py = hle_ldf(v + 0x10), pz = hle_ldf(v + 0x14);
     double a, b;
-    float ox, oy, oz, rx, ry, rz;
+    hle_d2 A, B;
+    float ox, rx;
+    hle_f2 oyz, ryz;
 @POINT_NORMAL@
-    hle_stf(q1, ox); hle_stf(q1 + 4, oy); hle_stf(q1 + 8, oz);
-    hle_stf(q2, rx); hle_stf(q2 + 4, ry); hle_stf(q2 + 8, rz);
+    hle_stf(q1, ox); hle_st2f(q1 + 4, oyz);
+    hle_stf(q2, rx); hle_st2f(q2 + 4, ryz);
   }
   hle_st32(GR(s - 4u), 0x5070bau);
   hle_st32(GR(s + 0x10u), edi0 + no);
@@ -226,7 +253,32 @@ if (cnt != 0u) {
 }
 @EPILOGUE@
 """.replace('@MATRIX@', _MATRIX).replace('@POINT_NORMAL@', _POINT_NORMAL).replace('@EPILOGUE@', _EPILOGUE),
-    2, '0x506fe0 tail: rigid x87 vertex loop (0x5061b0 per vertex)')
+    2, '0x506fe0 tail: rigid x87 vertex loop (0x5061b0 per vertex)', support=_TESS_VEC)
+
+# Amortized run-time checks of the weighted loop. HLE_TESS_IN: guest [a, a + n)
+# lies inside the checked range [lo, lo + len) (len 0: nothing checked yet).
+# hle_tess_ok: guest [a, a + n) is contiguous and disjoint from both output
+# arrays (no bytes each) and the stack slots [S-4, S+0x20). hle_tess_mat: the
+# 0x3c bytes of a matrix at guest mb pass hle_tess_ok, through the checked
+# matrix range, widened to the hull of it and mb when that hull passes.
+_TESS_SUPPORT = r"""
+#ifndef HLE_TESS_CHECKS
+#define HLE_TESS_CHECKS
+#define HLE_TESS_IN(a, n, lo, len) ((uint64_t)(uint32_t)((a) - (lo)) + (n) <= (uint64_t)(len))
+static inline __attribute__((always_inline)) int hle_tess_ok(uint8_t *restrict guest_mem, uint32_t a, uint32_t n,
+    const uint8_t *o1, const uint8_t *o2, uint64_t no, const uint8_t *sk) {
+  return n != 0u && HLE_SPAN(a, n) && hle_apart(o1, no, GR(a), n) && hle_apart(o2, no, GR(a), n)
+         && hle_apart(sk, 0x24u, GR(a), n); }
+static inline __attribute__((always_inline)) int hle_tess_mat(uint8_t *restrict guest_mem, uint32_t mb,
+    uint32_t *lo, uint32_t *len, const uint8_t *o1, const uint8_t *o2, uint64_t no, const uint8_t *sk) {
+  if (HLE_TESS_IN(mb, 0x3cu, *lo, *len)) return 1;
+  const uint64_t a = *len && *lo < mb ? *lo : mb, b0 = (uint64_t)*lo + *len, b1 = (uint64_t)mb + 0x3cu;
+  const uint64_t b = *len && b0 > b1 ? b0 : b1;
+  if (b - a <= 0x10000u && b <= 0x100000000u && hle_tess_ok(guest_mem, (uint32_t)a, (uint32_t)(b - a), o1, o2, no, sk)) {
+    *lo = (uint32_t)a; *len = (uint32_t)(b - a); return 1; }
+  return hle_tess_ok(guest_mem, mb, 0x3cu, o1, o2, no, sk); }
+#endif
+"""
 
 # 0x507b80 (weighted vertices), entered at 0x507c09: the return site of its
 # last call (0x42b0a0). base = [[EBX+0xc] + [ESP+0x28] + 0x50] * 64 +
@@ -236,11 +288,21 @@ if (cnt != 0u) {
 # w0*[EDI] (w0 = [v+0x20]) and for k records of 20 bytes at EBX (x, y, z,
 # matrix offset, weight w): [EDI] += ((x,y,z)*M' + row 3) * w, M' = base + offset.
 # The fast path needs, once, the outputs (both 12*EBP byte arrays) and the
-# stack slots [S-4, S+0x20) contiguous and disjoint; then, per vertex, the
-# record, M, the k weight records and their k matrices contiguous and
-# disjoint from the outputs (stack stores stay in program order, so reads of
-# the stack are exact). A vertex that fails its checks runs exactly from
-# the CALL: XFORM_POINT_NORMAL's body, then the translation from 0x507c4c.
+# stack slots [S-4, S+0x20) contiguous and disjoint; then everything a vertex
+# reads (its record, M, its k weight records and their k matrices)
+# contiguous and disjoint from the outputs and from the stack slots. Then
+# the loop stores only the outputs: the stack slots ([S-4] = 0x507c4c, [S+0x1c]
+# = v, [S+0x14] = vertices left) are written once, at the end or before a
+# hand-off, and a matrix read once stays valid for the whole loop (M is
+# converted to doubles only when it changes). The checks are amortized:
+# hle_tess_ok checks a whole guest range ([v, v + 0x24 * left) for the
+# records, [EBX, EBX + 0x14 * (k + left)) for the weights, the hull of the
+# matrices seen so far), and a vertex only tests that it falls inside one
+# (HLE_TESS_IN); when a wide range fails, the exact range of the vertex is
+# checked instead. A vertex that fails its checks runs exactly from the
+# CALL (stack slots stored, then XFORM_POINT_NORMAL's body, then the
+# translation from 0x507c4c); everything of a vertex is computed before
+# anything is stored.
 WEIGHTED_VERTICES_TAIL = HleFunction(0x507c09, r"""
 const uint32_t e = HLE_REG(0x10), ebx0 = HLE_REG(0xc), cnt = HLE_REG(0x14), esi0 = HLE_REG(0x18);
 const uint32_t edi0 = HLE_REG(0x1c), s = e + 0x14u, no = cnt * 0xcu;
@@ -258,49 +320,76 @@ hle_st32(GR(s + 0x10u), base);
 edx = base;
 if (cnt != 0u) {
   hle_st32(GR(s + 0x14u), cnt);
-  const uint8_t *const o1 = GR(edi0), *const o2 = GR(edi0 + 0x68000u);
+  const uint8_t *const o1 = GR(edi0), *const o2 = GR(edi0 + 0x68000u), *const sk = GR(s - 4u);
   uint8_t *q1 = GR(edi0), *q2 = GR(edi0 + 0x68000u);
   uint32_t v = hle_ld32(GR(s + 0x1cu)), edi = edi0, left = cnt, fpu_ip = 0x506242u;
+  /* checked guest ranges [lo, lo + len): vertex records, weight records, matrices */
+  uint32_t vlo = 0u, vlen = 0u, wlo = 0u, wlen = 0u, mlo = 0u, mlen = 0u;
+  int vwide = 1, wwide = 1;
+  /* M of the last vertex and the matrix of the last weight record, as
+     doubles (cmb, cwb: their guest address; 2^32 before the first) */
+  uint64_t cmb = 0x100000000u, cwb = 0x100000000u;
+  double m00 = 0, m10 = 0, m20 = 0, m30 = 0, n00 = 0, n10 = 0, n20 = 0, n30 = 0;
+  hle_d2 m0 = {0, 0}, m1 = {0, 0}, m2 = {0, 0}, m3 = {0, 0}, n0 = {0, 0}, n1 = {0, 0}, n2 = {0, 0}, n3 = {0, 0};
   for (;;) {
-    const uint32_t off = hle_ld32(GR(v + 0x1cu)), mb = off + base;
-    hle_st32(GR(s - 4u), 0x507c4cu);
-    const uint8_t *const vp = GR(v), *const mp = GR(mb);
+    const uint8_t *const vp = GR(v);
     uint32_t k = 0u;
-    float ox, oy, oz, rx, ry, rz;
-    /* everything of the vertex is computed before anything is stored, so a
-       failed check can still hand the vertex to the exact path */
-    int ok = HLE_SPAN(v, 0x24u) && HLE_SPAN(mb, 0x3cu) && hle_apart(o1, no, vp, 0x24u)
-             && hle_apart(o2, no, vp, 0x24u) && hle_apart(o1, no, mp, 0x3cu) && hle_apart(o2, no, mp, 0x3cu);
+    float ox, rx;
+    hle_f2 oyz, ryz;
+    int ok = HLE_TESS_IN(v, 0x24u, vlo, vlen);
+    if (!ok) {
+      if (vwide && hle_tess_ok(guest_mem, v, 0x24u * left, o1, o2, no, sk)) { vlo = v; vlen = 0x24u * left; ok = 1; }
+      else { vwide = 0; ok = hle_tess_ok(guest_mem, v, 0x24u, o1, o2, no, sk); }
+    }
     if (ok) {
+      const uint32_t mb = hle_ld32(vp + 0x1c) + base;
+      if (mb != cmb) {
+        ok = hle_tess_mat(guest_mem, mb, &mlo, &mlen, o1, o2, no, sk);
+        if (ok) {
+          const uint8_t *const mp = GR(mb);
 @MATRIX@
+          cmb = mb;
+        }
+      }
+    }
+    if (ok) {
       const double nx = hle_ldf(vp), ny = hle_ldf(vp + 4), nz = hle_ldf(vp + 8);
       const double px = hle_ldf(vp + 0x10), py = hle_ldf(vp + 0x14), pz = hle_ldf(vp + 0x18);
       double a, b;
+      hle_d2 A, B;
 @POINT_NORMAL@
       k = hle_ld32(vp + 0xc);
       if (k != 0u) {
-        ok = k <= 0x100000u && HLE_SPAN(ebx, k * 0x14u) && hle_apart(o1, no, GR(ebx), k * 0x14u)
-             && hle_apart(o2, no, GR(ebx), k * 0x14u);
+        ok = k <= 0x100000u;
+        if (ok && !HLE_TESS_IN(ebx, k * 0x14u, wlo, wlen)) {
+          if (wwide && hle_tess_ok(guest_mem, ebx, (k + left) * 0x14u, o1, o2, no, sk)) {
+            wlo = ebx; wlen = (k + left) * 0x14u; }
+          else { wwide = 0; ok = hle_tess_ok(guest_mem, ebx, k * 0x14u, o1, o2, no, sk); }
+        }
         const double w0 = hle_ldf(vp + 0x20);
-        ox = (float)(w0 * ox); oy = (float)(w0 * oy); oz = (float)(w0 * oz);
+        ox = (float)(w0 * ox); oyz = hle_cvt2f(hle_dup2(w0) * hle_wid2(oyz));
         const uint8_t *wp = GR(ebx);
         for (uint32_t j = k; ok && j; j--, wp += 0x14) {
           const uint32_t mo = hle_ld32(wp + 0xc) + base;
-          const uint8_t *const mj = GR(mo);
-          if (!HLE_SPAN(mo, 0x3cu) || !hle_apart(o1, no, mj, 0x3cu) || !hle_apart(o2, no, mj, 0x3cu)) {
-            ok = 0; break; }
+          if (mo != cwb) {
+            if (!hle_tess_mat(guest_mem, mo, &mlo, &mlen, o1, o2, no, sk)) { ok = 0; break; }
+            const uint8_t *const mj = GR(mo);
+            n00 = hle_ldf(mj); n10 = hle_ldf(mj + 0x10); n20 = hle_ldf(mj + 0x20); n30 = hle_ldf(mj + 0x30);
+            n0 = hle_ld2f(mj + 4); n1 = hle_ld2f(mj + 0x14); n2 = hle_ld2f(mj + 0x24); n3 = hle_ld2f(mj + 0x34);
+            cwb = mo;
+          }
           const double w = hle_ldf(wp + 0x10), x = hle_ldf(wp), y = hle_ldf(wp + 4), z = hle_ldf(wp + 8);
-          a = hle_ldf(mj + 0x20) * z; b = hle_ldf(mj + 0x10) * y; a = b + a; b = x * hle_ldf(mj); a = b + a;
-          a = a + hle_ldf(mj + 0x30); a = a * w; a = a + ox; ox = (float)a;
-          a = hle_ldf(mj + 4) * x; b = hle_ldf(mj + 0x24) * z; a = b + a; b = hle_ldf(mj + 0x14) * y; a = b + a;
-          a = a + hle_ldf(mj + 0x34); a = a * w; a = a + oy; oy = (float)a;
-          a = hle_ldf(mj + 8) * x; b = hle_ldf(mj + 0x28) * z; a = b + a; b = hle_ldf(mj + 0x18) * y; a = b + a;
-          a = a + hle_ldf(mj + 0x38); a = a * w; a = a + oz; oz = (float)a;
+          a = n20 * z; b = n10 * y; a = b + a; b = x * n00; a = b + a;
+          a = a + n30; a = a * w; a = a + ox; ox = (float)a;
+          A = n0 * hle_dup2(x); B = n2 * hle_dup2(z); A = B + A; B = n1 * hle_dup2(y); A = B + A;
+          A = A + n3; A = A * hle_dup2(w); A = A + hle_wid2(oyz); oyz = hle_cvt2f(A);
         }
       }
     }
     if (!ok) {
-      /* registers at the CALL 0x5061b0 (0x507c47), after its push */
+      /* the stack slots as the x86 code has them at the CALL, then registers after its push */
+      hle_st32(GR(s - 4u), 0x507c4cu); hle_st32(GR(s + 0x1cu), v); hle_st32(GR(s + 0x14u), left);
+      const uint32_t off = hle_ld32(GR(v + 0x1cu)), mb = off + base;
       HLE_SET(0x0, mb); HLE_SET(0x4, v); HLE_SET(0x8, v + 0x10u); HLE_SET(0xc, ebx);
       HLE_SET(0x10, s - 4u); HLE_SET(0x14, cnt); HLE_SET(0x18, edi + 0x68000u); HLE_SET(0x1c, edi);
       hle_flags_add(guest_regs, off, base);
@@ -311,43 +400,59 @@ if (cnt != 0u) {
       return;
     }
     HLE_FAST();  /* one fast vertex */
-    hle_stf(q2, rx); hle_stf(q2 + 4, ry); hle_stf(q2 + 8, rz);
-    hle_stf(q1, ox); hle_stf(q1 + 4, oy); hle_stf(q1 + 8, oz);
+    hle_stf(q2, rx); hle_st2f(q2 + 4, ryz);
+    hle_stf(q1, ox); hle_st2f(q1 + 4, oyz);
     if (k == 0u) {
       v += 0x20u; fpu_ip = 0x506242u;
     } else {
       ebx += k * 0x14u; v += 0x24u; fpu_ip = 0x507cefu;
     }
     edi += 0xcu; q1 += 0xc; q2 += 0xc;
-    hle_st32(GR(s + 0x1cu), v);
-    hle_st32(GR(s + 0x14u), --left);
-    if (!left) break;
+    if (!--left) break;
   }
+  hle_st32(GR(s - 4u), 0x507c4cu); hle_st32(GR(s + 0x1cu), v); hle_st32(GR(s + 0x14u), 0u);
   eax = 0u; ecx = 0u;
   HLE_FPU_IP(fpu_ip);
 }
 @EPILOGUE@
 """.replace('@MATRIX@', _MATRIX).replace('@POINT_NORMAL@', _POINT_NORMAL).replace('@EPILOGUE@', _EPILOGUE)
    .replace('@XFORM@', XFORM_POINT_NORMAL.body), 3, '0x507b80 tail: weighted x87 vertex loop (0x5061b0 per vertex)',
-    # fnlevel_diff: 1..6 vertex records at 0x4000 (k = 0..2 weights, matrix
+    support=_TESS_VEC + _TESS_SUPPORT,
+    # fnlevel_diff: 1..8 vertex records at 0x4000 (k = 0..2 weights, matrix
     # offsets 0..3 * 64), weight records at 0x5000, matrices at 0x3000 + 64*b,
-    # outputs at 0x1400.. (and 0x9400.. folded); one trial in four makes a
-    # vertex or weight matrix overlap the outputs (the exact path).
+    # outputs at 0x1400.. (and 0x9400.. folded). Most trials bend the layout:
+    # a vertex or weight matrix overlapping the outputs or the stack slots
+    # (exact path), or below the outputs (the matrix hull spans the outputs:
+    # single-matrix checks; with a later matrix inside the outputs, or
+    # starting inside the checked matrix range and ending in the outputs), the
+    # vertex or weight records right below the outputs (the wide range
+    # fails: exact-range checks) or overlapping them (exact path).
     test_setup=r"""
-const uint32_t s = esp + 0x14u, n = 1u + rng() % 6u, edi = 0x1400u + 4u * (rng() % 64u), b = rng() % 4u;
+const uint32_t s = esp + 0x14u, n = 1u + rng() % 8u, edi = 0x1400u + 4u * (rng() % 64u), b = rng() % 4u;
+const uint32_t alias = rng() % 16u, base = 0x3000u + 64u * b;
+uint32_t ks[8], vl = 0u, wl = 0u;
+for (uint32_t i = 0; i < n; i++) { ks[i] = rng() % 3u; vl += ks[i] ? 0x24u : 0x20u; wl += 0x14u * ks[i]; }
+const uint32_t vb = alias == 2u ? edi - vl - 4u * (rng() % 2u) : alias == 9u ? edi - 4u * (1u + rng() % 16u) : 0x4000u;
+const uint32_t wb = alias == 3u ? edi - wl - 4u * (rng() % 2u) : alias == 10u ? edi - 4u * (1u + rng() % 16u) : 0x5000u;
 SETR(0x14, n); SETR(0x1c, edi); SETR(0xc, 0x2000u); SETR(0x18, 0x2300u);
 st32(mem[0], 0x200cu, 0x100u); st32(mem[0], esp + 0x28u, 0x2100u); mem[0][0x2250] = (uint8_t)b;
-st32(mem[0], 0x2104u, 0x3000u - 0x30u); st32(mem[0], 0x2318u, 0x5000u); st32(mem[0], s + 0x1cu, 0x4000u);
-uint32_t v = 0x4000u, w = 0x5000u;
+st32(mem[0], 0x2104u, 0x3000u - 0x30u); st32(mem[0], 0x2318u, wb); st32(mem[0], s + 0x1cu, vb);
+uint32_t v = vb, w = wb;
 for (uint32_t i = 0; i < n; i++) {
-  const uint32_t k = rng() % 3u;
-  st32(mem[0], v + 0xcu, k); st32(mem[0], v + 0x1cu, 64u * (rng() % 4u));
-  for (uint32_t j = 0; j < k; j++, w += 0x14u) st32(mem[0], w + 0xcu, 64u * (rng() % 4u));
-  v += k ? 0x24u : 0x20u;
+  st32(mem[0], v + 0xcu, ks[i]); st32(mem[0], v + 0x1cu, 64u * (rng() % 4u));
+  for (uint32_t j = 0; j < ks[i]; j++, w += 0x14u) st32(mem[0], w + 0xcu, 64u * (rng() % 4u));
+  v += ks[i] ? 0x24u : 0x20u;
 }
-const uint32_t alias = rng() % 8u, base = 0x3000u + 64u * b;
-if (alias == 0) st32(mem[0], 0x4000u + 0x1cu + (rng() % 2u) * 0x20u, edi + 0xcu - base);
-if (alias == 1) st32(mem[0], 0x5000u + 0xcu + (rng() % 3u) * 0x14u, edi - 8u - base);
+const uint32_t v1 = vb + (ks[0] ? 0x24u : 0x20u);  /* the second record (if n > 1) */
+const uint32_t at_v = (rng() % 2u ? v1 : vb) + 0x1cu, at_w = wb + 0xcu + (rng() % 3u) * 0x14u;
+if (alias == 0u) st32(mem[0], at_v, edi + 0xcu - base);
+if (alias == 1u) st32(mem[0], at_w, edi - 8u - base);
+if (alias == 4u) st32(mem[0], at_v, edi - 0x80u - base);
+if (alias == 5u) st32(mem[0], at_w, edi - 0x80u - base);
+if (alias == 6u || alias == 12u) st32(mem[0], at_v, s - 4u - 4u * (rng() % 15u) - base);
+if (alias == 7u || alias == 13u) st32(mem[0], at_w, s - 0x20u - base);
+if (alias == 11u) { st32(mem[0], vb + 0x1cu, edi - 0x4cu - base); st32(mem[0], v1 + 0x1cu, edi - 0x34u - base); }
+if (alias == 8u) { st32(mem[0], vb + 0x1cu, edi - 0x80u - base); st32(mem[0], at_w, edi - 8u - base); }
 """)
 
 
