@@ -1657,8 +1657,17 @@ def load_module(pcode, pe_path, rounding=()):
 
 
 def with_hle(units, ident, registry):
-    """units_for(...) with the units of `registry` ({lo: hle.HleUnit}) passed through hle.apply."""
+    """units_for(...) with the units of `registry` ({lo: hle.HleUnit}) passed through hle.apply.
+
+    A unit that holds an HLE entry registered only for another unit would run the
+    plain translation there without a word (0x507b80, when it became a unit of its
+    own next to 0x5070e0), so it is refused."""
+    entries = {f.entry for u in registry.values() for f in u.functions}
     for lo, (unit, unit_entries, info) in units:
+        lost = entries & set(unit_entries) - set(registry[lo].entries() if lo in registry else ())
+        if lost:
+            raise SystemExit(f'{lo:x}: holds HLE entries registered for other units only: '
+                             f'{", ".join(f"{e:x}" for e in sorted(lost))} (add a HleUnit to tools/recomp/hle/{ident}.py)')
         if lo in registry:
             unit, wired = hle.apply(unit, unit_entries, ident, registry[lo])
             info = dict(info, hle_entries=[f'{e:x}' for e in wired])

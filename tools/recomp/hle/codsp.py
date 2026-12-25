@@ -793,6 +793,10 @@ UNITS = [
     HleUnit(0x506dd0, (RIGID_VERTICES_TAIL,), 'rigid x87 vertex loop, tail after the last call'),
     HleUnit(0x5070e0, (SKIN_VERTICES_TAIL, WEIGHTED_VERTICES_TAIL),
             'vertex transforms (SSE; weighted x87), tails after the last call'),
+    # The two x87 loops are functions of their own inside the ranges above, units with
+    # regenerate.py --fnlevel-starts: the loop belongs to both units that hold it.
+    HleUnit(0x506fe0, (RIGID_VERTICES_TAIL,), 'rigid x87 vertex loop, as its own unit'),
+    HleUnit(0x507b80, (WEIGHTED_VERTICES_TAIL,), 'weighted x87 vertex loop, as its own unit'),
     HleUnit(0x497dc0, (CRC32,), 'zlib 1.1.4 crc32'),
     HleUnit(0x42b0a0, (MEMCPY,), 'Com_Memcpy'),
     HleUnit(0x480820, (SURF_INDICES,), 'surface indices plus base vertex'),

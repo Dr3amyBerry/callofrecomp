@@ -1309,7 +1309,8 @@ class RealFunctionTests(unittest.TestCase):
 
     # Units whose HLE entries make calls: alone, the reference and the candidate stop at a CALL
     # to an absent function differently, so they are checked with their real callees.
-    HLE_CALLEES = {0x498fc0: (0x498b70, 0x498ce0, 0x49cfd0, 0x498520), 0x506dd0: (0x5061b0,), 0x5070e0: (0x5061b0,)}
+    HLE_CALLEES = {0x498fc0: (0x498b70, 0x498ce0, 0x49cfd0, 0x498520), 0x506dd0: (0x5061b0,), 0x5070e0: (0x5061b0,),
+                   0x506fe0: (0x5061b0,), 0x507b80: (0x5061b0,)}
     HLE_TRIALS = {0x49aaf0: 20, 0x5070e0: 30}  # slow units
 
     def check_hle_unit(self, unit):
@@ -1324,12 +1325,23 @@ class RealFunctionTests(unittest.TestCase):
             for lo, info, results in fnlevel_diff.verify_functions(
                     PCODE, [unit], trials=self.HLE_TRIALS.get(unit, 150), seed=9, abi_flags=True, cc=cc,
                     hle_module="codsp", ref_optnone=True, callees=callees, unit_calls=bool(callees),
-                    special_fp=0 if callees else None, hle_starts_only=unit in (0x506dd0, 0x5070e0)):
+                    special_fp=0 if callees else None, hle_starts_only=unit in (0x506dd0, 0x5070e0, 0x506fe0, 0x507b80)):
                 for opt, rc, out in results:
                     self.assertEqual(rc, 0, f"{lo:x} {opt}: {out[:3000]}")
                     self.assertGreaterEqual(stat(out, "hle_runs"), 20, f"{lo:x} {opt}: {out}")
         finally:
             fnlevel.DSLOTS = saved
+
+
+class HleRegistrationTests(unittest.TestCase):
+    def test_a_unit_with_another_units_hle_entry_is_refused(self):
+        registry = hle.registry("codsp")
+        lost = {k: v for k, v in registry.items() if k != 0x507b80}
+        unit = (0x507b80, (["x"], [0x507b80, 0x507c09], {}))
+        with self.assertRaisesRegex(SystemExit, "507b80: holds HLE entries.*507c09"):
+            list(fnlevel.with_hle([unit], "codsp", lost))
+        plain = (0x401000, (["x"], [0x401000], {}))
+        self.assertEqual(list(fnlevel.with_hle([plain], "codsp", registry)), [plain])
 
 
 for _unit in sorted(hle.registry("codsp")):  # one test per unit: they run in parallel and name the unit
