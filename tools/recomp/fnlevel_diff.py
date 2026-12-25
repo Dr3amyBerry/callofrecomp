@@ -343,7 +343,7 @@ FNL_MAIN_ATTR int main(void) {
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
             direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
             hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False, thunk_calls=False,
-            pe=None, switch_dispatch=True, chunk_calls=False, entry_hooks=None):
+            pe=None, switch_dispatch=True, chunk_calls=False, entry_hooks=None, self_calls=False):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -373,6 +373,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
     get the switch cases of its jump tables as entries, as in a real build,
     and the candidate units go straight to them (fnlevel.build_unit
     jump_tables) unless switch_dispatch is False.
+    self_calls (with unit_calls): `fnlevel.py --self-calls`.
     """
     userops = userops or {}
     pe = pe or PE
@@ -414,7 +415,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
             unit, ue, uinfo = fnlevel.build_unit(
                 fn, entries, chunk_of, 'can', userops, values=values, abi_flags=(unit_abi or {}).get(ulo, abi_flags),
                 direct_calls=direct_calls, unit_calls=calls, rep_fast=rep_fast, indirect=indirect,
-                jump_tables=tables if switch_dispatch else None, entry_hooks=entry_hooks,
+                jump_tables=tables if switch_dispatch else None, entry_hooks=entry_hooks, self_calls=self_calls,
                 hle_resume=frozenset(hle_units[ulo].entries()) if ulo in hle_units and calls is not None else ())
             if ulo in hle_units:
                 unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo])
@@ -581,7 +582,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                opts=None, direct_calls=True, timeout=900, hle_unit=None, special_fp=None, ref_optnone=False,
                callees=None, hle_units=None, unit_calls=False, rep_fast=False, chunk_size=None,
                indirect_calls=False, target_pct=20, thunk_calls=False, hle_starts_only=False,
-               pe=None, switch_dispatch=True, unit_abi=None, chunk_calls=False, entry_hooks=None):
+               pe=None, switch_dispatch=True, unit_abi=None, chunk_calls=False, entry_hooks=None,
+               self_calls=False):
     """Differential check of the guest function `fn` (fnlevel.function_insns); (info, results).
 
     `funcs` needs only the function entries inside `fn`. Trials start at the
@@ -638,7 +640,8 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           hle_units={t: u for t, u in hle_units.items() if t != lo},
                                           rep_fast=rep_fast, indirect_calls=indirect_calls,
                                           thunk_calls=thunk_calls, pe=pe, switch_dispatch=switch_dispatch,
-                                          unit_abi=unit_abi, chunk_calls=chunk_calls, entry_hooks=entry_hooks)
+                                          unit_abi=unit_abi, chunk_calls=chunk_calls, entry_hooks=entry_hooks,
+                                          self_calls=self_calls)
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:
@@ -669,7 +672,7 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                      opts=None, direct_calls=True, hle_module=None, special_fp=None, ref_optnone=False,
                      callees=(), unit_calls=False, rep_fast=False, chunk_size=None, indirect_calls=False,
                      thunk_calls=False, hle_starts_only=False, pe=None, switch_dispatch=True, chunk_calls=False,
-                     hooked=(), rounding=()):
+                     hooked=(), rounding=(), self_calls=False):
     """Differential check of real guest functions; yields (function, info, results).
 
     callees: real functions added to each module (verify_one); with them
@@ -699,6 +702,7 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
                                    chunk_size=chunk_size, indirect_calls=indirect_calls,
                                    thunk_calls=thunk_calls, hle_starts_only=hle_starts_only,
                                    pe=hpe, switch_dispatch=switch_dispatch, chunk_calls=chunk_calls,
+                                   self_calls=self_calls,
                                    entry_hooks={t: 'fnl_test_hook' for t in hooked} or None)
         yield lo, info, results
 
@@ -746,6 +750,9 @@ def main():
     ap.add_argument('--chunk-calls', action='store_true',
                     help='with --indirect-calls: candidate with --chunk-calls (a target that starts no unit '
                          'runs its chunk nested)')
+    ap.add_argument('--self-calls', action='store_true',
+                    help='with --unit-calls: candidate with --self-calls (a CALL to an entry of the unit itself '
+                         'calls the unit again)')
     ap.add_argument('--hooked', default='',
                     help='functions (hex list) with an entry hook (the harness fnl_test_hook) on both sides')
     ap.add_argument('--hle-starts', action='store_true',
@@ -783,7 +790,7 @@ def main():
                                               thunk_calls=args.thunk_calls,
                                               hle_starts_only=args.hle_starts,
                                               pe=args.pe, switch_dispatch=not args.no_switch_dispatch,
-                                              chunk_calls=args.chunk_calls,
+                                              chunk_calls=args.chunk_calls, self_calls=args.self_calls,
                                               rounding=pcode2c.parse_addresses(args.x87_rounding_control),
                                               hooked=[int(x, 16) for x in fnlevel.read_functions(args.hooked)]
                                               if args.hooked else ()):

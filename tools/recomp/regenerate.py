@@ -150,6 +150,21 @@ FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
 # 0x20085ae5 are its cases, reached through a table), stricmp, isdigit, isspace;
 # cgamex86: atof.
 FNLEVEL_CRT = {m: ROOT / f'analysis/fnlevel_crt_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
+# --fnlevel-starts (off by default, pending phone measurement): functions that
+# Ghidra left inside the range of another one and that the game only reaches
+# through pointers (syscall trampoline and dispatchers of the DLLs, script and
+# menu command tables), so they were entries in the middle of another unit:
+# every indirect call to them ran guest_chunk_call and the chunk wrapper. The
+# lists hold those that the deterministic PC bench entered at least 8 times per
+# frame in Stalingrad or the heavy training scene.
+FNLEVEL_STARTS = {m: ROOT / f'analysis/fnlevel_starts_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
+# With it the units of the game DLLs also call the units of the engine without
+# guest_chunk_call: its syscall trampoline (CoDSP 0x44f040, the only value their
+# syscall pointer ever holds; compared at run time) directly, any other address
+# of the engine (the import table of gamex86) through its unit table. Not the
+# other way round: CoDSP is never unloaded, the DLLs are.
+ENGINE_CALLS = {m: ['--direct-target=0x44f040=codsp_fnl_44f040',
+                    '--module-call=0x400000-0x1864000=codsp_fnl_icall'] for m in ('gamex86', 'cgamex86')}
 # --crt-rounding (off by default, pending the in-game check on the phone): the
 # FRNDINT that the MSVC floor, ceil and modf of each module run after loading a
 # control word that rounds down/up/toward zero (helper 0x525201 of CoDSP and its
@@ -179,11 +194,13 @@ def crt_lists(modules: list[str] | None) -> dict[str, Path]:
 
 
 def fnlevel_batches(module: str, listing: Path, abi_flags: bool, full: bool,
-                    extra: Path | None = None) -> tuple[list[str], set[str]]:
-    """(units, units patched without --abi-flags) for one module; `extra`: a second list (--fnlevel-crt)."""
+                    extra: Path | None = None, starts: Path | None = None) -> tuple[list[str], set[str]]:
+    """(units, units patched without --abi-flags) for one module; `extra`, `starts`: more lists
+    (--fnlevel-crt, --fnlevel-starts)."""
     units = read_hex_list(listing)
-    if extra is not None:
-        units += [u for u in read_hex_list(extra) if u not in units]
+    for more in (extra, starts):
+        if more is not None:
+            units += [u for u in read_hex_list(more) if u not in units]
     if not abi_flags:
         return units, set(units)
     excluded = set(read_hex_list(ABI_EXCLUDE))
@@ -215,12 +232,15 @@ DEFAULT_PCODE2C_ARGS = {
 
 def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls: Path | None,
                        indirect: bool = False, thunks: bool = False, inline: int = 0,
-                       abi_exclude: Path | None = None, chunks: bool = False) -> list[str]:
+                       abi_exclude: Path | None = None, chunks: bool = False,
+                       self_calls: bool = False, targets: list[str] = ()) -> list[str]:
     """Options of `fnlevel.py patch` for one batch of a module translated with module_args.
 
     indirect: --indirect-unit-calls (only with unit calls); thunks: also
     --thunk-calls (only with indirect unit calls); inline: --inline-callees N
-    (only with unit calls), abi_exclude: the module's units without ABI flags."""
+    (only with unit calls), abi_exclude: the module's units without ABI flags;
+    self_calls: --self-calls (only with unit calls); targets:
+    --direct-target/--module-call options (only with indirect unit and chunk calls)."""
     direct = '--fast-direct-calls' in module_args
     indirect = indirect and unit_calls is not None and direct
     return [*(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
@@ -235,6 +255,8 @@ def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls:
             *(['--indirect-unit-calls'] if indirect else []),
             *(['--thunk-calls'] if indirect and thunks else []),
             *(['--chunk-calls'] if indirect and chunks else []),
+            *(targets if indirect and chunks else []),
+            *(['--self-calls'] if self_calls and unit_calls is not None and direct else []),
             *(['--inline-callees', str(inline)] if inline and unit_calls is not None and direct else []),
             *(['--abi-exclude', f'@{abi_exclude}'] if inline and abi_exclude is not None
               and unit_calls is not None and direct else [])]
@@ -301,6 +323,15 @@ def main(argv: list[str] | None = None) -> int:
                         help='CALLIND/BRANCHIND/jumps of units to a PC that starts no unit of their module (other '
                              'modules, library code) leave through the dispatcher (the default runs that chunk '
                              'nested: fnlevel.py --chunk-calls)')
+    parser.add_argument('--fnlevel-self-calls', action='store_true',
+                        help='a CALL of a unit to one of its own entries (recursion) calls the unit again, so the '
+                             'RET returns to its C caller (fnlevel.py --self-calls); without it every such RET '
+                             'unwinds the whole call chain into the dispatcher (off by default until measured on '
+                             'the phone)')
+    parser.add_argument('--fnlevel-starts', action='store_true',
+                        help='also the functions of analysis/fnlevel_starts_<module>.txt as units (undeclared function '
+                             'starts reached through pointers, the DLL syscall path among them), and the units of '
+                             'the game DLLs call those of the engine directly (off by default until measured on the phone)')
     parser.add_argument('--fnlevel-inline-callees', type=int, default=FNLEVEL_INLINE_CALLEES, metavar='N',
                         help='CALLs between fnlevel units to a callee of at most N instructions run a p-code copy '
                              f'of it in the caller (fnlevel.py --inline-callees; default {FNLEVEL_INLINE_CALLEES})')
@@ -365,7 +396,8 @@ def main(argv: list[str] | None = None) -> int:
                 lists[module], use_all = Path(path), True
         if not args.no_default_args and module in lists:
             units, excluded = fnlevel_batches(module, lists[module], args.fnlevel_abi_flags, use_all,
-                                              crt_lists(args.fnlevel_crt).get(module))
+                                              crt_lists(args.fnlevel_crt).get(module),
+                                              FNLEVEL_STARTS.get(module) if args.fnlevel_starts else None)
             # @file: thousands of addresses do not fit a Windows command line
             with tempfile.TemporaryDirectory() as tmp:
                 every = None
@@ -384,7 +416,9 @@ def main(argv: list[str] | None = None) -> int:
                                     *fnlevel_patch_args(module_args, abi, args.hle, every,
                                                         args.fnlevel_indirect_calls, args.fnlevel_thunk_calls,
                                                         args.fnlevel_inline_callees, noabi,
-                                                        args.fnlevel_chunk_calls)],
+                                                        args.fnlevel_chunk_calls, args.fnlevel_self_calls,
+                                                        ENGINE_CALLS.get(module, []) if args.fnlevel_starts
+                                                        else [])],
                                    check=True, stdout=subprocess.DEVNULL)
             hle_units = sorted(f'{lo:x}' for lo in hle_registry(module) if f'{lo:x}' in units) if args.hle else []
             print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags, '
@@ -400,6 +434,9 @@ def main(argv: list[str] | None = None) -> int:
                           'fnlevel_chunk_calls': bool(units) and args.fnlevel_unit_calls
                           and args.fnlevel_indirect_calls and args.fnlevel_chunk_calls
                           and '--fast-direct-calls' in module_args,
+                          'fnlevel_self_calls': bool(units) and args.fnlevel_unit_calls and args.fnlevel_self_calls
+                          and '--fast-direct-calls' in module_args,
+                          'fnlevel_starts': bool(units) and args.fnlevel_starts and module in FNLEVEL_STARTS,
                           'fnlevel_inline_callees': args.fnlevel_inline_callees if units and args.fnlevel_unit_calls
                           and '--fast-direct-calls' in module_args else 0}
     generated = sorted(args.out.glob('*_recomp*.c'))

@@ -1,6 +1,7 @@
 """fnlevel: typed function units must match pcode2c's fast chunk at every module exit."""
 import os
 import random
+import re
 import sys
 import tempfile
 import unittest
@@ -737,6 +738,82 @@ class UnitCallTests(unittest.TestCase):
             hits += min(stat(out, "chunk_hits") for _, _, out in results)
         self.assertGreater(hits, 50)
 
+    def recursive_module(self, mask):
+        """0x1000 recurses (ECX & mask) deep, then calls 0x1010, a second function of the same Ghidra
+        range that calls 0x1000 back once (BL odd): values live in registers and on the stack across every call."""
+        def call(ret, t):
+            return push_ret(ret) + [('CALL', None, [('m', t, 4)])]
+        def push(reg):
+            return [('INT_SUB', SP, [SP, c(4)]), ('STORE', None, [LOADSP, SP, reg])]
+        def pop(reg):
+            return [('LOAD', reg, [LOADSP, SP]), ('INT_ADD', SP, [SP, c(4)])]
+        eax, ecx, edx, ebx = r(0x0), r(0x4), r(0x8), r(0xc)
+        rows = [
+            (0x1000, push(ecx) + [('INT_AND', u(0x80), [ecx, c(mask)]), ('INT_EQUAL', r(0x206, 1), [u(0x80), c(0)])]),
+            (0x1001, [('CBRANCH', None, [('m', 0x100a, 4), r(0x206, 1)])]),
+            (0x1002, [('INT_SUB', ecx, [ecx, c(1)]), ('INT_ADD', edx, [edx, ecx])]),
+            (0x1003, call(0x1004, 0x1000)),
+            (0x1004, [('INT_MULT', eax, [eax, c(5)]), ('INT_XOR', edx, [edx, eax])]),
+            (0x1005, call(0x1006, 0x1010)),
+            (0x1006, [('INT_ADD', eax, [eax, edx])]),
+            (0x1007, pop(ecx) + [('INT_ADD', eax, [eax, ecx])]), (0x1009, ret_ops()),
+            (0x100a, pop(ecx)), (0x100b, ret_ops()),
+            (0x1010, [('INT_AND', u(0x80), [ebx, c(1)]), ('INT_EQUAL', u(0x84, 1), [u(0x80), c(0)]),
+                      ('INT_ADD', eax, [eax, c(3)]), ('CBRANCH', None, [('m', 0x1014, 4), u(0x84, 1)])]),
+            (0x1011, [('INT_SUB', ebx, [ebx, c(1)]), ('INT_AND', ecx, [ecx, c(0xffffff00)])]),
+            (0x1012, call(0x1013, 0x1000)),
+            (0x1013, [('INT_ADD', edx, [edx, eax])]),
+            (0x1014, ret_ops())]
+        ends = [a for a, _ in rows[1:]] + [0x1015]
+        return [(a, b - a, ops) for (a, ops), b in zip(rows, ends)]
+
+    def test_self_calls_match_the_translation(self):
+        """--self-calls: recursion and calls to another entry of the unit are C calls of the unit; a depth
+        beyond FNL_CALL_DEPTH leaves through the dispatcher and still gives the same state."""
+        insns = self.recursive_module(7)
+        for a, n, ops in insns:  # every return site is an instruction of the module
+            if ops[-1][0] == 'CALL':
+                self.assertIn(a + n, {x[0] for x in insns})
+        for mask, abi in ((7, False), (7, True), (0x1ff, False), (0x1ff, True)):
+            insns = self.recursive_module(mask)
+            for on in (False, True):
+                srcs, info, n, entries = fnlevel_diff.sources(
+                    insns, 0x1000, len(insns), [0x1000, 0x1010], abi_flags=abi, units=[(0x1000, insns)],
+                    unit_calls=True, indirect_calls=True, chunk_calls=True, self_calls=on)
+                self.assertEqual(info.get('self_calls', 0), 3 if on else 0)
+                self.assertEqual('fnl_ucall(can_fnl_1000' in srcs[1], on)
+                self.assertNotIn('0xe7ee', srcs[1])
+                results = run_sources(self, insns, len(insns), srcs, n, entries, 77 + mask, abi,
+                                      starts_at=[0x1000, 0x1010])
+                for opt, _, out in results:
+                    self.assertGreater(stat(out, "returned"), 350, f"{opt} {out}")
+
+    def test_wrong_self_calls_are_caught(self):
+        insns = self.recursive_module(7)
+        real = fnlevel.self_call_sites
+        def wrong_target(body, lo, entries):
+            out, aliases, sites = real(body, lo, entries)
+            return out, {s: 0x1000 if t == 0x1010 else t for s, t in aliases.items()}, sites
+        cc = find_cc()
+        if not cc:
+            self.skipTest("C compiler not available")
+        for name, patch in (('target', wrong_target), ('reload', None)):
+            fnlevel.self_call_sites = patch or real
+            try:
+                srcs, _, n, entries = fnlevel_diff.sources(insns, 0x1000, len(insns), [0x1000, 0x1010],
+                                                           units=[(0x1000, insns)], unit_calls=True, self_calls=True)
+            finally:
+                fnlevel.self_call_sites = real
+            if not patch:  # EDX not reloaded after the recursive call
+                srcs[1] = srcs[1].replace('rc_8=(uint32_t)rd(guest_regs+0x8,4); goto L_1004', 'goto L_1004')
+                srcs[1] = re.sub(r'(PC == 0x1004u\) \{[^}]*?)rc_8=[^;]*; ', r'\1', srcs[1])
+            text = "\n".join(srcs) + fnlevel_diff.harness(insns, len(insns), n, entries, fnlevel_diff.return_sites(insns),
+                                                          trials=200, seed=3, abi_flags=False, starts_at=[0x1000])
+            with tempfile.TemporaryDirectory() as d:
+                for opt, rc, out in fnlevel_diff.compile_and_run(cc, d, name, text):
+                    self.assertNotEqual(rc, 0, f"{name} {opt}: {out[:500]}")
+                    self.assertNotIn('compile failed', out)
+
     def test_entry_hooks_run_at_unit_entry(self):
         """pcode2c --entry-hook on the function and a callee: the units call the hook when entered
         at their start (dispatcher, unit calls, indirect calls), the chunk at its label."""
@@ -877,6 +954,32 @@ class UnitCallTests(unittest.TestCase):
         self.assertFalse(any(find(t + 1) for t in units if t + 1 not in units))
         self.assertEqual(fnlevel.put_unit_table(fnlevel.put_unit_table(['a', ''], lines), lines),
                          ['a'] + lines + [''])
+
+    def test_unit_table_direct_targets(self):
+        """--direct-target: a unit of another module is compared before the lookup; without it nothing changes"""
+        plain, _ = fnlevel.unit_table('m', [0x401000], chunks=True)
+        lines, _ = fnlevel.unit_table('m', [0x401000], chunks=True, direct={0x44f040: 'codsp_fnl_44f040'})
+        added = [l for l in lines if l not in plain]
+        self.assertEqual(added, ['extern FNL_UNIT void codsp_fnl_44f040(uint8_t *restrict, uint8_t *restrict);',
+                                 ' if (PC == 0x44f040u) return fnl_ucall(codsp_fnl_44f040, guest_regs, guest_mem);'])
+        self.assertEqual([l for l in lines if l not in added], plain)
+        self.assertLess(lines.index(added[1]), next(k for k, l in enumerate(lines) if 'return fnl_icall_chunk(' in l))
+        self.assertEqual(fnlevel.unit_table('m', [0x401000], chunks=True, direct={})[0], plain)
+
+    def test_unit_table_module_calls(self):
+        """--module-call: a PC of another module goes to the lookup of that module, before the own one"""
+        plain, _ = fnlevel.unit_table('m', [0x20001000], chunks=True)
+        spec = fnlevel.module_calls(['0x400000-1864000=codsp_fnl_icall'], 'm')
+        lines, _ = fnlevel.unit_table('m', [0x20001000], chunks=True, modules=spec)
+        added = [l for l in lines if l not in plain]
+        self.assertEqual(added, [
+            'FNL_HIDDEN int codsp_fnl_icall(uint8_t *restrict, uint8_t *restrict);',
+            ' if (PC - 0x400000u < 0x1464000u) return codsp_fnl_icall(guest_regs, guest_mem);'])
+        self.assertEqual([l for l in lines if l not in added], plain)
+        self.assertLess(lines.index(added[1]), next(k for k, l in enumerate(lines) if 'return fnl_icall_chunk(' in l))
+        for bad in ('0x400000=f', '5-4=f', '1-2=m_fnl_icall'):
+            with self.assertRaises(SystemExit):
+                fnlevel.module_calls([bad], 'm')
 
     def test_inlined_hle_at_call_sites(self):
         # callee 0 of build_module: five flag bytes, EAX += 1, ECX ^= ESI, XMM0 lane 1 = EAX, ret

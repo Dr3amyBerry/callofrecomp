@@ -37,6 +37,13 @@ case's entry label, without the entry dispatch's reload of every register
 live at some entry: the cases are liveness successors of the BRANCHIND. Any
 other target leaves as before (--no-switch-dispatch: always leave).
 
+With --self-calls a CALL to an entry of the unit itself (recursion, or a second
+function inside the same Ghidra range) is a C call of the unit like any other
+unit call (self_call_sites). Without it that CALL is a jump inside the C
+function, so the callee's RET leaves the unit with PC at the inner return site:
+no C caller expects that PC, every one of them returns, and the dispatcher
+resumes the whole guest call chain one return site at a time.
+
 Units listed in the HLE registry (tools/recomp/hle/<ident>.py) get hand-written
 C for their verified entries in front of the translated body (hle.apply);
 `--no-hle` patches the plain translation.
@@ -786,7 +793,8 @@ class FnGen(Gen):
         return text.replace('return;', flush + self.tail_code(t) + 'return/*fnl*/;')
 
     def _unit_call(self, node, t, ret, uc):
-        """A CALL to the start of another unit (or its inlined HLE body).
+        """A CALL to the start of another unit (or its inlined HLE body), or to an entry
+        of this one (t is then its self_call_sites alias).
 
         The callee is entered as the chunk wrapper would enter it (PC at the
         target, every register it can observe in guest_regs). PC == ret
@@ -810,7 +818,7 @@ class FnGen(Gen):
         self.stats['unit_calls'] += 1
         self.stats['flushes_deferred'] += len(later)
         self.stats['reloads_skipped'] += len(live) - len(reload)
-        return (f'PC=0x{t:x}u; {flush_code(before)}{{ {decl}if ({call} && PC == 0x{self.pc_of(ret):x}u) '
+        return (f'PC=0x{self.pc_of(t):x}u; {flush_code(before)}{{ {decl}if ({call} && PC == 0x{self.pc_of(ret):x}u) '
                 f'{{ {load_code(reload)}goto L_{ret:x}; }} }} {flush_code(later)}return/*fnl*/;')
 
 
@@ -828,7 +836,7 @@ CONV = re.compile(r'\b(f2d|d2f)\(')
 
 def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_flags=False,
                name=None, static=True, direct_calls=True, unit_calls=None, hle_resume=frozenset(),
-               rep_fast=False, indirect=None, jump_tables=None, entry_hooks=None):
+               rep_fast=False, indirect=None, jump_tables=None, entry_hooks=None, self_calls=False):
     """C lines of one function unit plus statistics.
 
     fn_insns: the function's instructions (address order); entries: the
@@ -851,6 +859,8 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     with every register in guest_regs, as the chunk runs it at its label. A
     hook anywhere else, or a direct jump back to a hooked start, is refused
     (ValueError). Hooked starts are never copied into callers (unit_callees).
+    self_calls (with unit_calls): --self-calls, CALLs to this unit's own
+    entries call it again instead of jumping inside it (self_call_sites).
     """
     body = [(a, n, [(mn, o, list(ins)) for mn, o, ins in ops]) for a, n, ops in fn_insns]
     if not body:
@@ -880,6 +890,14 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     addrs = {a for a, _, _ in body}
     unit_entries = sorted({lo} | (set(entries) & addrs))
     entry_set = set(unit_entries)
+    aliases, self_sites = {}, 0
+    if self_calls and unit_linkage and direct_calls:
+        body, aliases, self_sites = self_call_sites(body, lo, entry_set)
+        if aliases:
+            own = {'name': name or f'{ident}_fnl_{lo:x}'}
+            unit_calls = {**unit_calls, **{s: {'name': unit_calls.get(t, own)['name'], 'summary': None}
+                                           for s, t in aliases.items()}}
+            chunk_of = {**chunk_of, **{s: chunk_of[t] for s, t in aliases.items()}}
     branch_targets = {}
     for a, _, ops in body:
         cases = (jump_tables or {}).get(a)
@@ -893,7 +911,7 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
                   hle_resume=frozenset(hle_resume), branch_targets=branch_targets,
                   strict_exits=frozenset((index[a], i) for a, i in strict))
     g = FnGen(userops, an, ident)
-    g.orig = orig
+    g.orig = {**orig, **aliases}
     g.dslots = DSLOTS
     g.rep_fast = rep_fast
     g.chunk_of = chunk_of
@@ -980,12 +998,15 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
             'abi_flags': abi_flags}
     if unit_calls:
         info.update(g.stats)
+    if self_sites:
+        info['self_calls'] = self_sites
     if copy_sites:
         info['copied_calls'] = copy_sites
-        copied = set(orig)
-        info['copied_insns'] = len(copied)
+        info['copied_insns'] = len(orig)
+    if copy_sites or aliases:
+        copied = set(orig) | set(aliases)
         stray = [v for v in re.findall(r'PC ?==? ?0x([0-9a-f]+)u', ' '.join(lines)) if int(v, 16) in copied]
-        if stray:  # a copy address used as a PC (labels carry no 0x): never expected
+        if stray:  # a copy address or alias used as a PC (labels carry no 0x): never expected
             where = next(l for l in lines if f'0x{stray[0]}u' in l)
             raise AssertionError(f'{lo:x}: inline copy address 0x{stray[0]} in the generated code: {where[:300]}')
     if indirect:
@@ -1302,6 +1323,40 @@ def inline_callees(body, unit_calls, hle_resume=frozenset(), abi_flags=False, bu
     return out, strict, orig, sites
 
 
+SELF_BASE = 0xE7EE0000  # aliases of a unit's own entries as CALL targets (below INLINE_BASE)
+
+
+def self_call_sites(body, lo, entries):
+    """(body, {alias: entry}, sites): CALLs of `body` to the unit's own entries, retargeted.
+
+    Such a CALL (recursion, a function that Ghidra left inside the range of
+    another one, or a copied callee that calls its caller) targets an
+    instruction of the same C function. The alias, an address outside the
+    body, makes every later pass (CFG, liveness, virtual x87 stack) see an
+    ordinary call of another function, and build_unit maps it to the unit
+    itself: PC = entry, registers written back, fnl_ucall, and the return
+    site is reached only if the callee returned there (FnGen._unit_call).
+    At the depth bound the unit leaves with PC at the entry, as any unit
+    call does. A CALL that is not the last op of its instruction, or whose
+    return site is outside the body, stays as it was.
+    """
+    addrs = {a for a, _, _ in body}
+    out, aliases, sites = list(body), {}, 0
+    for j, (a, n, ops) in enumerate(body):
+        if not ops or ops[-1][0] != 'CALL' or a + n not in addrs:
+            continue
+        tgt = ops[-1][2][0]
+        if tgt[0] == 'c' or tgt[1] not in entries:
+            continue
+        alias = SELF_BASE + tgt[1] - lo
+        if not SELF_BASE <= alias < INLINE_BASE or alias in addrs:
+            raise ValueError(f'function {lo:x}: call to its own entry {tgt[1]:x} out of alias range')
+        aliases[alias] = tgt[1]
+        out[j] = (a, n, ops[:-1] + [('CALL', ops[-1][1], [(tgt[0], alias, tgt[2]), *ops[-1][2][1:]])])
+        sites += 1
+    return out, aliases, sites
+
+
 class CallSummaries:
     """unit_summary of unit starts, memoized; callees outside `units` are unknown.
 
@@ -1376,12 +1431,18 @@ def unit_hash(pc, bits):
     return ((pc * 0x9E3779B1) & 0xffffffff) >> (32 - bits)
 
 
-def unit_table(ident, units, thunks=False, chunks=False):
+def unit_table(ident, units, thunks=False, chunks=False, direct=None, modules=()):
     """(C lines, build_unit `indirect`) of the module's unit table (fnl_ufind)
     and of `<ident>_fnl_icall`, the call through it that unit sites use.
     thunks: --thunk-calls, the sites also run host thunks in place (fnl_tcall).
     chunks: --chunk-calls, a PC that starts no unit of the module runs its
     chunk nested (fnl_icall_chunk: guest_chunk_call) instead of returning 0.
+    direct ({guest address: C function}): --direct-target, units of another
+    module (the engine's DLL syscall trampoline); a PC equal to one of them
+    calls that unit before the table lookup.
+    modules ((lo, hi, C function) ...): --module-call, a PC of another
+    translated module goes to the `<ident>_fnl_icall` of that module, which
+    runs its unit, or its chunk nested as this module's own miss would.
 
     Open addressing with linear probing, at most half full; slot order is
     deterministic (units inserted in address order)."""
@@ -1399,7 +1460,9 @@ def unit_table(ident, units, thunks=False, chunks=False):
     ind = {'keys': f'{ident}_fnl_ukeys', 'fns': f'{ident}_fnl_ufns', 'bits': bits, 'call': f'{ident}_fnl_icall',
            'thunks': bool(thunks), 'chunks': bool(chunks)}
     lines = [UTAB_BEGIN, '#include "fnlevel_rt.h"']
-    lines += [f'extern FNL_UNIT void {f}(uint8_t *restrict, uint8_t *restrict);' for f in fns if f]
+    lines += [f'extern FNL_UNIT void {f}(uint8_t *restrict, uint8_t *restrict);'
+              for f in [*(f for f in fns if f), *(direct or {}).values()]]
+    lines += [f'FNL_HIDDEN int {f}(uint8_t *restrict, uint8_t *restrict);' for _, _, f in modules]
     lines.append(f'static const uint32_t {ind["keys"]}[{size}] = {{')
     lines += [','.join(f'0x{k:x}u' if k else '0' for k in keys[i:i + 16]) + ',' for i in range(0, size, 16)]
     lines += ['};', f'static const fnl_unit_fn {ind["fns"]}[{size}] = {{']
@@ -1408,9 +1471,25 @@ def unit_table(ident, units, thunks=False, chunks=False):
               '/* one out-of-line lookup and call for every site of the module */',
               f'FNL_HIDDEN __attribute__((noinline)) int {ind["call"]}(uint8_t *restrict guest_regs, '
               'uint8_t *restrict guest_mem) {',
+              *[f' if (PC == 0x{t:x}u) return fnl_ucall({f}, guest_regs, guest_mem);'
+                for t, f in sorted((direct or {}).items())],
+              *[f' if (PC - 0x{a:x}u < 0x{b - a:x}u) return {f}(guest_regs, guest_mem);' for a, b, f in modules],
               f' return {"fnl_icall_chunk" if chunks else "fnl_icall"}({ind["keys"]}, {ind["fns"]}, {bits}u, '
               'guest_regs, guest_mem);', '}', UTAB_END]
     return lines, ind
+
+
+def module_calls(specs, ident):
+    """[(lo, hi, C function)] of the --module-call options LO-HI=C_FUNCTION."""
+    out = []
+    for s in specs:
+        m = re.fullmatch(r'(?:0x)?([0-9a-fA-F]+)-(?:0x)?([0-9a-fA-F]+)=([A-Za-z_]\w*)', s)
+        if not m or int(m[1], 16) >= int(m[2], 16):
+            raise SystemExit(f'--module-call: LO-HI=C_FUNCTION expected, not {s}')
+        if m[3] == f'{ident}_fnl_icall':
+            raise SystemExit(f'--module-call: {s} is the module itself')
+        out.append((int(m[1], 16), int(m[2], 16), m[3]))
+    return out
 
 
 def put_unit_table(lines, table):
@@ -1688,6 +1767,17 @@ def main():
                        help='with --indirect-unit-calls: a CALLIND/BRANCHIND/jump whose target starts no unit of '
                             'the module (another module, library code) runs the chunk guest_run would run for it, '
                             'nested (runtime guest_chunk_call), and the unit continues at the return address')
+        p.add_argument('--direct-target', action='append', default=[], metavar='ADDR=C_FUNCTION',
+                       help='with --indirect-unit-calls: a CALLIND/BRANCHIND whose target is ADDR calls C_FUNCTION, '
+                            'the unit starting there in another module (the engine), without guest_chunk_call and '
+                            "that module's chunk wrapper")
+        p.add_argument('--module-call', action='append', default=[], metavar='LO-HI=C_FUNCTION',
+                       help='with --chunk-calls: a CALLIND/BRANCHIND whose target lies in the guest range LO-HI '
+                            '(hex, HI excluded) of another translated module goes to its <ident>_fnl_icall')
+        p.add_argument('--self-calls', action='store_true',
+                       help='with --unit-calls: a CALL to an entry of the unit itself (recursion) calls the unit '
+                            'again (self_call_sites) instead of jumping inside it, so its RET returns to the '
+                            'caller and the C call chain is kept')
         p.add_argument('--entry-hook', action='append', default=[], metavar='ADDR=C_FUNCTION',
                        help='the entry hooks of the module translation (pcode2c --entry-hook): a unit starting '
                             'at ADDR calls C_FUNCTION(guest_regs, guest_mem) when entered there')
@@ -1752,11 +1842,20 @@ def main():
                                         no_abi=no_abi, hooked=frozenset(hooks))
         kw['resume'] = {lo: u.entries() for lo, u in registry.items()}
         if args.indirect_unit_calls and not args.no_direct_calls:
-            table, kw['indirect'] = unit_table(ident, all_units, thunks=args.thunk_calls, chunks=args.chunk_calls)
+            table, kw['indirect'] = unit_table(ident, all_units, thunks=args.thunk_calls, chunks=args.chunk_calls,
+                                               direct=pcode2c.parse_entry_hooks(args.direct_target),
+                                               modules=module_calls(args.module_call, ident))
+        kw['self_calls'] = args.self_calls
     elif args.indirect_unit_calls:
         raise SystemExit('--indirect-unit-calls needs --unit-calls')
+    elif args.self_calls:
+        raise SystemExit('--self-calls needs --unit-calls')
     if args.thunk_calls and not args.indirect_unit_calls:
         raise SystemExit('--thunk-calls needs --indirect-unit-calls')
+    if args.direct_target and not args.indirect_unit_calls:
+        raise SystemExit('--direct-target needs --indirect-unit-calls')
+    if args.module_call and not (args.chunk_calls and args.indirect_unit_calls):
+        raise SystemExit('--module-call needs --chunk-calls and --indirect-unit-calls')
     if args.chunk_calls and not args.indirect_unit_calls:
         raise SystemExit('--chunk-calls needs --indirect-unit-calls')
     table = table if kw.get('indirect') else None

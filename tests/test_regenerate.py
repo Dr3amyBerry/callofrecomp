@@ -204,6 +204,33 @@ class RegenerateTests(unittest.TestCase):
             self.assertEqual(with_crt, units + extra)
             self.assertEqual(set(extra) & excluded, carriers)
 
+    def test_self_calls_and_pointer_starts_are_opt_in(self):
+        codsp = regenerate.DEFAULT_PCODE2C_ARGS["codsp"]
+        self.assertFalse(self._parse()["fnlevel_self_calls"])
+        self.assertTrue(self._parse("--fnlevel-self-calls")["fnlevel_self_calls"])
+        self.assertFalse(self._parse()["fnlevel_starts"])
+        self.assertTrue(self._parse("--fnlevel-starts")["fnlevel_starts"])
+        units, target = Path("u.txt"), regenerate.ENGINE_CALLS["gamex86"]
+        default = regenerate.fnlevel_patch_args(codsp, True, True, units, True, True, chunks=True)
+        both = regenerate.fnlevel_patch_args(codsp, True, True, units, True, True, chunks=True, self_calls=True,
+                                             targets=target)
+        self.assertEqual([a for a in both if a not in default], [*target, "--self-calls"])
+        self.assertEqual([a for a in both if a in default], default)
+        plain = [a for a in codsp if a != "--fast-direct-calls"]  # no unit calls: neither option
+        self.assertFalse({*target, "--self-calls"} & set(regenerate.fnlevel_patch_args(
+            plain, True, True, units, True, True, chunks=True, self_calls=True, targets=target)))
+        self.assertNotIn("codsp", regenerate.ENGINE_CALLS)
+        self.assertIn("44f040", regenerate.read_hex_list(regenerate.FNLEVEL_STARTS["codsp"]))
+        for module, listing in regenerate.FNLEVEL_STARTS.items():
+            starts = regenerate.read_hex_list(listing)
+            crt = regenerate.FNLEVEL_CRT[module]
+            old, _ = regenerate.fnlevel_batches(module, regenerate.FNLEVEL_FUNCTIONS[module], True, False, crt)
+            self.assertFalse(set(starts) & set(old))
+            new, excluded = regenerate.fnlevel_batches(module, regenerate.FNLEVEL_FUNCTIONS[module], True, False,
+                                                       crt, listing)
+            self.assertEqual(new, old + starts)
+            self.assertFalse(set(starts) & excluded)
+
     def test_crt_rounding_is_opt_in(self):
         self.assertFalse(self._parse()["crt_rounding"])
         self.assertTrue(self._parse("--crt-rounding")["crt_rounding"])
