@@ -426,14 +426,15 @@ if (cnt != 0u) {
     # single-matrix checks; with a later matrix inside the outputs, or
     # starting inside the checked matrix range and ending in the outputs), the
     # vertex or weight records right below the outputs (the wide range
-    # fails: exact-range checks) or overlapping them (exact path).
+    # fails: exact-range checks) or overlapping them (exact path; the
+    # weight records of the second vertex over its own outputs).
     test_setup=r"""
 const uint32_t s = esp + 0x14u, n = 1u + rng() % 8u, edi = 0x1400u + 4u * (rng() % 64u), b = rng() % 4u;
 const uint32_t alias = rng() % 16u, base = 0x3000u + 64u * b;
 uint32_t ks[8], vl = 0u, wl = 0u;
 for (uint32_t i = 0; i < n; i++) { ks[i] = rng() % 3u; vl += ks[i] ? 0x24u : 0x20u; wl += 0x14u * ks[i]; }
 const uint32_t vb = alias == 2u ? edi - vl - 4u * (rng() % 2u) : alias == 9u ? edi - 4u * (1u + rng() % 16u) : 0x4000u;
-const uint32_t wb = alias == 3u ? edi - wl - 4u * (rng() % 2u) : alias == 10u ? edi - 4u * (1u + rng() % 16u) : 0x5000u;
+const uint32_t wb = alias == 3u ? edi - wl - 4u * (rng() % 2u) : alias == 10u ? edi - 0x14u * ks[0] - 4u * (rng() % 7u) : 0x5000u;
 SETR(0x14, n); SETR(0x1c, edi); SETR(0xc, 0x2000u); SETR(0x18, 0x2300u);
 st32(mem[0], 0x200cu, 0x100u); st32(mem[0], esp + 0x28u, 0x2100u); mem[0][0x2250] = (uint8_t)b;
 st32(mem[0], 0x2104u, 0x3000u - 0x30u); st32(mem[0], 0x2318u, wb); st32(mem[0], s + 0x1cu, vb);
@@ -451,7 +452,7 @@ if (alias == 4u) st32(mem[0], at_v, edi - 0x80u - base);
 if (alias == 5u) st32(mem[0], at_w, edi - 0x80u - base);
 if (alias == 6u || alias == 12u) st32(mem[0], at_v, s - 4u - 4u * (rng() % 15u) - base);
 if (alias == 7u || alias == 13u) st32(mem[0], at_w, s - 0x20u - base);
-if (alias == 11u) { st32(mem[0], vb + 0x1cu, edi - 0x4cu - base); st32(mem[0], v1 + 0x1cu, edi - 0x34u - base); }
+if (alias == 11u) { st32(mem[0], vb + 0x1cu, edi - 0x4cu - base); st32(mem[0], v1 + 0x1cu, edi - 0x1cu - base); }
 if (alias == 8u) { st32(mem[0], vb + 0x1cu, edi - 0x80u - base); st32(mem[0], at_w, edi - 8u - base); }
 """)
 
