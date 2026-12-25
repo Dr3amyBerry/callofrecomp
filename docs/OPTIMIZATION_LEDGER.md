@@ -15,6 +15,7 @@ Los informes fechados se borraron el 2026-12-20 y siguen en git: `git log --diff
 | Flag | Estado | Medida |
 | --- | --- | --- |
 | `--wsa-release` (x86_64: `--wsa-cumulative` + `--local-guest-state` + región x87 nativa + tope 120 FPS) | integrado en la APK WSA 0.2.4 | WSA 65,75 → 68,15 FPS (+3,65 %) |
+| Tope de 60 FPS del host medido de suelta a suelta, sin dormir de más (`runtime/window.c`, `3766b32`; siempre activo) | integrado | Antes sellaba el final de `SDL_GL_SwapWindow`: cada frame pagaba el swap (1–2 ms) además de 16,67 ms, más hasta 1 ms de `SDL_Delay(1)`. **TECNO, A/B/A/B Stalingrado con giro (2026-12-25):** 51,6 / 57,0 / 51,4 / 57,0 FPS, p10 50,4 → 56,0, CPU 17,37 → 16,3 ms. **Samsung A25:** 54,4 → 59,9 FPS (frame 16,70 ms, `cap_over` 0,03 ms). El juego sigue limitado a 60: misma física. `frame stats` registra `cap_sleep`/`cap_over` |
 
 ## ARM64 candidatos
 
