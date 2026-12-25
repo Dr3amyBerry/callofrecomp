@@ -192,7 +192,8 @@ class RegenerateTests(unittest.TestCase):
         self.assertFalse(set(extra) & set(units))
         with_crt, excluded = regenerate.fnlevel_batches("codsp", main, True, False, crt)
         self.assertEqual(with_crt, units + extra)
-        self.assertFalse(set(extra) & excluded)   # none passes flags to another function
+        # sqrt passes ZF between these three: with ABI flags it takes the NaN path for ordinary numbers
+        self.assertEqual(set(extra) & excluded, {"52e610", "52e62d", "52f8e8"})
         self.assertLessEqual(set(extra), set(regenerate.read_hex_list(regenerate.FNLEVEL_ALL["codsp"])))
 
 

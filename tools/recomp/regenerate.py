@@ -144,7 +144,8 @@ FNLEVEL_FUNCTIONS['codsp'] = ROOT / 'analysis/fnlevel_main_codsp.txt'
 FNLEVEL_FUNCTIONS['gamex86'] = ROOT / 'analysis/fnlevel_main_gamex86.txt'
 FNLEVEL_FUNCTIONS['cgamex86'] = ROOT / 'analysis/fnlevel_main_cgamex86.txt'
 # --fnlevel-crt (off by default, pending phone measurement): hot C runtime leaves
-# of CoDSP: __getptd, tolower/toupper, rand, floor, __chkstk and the /GS check.
+# of CoDSP: __getptd, tolower, rand, sqrt (three of its functions pass ZF, so
+# ABI_EXCLUDE builds them without ABI flags), __chkstk and the /GS check.
 FNLEVEL_CRT = {'codsp': ROOT / 'analysis/fnlevel_crt_codsp.txt'}
 # --fnlevel-all: every function accepted by tools/recomp/fnlevel_sweep.py.
 FNLEVEL_ALL = {m: ROOT / f'analysis/fnlevel_all_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86', 'uix86')}
