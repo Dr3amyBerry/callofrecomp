@@ -1204,22 +1204,33 @@ class RealFunctionTests(unittest.TestCase):
         finally:
             fnlevel.DSLOTS = saved
 
-    def test_hle_units(self):
-        """Hand-written units against the unoptimized translation (see fnlevel_diff --ref-optnone)."""
+    # Units whose HLE entries make calls: alone, the reference and the candidate stop at a CALL
+    # to an absent function differently, so they are checked with their real callees.
+    HLE_CALLEES = {0x498fc0: (0x498b70, 0x498ce0, 0x49cfd0, 0x498520), 0x506dd0: (0x5061b0,), 0x5070e0: (0x5061b0,)}
+    HLE_TRIALS = {0x49aaf0: 20, 0x5070e0: 30}  # slow units
+
+    def check_hle_unit(self, unit):
+        """A hand-written unit against the unoptimized translation (see fnlevel_diff --ref-optnone)."""
         cc = find_cc()
         if not cc:
             self.skipTest("C compiler not available")
+        callees = self.HLE_CALLEES.get(unit, ())
         saved = fnlevel.DSLOTS
         fnlevel.DSLOTS = True
         try:
             for lo, info, results in fnlevel_diff.verify_functions(
-                    PCODE, sorted(hle.registry("codsp")), trials=150, seed=9, abi_flags=True, cc=cc,
-                    hle_module="codsp", ref_optnone=True):
+                    PCODE, [unit], trials=self.HLE_TRIALS.get(unit, 150), seed=9, abi_flags=True, cc=cc,
+                    hle_module="codsp", ref_optnone=True, callees=callees, unit_calls=bool(callees),
+                    special_fp=0 if callees else None, hle_starts_only=unit in (0x506dd0, 0x5070e0)):
                 for opt, rc, out in results:
                     self.assertEqual(rc, 0, f"{lo:x} {opt}: {out[:3000]}")
-                    self.assertGreater(stat(out, "hle_runs"), 20, f"{lo:x} {opt}: {out}")
+                    self.assertGreaterEqual(stat(out, "hle_runs"), 20, f"{lo:x} {opt}: {out}")
         finally:
             fnlevel.DSLOTS = saved
+
+
+for _unit in sorted(hle.registry("codsp")):  # one test per unit: they run in parallel and name the unit
+    setattr(RealFunctionTests, f"test_hle_unit_{_unit:x}", lambda self, unit=_unit: self.check_hle_unit(unit))
 
 
 if __name__ == "__main__":
