@@ -1,0 +1,186 @@
+diff --git a/src/gl/buffers.c b/src/gl/buffers.c
+index 4ea062c..2fbe09e 100644
+--- a/src/gl/buffers.c
++++ b/src/gl/buffers.c
+@@ -744,6 +744,121 @@ void deleteSingleBuffer(GLuint buffer) {
+    gles_glDeleteBuffers(1, &buffer);
+ }
+ 
++// callofrecomp: mirror of the game's static model cache (CoDSP r_smc: 1.5 MiB of
++// interleaved vertices that stay the same for many frames). Drawn as client
++// arrays, the driver copies min..max of it for every draw. Contract with the host:
++//   declare  the cache is at base; every draw from it uses `vertex` as its
++//            position pointer (3 floats, `stride`); its whole content is unknown
++//   written  [p, p+n) of the client memory may have changed
++//   sync     host callback run before each use: reports pending writes; 0 = the
++//            memory no longer belongs to the cache, draw from client memory
++//   frame    a frame was presented
++// So the VBO is only used while it holds exactly the client bytes. Changed
++// granules are uploaded once no recent frame reads the buffer, or the driver
++// would copy all of it (or wait) to keep the frames in flight; until then the
++// draws use the client arrays as before.
++#define CR_CACHE_GRANULE 768        // 32 vertices of 24 bytes, the game's smallest entry
++#define CR_CACHE_MAX (2048*CR_CACHE_GRANULE)
++#define CR_CACHE_IDLE_FRAMES 4
++#define CR_EXPORT __attribute__((visibility("default")))
++cr_cache_t cr_cache;
++static struct {
++    size_t size, buffer_size;
++    GLuint buffer;
++    int (*sync)(void);
++    unsigned frame, last_use;
++    int used, dirty, failed;
++    unsigned char map[2048];        // per granule: client bytes newer than the VBO
++    char *shadow;                   // verify: what the VBO holds
++} cr_cv;
++// [0] draws from the VBO [1] draws from client memory [2] bytes uploaded
++// [3] uploads [4] verify: draws compared [5] verify: draws with a difference
++CR_EXPORT unsigned long long gl4es_cr_cache_stats[6];
++CR_EXPORT int gl4es_cr_cache_verify;
++
++CR_EXPORT void gl4es_cr_cache_written(const void *p, size_t n) {
++    if(!cr_cache.vertex || !n) return;
++    uintptr_t base = (uintptr_t)cr_cache.base, lo = (uintptr_t)p, hi = lo + n;
++    if(hi <= base || lo >= base + cr_cv.size) return;
++    lo = lo > base ? lo - base : 0;
++    hi = hi - base < cr_cv.size ? hi - base : cr_cv.size;
++    lo /= CR_CACHE_GRANULE;
++    hi = (hi + CR_CACHE_GRANULE - 1) / CR_CACHE_GRANULE;
++    memset(cr_cv.map + lo, 1, hi - lo);
++    cr_cv.dirty = 1;
++}
++
++CR_EXPORT int gl4es_cr_cache_declare(const void *base, size_t size, const void *vertex, GLsizei stride, int (*sync)(void)) {
++    cr_cache.vertex = NULL;
++    if(!base || !vertex || !size || size > CR_CACHE_MAX || !sync || cr_cv.failed || hardext.esversion < 2) return 0;
++    cr_cache.base = base;
++    cr_cache.vertex = vertex;
++    cr_cache.stride = stride;
++    cr_cv.size = size;
++    cr_cv.sync = sync;
++    gl4es_cr_cache_written(base, size);
++    return 1;
++}
++
++CR_EXPORT void gl4es_cr_cache_frame(void) { ++cr_cv.frame; }
++
++static int cr_cache_upload(void) {
++    LOAD_GLES(glGenBuffers);
++    LOAD_GLES(glBufferData);
++    LOAD_GLES(glBufferSubData);
++    LOAD_GLES(glGetError);
++    if(!cr_cv.buffer) gles_glGenBuffers(1, &cr_cv.buffer);
++    bindBuffer(GL_ARRAY_BUFFER, cr_cv.buffer);
++    if(cr_cv.buffer_size != cr_cv.size) {
++        gles_glBufferData(GL_ARRAY_BUFFER, cr_cv.size, NULL, GL_STATIC_DRAW);
++        if(gles_glGetError() == GL_OUT_OF_MEMORY) {
++            cr_cv.failed = 1;
++            cr_cache.vertex = NULL;
++            return 0;
++        }
++        cr_cv.buffer_size = cr_cv.size;
++        gl4es_cr_cache_written(cr_cache.base, cr_cv.size);
++    }
++    const size_t granules = (cr_cv.size + CR_CACHE_GRANULE - 1) / CR_CACHE_GRANULE;
++    for(size_t i = 0; i < granules; ++i) {
++        if(!cr_cv.map[i]) continue;
++        size_t j = i;
++        while(j < granules && cr_cv.map[j]) cr_cv.map[j++] = 0;
++        size_t lo = i * CR_CACHE_GRANULE, hi = j * CR_CACHE_GRANULE;
++        if(hi > cr_cv.size) hi = cr_cv.size;
++        gles_glBufferSubData(GL_ARRAY_BUFFER, lo, hi - lo, cr_cache.base + lo);
++        if(cr_cv.shadow) memcpy(cr_cv.shadow + lo, cr_cache.base + lo, hi - lo);
++        gl4es_cr_cache_stats[2] += hi - lo;
++        ++gl4es_cr_cache_stats[3];
++        i = j;
++    }
++    cr_cv.dirty = 0;
++    return 1;
++}
++
++// The VBO holding the declared cache for the draw being set up, or 0.
++GLuint cr_cache_ready(void) {
++    if(!cr_cv.sync() || !cr_cache.vertex) { ++gl4es_cr_cache_stats[1]; return 0; }
++    if(gl4es_cr_cache_verify && !cr_cv.shadow) {
++        cr_cv.shadow = malloc(CR_CACHE_MAX);
++        gl4es_cr_cache_written(cr_cache.base, cr_cv.size);
++    }
++    if(cr_cv.dirty) {
++        if((cr_cv.used && cr_cv.frame - cr_cv.last_use < CR_CACHE_IDLE_FRAMES) || !cr_cache_upload()) {
++            ++gl4es_cr_cache_stats[1];
++            return 0;
++        }
++    }
++    if(gl4es_cr_cache_verify && cr_cv.shadow) {
++        ++gl4es_cr_cache_stats[4];
++        if(memcmp(cr_cv.shadow, cr_cache.base, cr_cv.size)) ++gl4es_cr_cache_stats[5];
++    }
++    cr_cv.used = 1;
++    cr_cv.last_use = cr_cv.frame;
++    ++gl4es_cr_cache_stats[0];
++    return cr_cv.buffer;
++}
++
+ void unboundBuffers()
+ {
+     if(!glstate->bind_buffer.used)
+diff --git a/src/gl/buffers.h b/src/gl/buffers.h
+index f23d288..b12d5b8 100644
+--- a/src/gl/buffers.h
++++ b/src/gl/buffers.h
+@@ -217,6 +217,16 @@ typedef struct {
+     // TODO: Cache VA also?
+ } glvao_t;
+ 
++// callofrecomp: a client-memory vertex cache mirrored in one VBO, so its draws
++// do not make the driver copy the vertices again (see buffers.c).
++typedef struct {
++    const char *base;       // client address of the cache
++    const char *vertex;     // position pointer of the first vertex; NULL: no cache declared
++    GLsizei     stride;
++} cr_cache_t;
++extern cr_cache_t cr_cache;
++GLuint cr_cache_ready(void);
++
+ void VaoSharedClear(glvao_t *vao);
+ void VaoInit(glvao_t *vao);
+ 
+diff --git a/src/gl/fpe.c b/src/gl/fpe.c
+index d56d972..a789625 100644
+--- a/src/gl/fpe.c
++++ b/src/gl/fpe.c
+@@ -1664,11 +1664,26 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+         #undef GO
+     }
+     // set VertexAttrib if needed
++    // callofrecomp: a draw from the host's vertex cache reads its VBO mirror
++    // (buffers.c) instead of client memory: same bytes, no copy in the driver.
++    const vertexattrib_t *cr_pos = &glstate->vao->vertexattrib[ATT_VERTEX];
++    const GLuint cr_vbo = (cr_cache.vertex && cr_pos->pointer==cr_cache.vertex && cr_pos->enabled
++        && !cr_pos->buffer && !cr_pos->real_buffer && !cr_pos->divisor
++        && cr_pos->size==3 && cr_pos->type==GL_FLOAT && cr_pos->stride==cr_cache.stride)?cr_cache_ready():0;
+     for(int i=0; i<hardext.maxvattrib; i++) 
+     if(glprogram->va_size[i])   // only check used VA...
+     {
+         vertexattrib_t *v = &glstate->gleshard->vertexattrib[i];
+         vertexattrib_t *w = &glstate->vao->vertexattrib[i];
++        vertexattrib_t cr_w;
++        if(cr_vbo && w->enabled && !w->buffer && !w->real_buffer && !w->divisor
++            && w->stride==cr_cache.stride && w->size!=GL_BGRA && w->type!=GL_DOUBLE
++            && (uintptr_t)w->pointer-(uintptr_t)cr_cache.base<(uintptr_t)cr_cache.stride) {
++            cr_w = *w;
++            cr_w.real_buffer = cr_vbo;
++            cr_w.real_pointer = (void*)((uintptr_t)w->pointer-(uintptr_t)cr_cache.base);
++            w = &cr_w;
++        }
+         int enabled = w->enabled;
+         int dirty = 0;
+         if(enabled && !w->buffer && !w->pointer) {
+@@ -1806,6 +1821,7 @@ void realize_blitenv(int alpha) {
+     }
+     // set VertexAttrib if needed
+     unboundBuffers();
++    bindBuffer(GL_ARRAY_BUFFER, 0);     // callofrecomp: unboundBuffers() keeps an array buffer bound alone
+     for(int i=0; i<hardext.maxvattrib; i++) {
+         vertexattrib_t *v = &glstate->gleshard->vertexattrib[i];
+         // enable / disable Array if needed

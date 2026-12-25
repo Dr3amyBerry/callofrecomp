@@ -31,6 +31,7 @@ extern unsigned gl_frame_tex_uploads;
 #ifdef __ANDROID__
 extern unsigned gl4es_cr_fpe_new __attribute__((weak)), gl4es_cr_psa_hits __attribute__((weak));
 extern void gl4es_cr_flushPSA(void) __attribute__((weak));
+void smc_vbo_frame(uint64_t now_ms);
 static void shader_archive_flush(void) { if (gl4es_cr_flushPSA) gl4es_cr_flushPSA(); }
 static unsigned shader_new(void) { return &gl4es_cr_fpe_new ? gl4es_cr_fpe_new : 0; }
 static unsigned shader_psa_hits(void) { return &gl4es_cr_psa_hits ? gl4es_cr_psa_hits : 0; }
@@ -660,6 +661,9 @@ K(SwapBuffers) {
     gl_perf_frame(SDL_GetTicks64());
     gl_time_frame(SDL_GetTicks64());
     memcpy_stats_frame(SDL_GetTicks64());
+#ifdef __ANDROID__
+    smc_vbo_frame(SDL_GetTicks64());  /* static model cache mirror (smc_vbo.c): one frame older */
+#endif
     gl_vk_capture_frame(SDL_GetTicks64());
     if (pending_menu_click) {
         pending_menu_click = 0;

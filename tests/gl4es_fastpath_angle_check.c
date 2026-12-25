@@ -13,6 +13,12 @@
 //   * the CPU time of the GL4ES layer with a null driver (every GLES call
 //     except getters is a no-op).
 //
+// SMC_SCENE=1 (environment) adds static models drawn the way CoDSP's r_smc path
+// does (0x4f70f0), from a persistent interleaved vertex cache in guest memory
+// that is filled the way 0x4da9f0 does, with evictions and rewrites at any
+// point of a frame. Built with -DCR_CACHE (a library with the static-cache-vbo
+// patch) the fills go through the real tools/recomp/runtime/smc_vbo.c.
+//
 // Usage: gl4es_fastpath_angle_check <dir with libEGL.dll> [frames] [bench] [out.ppm|-]
 // Output lines: "frame <i> <hash>", "calls <name> <per frame>", "cpu_us_per_frame <x>".
 #define WIN32_LEAN_AND_MEAN
@@ -121,6 +127,9 @@ void *gl4es_GetProcAddress(const char *name);
     X(void, DrawElements, (unsigned, int, unsigned, const void *)) X(void, DrawArrays, (unsigned, int, int)) \
     X(void, Lightfv, (unsigned, unsigned, const float *)) X(void, Lightf, (unsigned, unsigned, float)) \
     X(void, LightModelfv, (unsigned, const float *)) \
+    X(void, DrawRangeElements, (unsigned, unsigned, unsigned, int, unsigned, const void *)) \
+    X(void, RasterPos2f, (float, float)) \
+    X(void, DrawPixels, (int, int, unsigned, unsigned, const void *)) \
     X(void, Materialfv, (unsigned, unsigned, const float *)) X(void, Materialf, (unsigned, unsigned, float)) \
     X(void, ReadPixels, (int, int, int, int, unsigned, unsigned, void *)) X(void, Finish, (void))
 #define DECL(ret, name, args) static ret (*gl##name) args;
@@ -250,6 +259,151 @@ static void setup_lights(int nlights, float phase, int prev_lights) {
     for (int l = nlights; l < prev_lights; l++) glDisable(0x4000 + (unsigned)l);
 }
 
+// ---- static model cache (CoDSP r_smc) ----
+// Guest addresses as in the game: see tools/recomp/runtime/smc_vbo.c.
+#define SMC_G_BASE 0x01600000u
+#define SMC_G_SURF 0x01000000u       // our surfaces, 0x20 bytes apart
+#define SMC_G_SLOT 0x01100000u       // the per-model slot arrays
+#define SMC_G_STACK 0x01200000u
+#define SMC_G_ENTRY 0x011bec28u
+#define SMC_MODELS 48
+#define SMC_ENTRIES 40               // fewer than the models: entries get evicted
+#define SMC_ENTRY_VERTS 512          // spread over the first 20480 vertices
+static uint8_t guest[0x01800000];
+uint8_t *MEM = guest;
+#ifdef CR_CACHE
+#define SMC_VBO_TEST
+#include "../tools/recomp/runtime/smc_vbo.c"
+#endif
+static uint32_t g32(uint32_t a) { uint32_t v; memcpy(&v, guest + a, 4); return v; }
+static void p32(uint32_t a, uint32_t v) { memcpy(guest + a, &v, 4); }
+static int smc_scene, smc_next, smc_owner[SMC_ENTRIES];
+
+static int smc_rows(int m) { return 3 + (m * 5) % 14; }          // 51..272 vertices
+static uint32_t smc_slot(int m) { return SMC_G_SLOT + 0x400u + (uint32_t)m * 4; }
+
+static void smc_start(void) {
+    memset(guest + SMC_G_ENTRY, 0, 0xe400);
+#ifdef CR_CACHE
+    uint8_t regs[64] = {0};
+    codsp_smc_init(regs, guest);
+#endif
+    memset(guest + SMC_G_SLOT, 0, 0x1000);
+    p32(0x0154955c, SMC_G_BASE);
+    p32(0x01549558, 0xc);
+    p32(SMC_G_SLOT + 0x2b0, SMC_G_SLOT + 0x400);
+    for (int m = 0; m < SMC_MODELS; m++)
+        p32(SMC_G_SURF + (uint32_t)m * 0x20 + 0x10, (uint32_t)(smc_rows(m) * (GRID + 1)) << 16 | 7);
+    for (int e = 0; e < SMC_ENTRIES; e++) smc_owner[e] = -1;
+    smc_next = 0;
+}
+
+// 0x4fa790 calling 0x4da9f0 for model m; `known` = 0: from an unexpected caller.
+static void smc_fill_model(int m, float phase, int known) {
+    const uint32_t surf = SMC_G_SURF + (uint32_t)m * 0x20;
+    uint32_t entry = g32(smc_slot(m));
+    int e;
+#ifdef CR_CACHE
+    uint8_t regs[64] = {0};
+    const uint32_t r_esp = SMC_G_STACK, r_esi = SMC_G_SLOT, r_ebp = (uint32_t)m * 4;
+    memcpy(regs + 0x04, &surf, 4); memcpy(regs + 0x10, &r_esp, 4);
+    memcpy(regs + 0x14, &r_ebp, 4); memcpy(regs + 0x18, &r_esi, 4);
+    p32(SMC_G_STACK, known ? 0x4fa872u : 0x401000u);
+    codsp_smc_fill(regs, guest);
+#else
+    (void)known;
+#endif
+    if (entry) e = (int)((entry - SMC_G_ENTRY) / 0x40);           // relit: same entry, new contents
+    else {
+        e = smc_next++ % SMC_ENTRIES;
+        if (smc_owner[e] >= 0) p32(smc_slot(smc_owner[e]), 0);
+        smc_owner[e] = m;
+        entry = SMC_G_ENTRY + (uint32_t)e * 0x40;
+    }
+    const uint32_t first = (uint32_t)e * SMC_ENTRY_VERTS + (uint32_t)(e % 4) * 32;
+    const int n = smc_rows(m) * (GRID + 1);
+    p32(entry, 0xc); p32(entry + 4, surf); p32(entry + 8, first);
+    float *out = (float *)(guest + SMC_G_BASE + first * 24);
+    const float c = cosf(phase), s = sinf(phase);
+    for (int v = 0; v < n; v++, out += 6) {
+        out[0] = st[0][v][0]; out[1] = st[0][v][1] + phase;
+        memcpy(out + 2, rgba[(v * 7 + m) % NV], 4);
+        out[3] = (mesh[v][0] * c - mesh[v][2] * s) * 0.2f + (float)(m % 8) * 0.45f - 1.6f;
+        out[4] = mesh[v][1] * 0.2f + (float)(m / 8) * 0.45f - 1.2f;
+        out[5] = (mesh[v][0] * s + mesh[v][2] * c) * 0.2f - 2.3f - 0.1f * (float)(m % 3);
+    }
+    p32(smc_slot(m), entry);
+}
+
+// 0x4f70f0: colour, position and texture pointers into the cache, one draw per
+// stage with the indices of a batch of models. extra: a second unit from an
+// ordinary client array. batch = models per draw.
+static void smc_draw(int from, int to, int batch, int extra) {
+    static uint16_t ix[SMC_MODELS * NI];
+    static float lm[SMC_ENTRIES * SMC_ENTRY_VERTS + 128][2];
+    const uint8_t *base = guest + SMC_G_BASE;
+    if (!lm[1][0])
+        for (int v = 0; v < (int)(sizeof lm / sizeof *lm); v++) { lm[v][0] = (float)(v % 17) / 16.f; lm[v][1] = (float)(v % 31) / 30.f; }
+    glEnableClientState(0x8076); glDisableClientState(0x8075);
+    glColorPointer(4, 0x1401, 24, base + 8);
+    glVertexPointer(3, 0x1406, 24, base + 12);
+    for (int m = from; m < to; m += batch) {
+        int n = 0, lo = 65535, hi = 0;
+        for (int k = m; k < m + batch && k < to; k++) {
+            const uint32_t entry = g32(smc_slot(k));
+            if (!entry) continue;
+            const int first = (int)g32(entry + 8), quads = (smc_rows(k) - 1) * GRID * 6;
+            for (int i = 0; i < quads; i++) ix[n++] = (uint16_t)(idx[i] + first);
+            if (first < lo) lo = first;
+            if (first + smc_rows(k) * (GRID + 1) - 1 > hi) hi = first + smc_rows(k) * (GRID + 1) - 1;
+        }
+        if (!n) continue;
+        for (int pass = 0; pass < 2; pass++) {
+            glDepthFunc(pass ? 0x0202 : 0x0203); glDepthMask(!pass);
+            if (pass) { glEnable(0x0BE2); glBlendFunc(0x0306, 0); } else glDisable(0x0BE2);
+            glDisable(0x0BC0);
+            glBindTexture(0x0DE1, 1u + (unsigned)((m + pass * 3) % 6)); glTexEnvi(0x2300, 0x2200, 0x2100);
+            glTexCoordPointer(2, 0x1406, 24, base);
+            if (extra && !pass) {
+                glActiveTexture(0x84C1); glEnable(0x0DE1); glBindTexture(0x0DE1, 2); glTexEnvi(0x2300, 0x2200, 0x2100);
+                glClientActiveTexture(0x84C1); glEnableClientState(0x8078); glTexCoordPointer(2, 0x1406, 0, lm);
+            }
+            if (m & 1) glDrawElements(4, n, 0x1403, ix);
+            else glDrawRangeElements(4, (unsigned)lo, (unsigned)hi, n, 0x1403, ix);
+            draws++;
+            if (extra && !pass) {
+                glDisableClientState(0x8078); glClientActiveTexture(0x84C0); glDisable(0x0DE1); glActiveTexture(0x84C0);
+            }
+        }
+    }
+    glDepthMask(1);
+}
+
+static void smc_frame(int f) {
+    static const uint32_t pix[16 * 16] = {0xff00ffffu, 0xffff00ffu, 0xff00ff00u};
+    if (f == 0 || f == 33) smc_start();                          // map start, and a map change
+    load_mv(0.f, 0.f, 0.f, 0.f, 1.f);
+    glDisable(0x0B44);                                           // the patches turn: show both sides
+    // The camera sees a window of the models. 0-7 fixed, 8-15 moving (new
+    // entries, evictions), 16-24 fixed, then rewrites at every kind of moment.
+    const int from = f < 8 ? 0 : f < 16 ? (f - 8) * 3 : 22, to = from + 24;
+    for (int m = from; m < to; m++)
+        if (!g32(smc_slot(m))) smc_fill_model(m, 0.1f * (float)m, 1);
+    if (f == 24) smc_fill_model(from + 3, 1.3f, 1);              // relit before its draws
+    smc_draw(from, from + 8, 3, 0);
+    if (f == 26 || f == 27) smc_fill_model(from + 2, 0.7f * (float)f, 1);  // already drawn this frame
+    smc_draw(from, from + 12, 4, f & 1);
+    // a blit right after a cache draw: its arrays are client memory
+    glRasterPos2f(-0.2f, 0.1f); glDrawPixels(16, 16, 0x1908, 0x1401, pix);
+    if (f == 28) smc_fill_model(from + 9, 2.1f, 0);              // unexpected caller
+    smc_draw(from + 8, to, 5, 1);
+    if (f == 31) smc_fill_model(from + 10, 2.9f, 1);             // after the last draw
+    glEnable(0x0B44);
+#ifdef CR_CACHE
+    smc_vbo_frame(0);
+#endif
+}
+
 static void frame(int f) {
     const float t = (float)f * 0.37f;
     float white[4] = {1, 1, 1, 1}, black[4] = {0, 0, 0, 1}, half[4] = {0.5f, 0.45f, 0.4f, 0.6f};
@@ -308,6 +462,10 @@ static void frame(int f) {
     }
     for (int l = 0; l < prev; l++) glDisable(0x4000 + (unsigned)l);
     glDisableClientState(0x8075);
+    if (smc_scene) {
+        smc_frame(f);
+        glVertexPointer(3, 0x1406, 16, xyz); glColorPointer(4, 0x1401, 0, rgba);
+    }
     // effects with the world modelview: additive, no depth write
     load_mv(0.f, 0.f, 0.f, 0.f, 1.f);
     for (int fx = 0; fx < 12; fx++) {
@@ -386,6 +544,7 @@ int main(int argc, char **argv) {
 #undef LOADGL
     make_mesh();
     upload_textures();
+    smc_scene = getenv("SMC_SCENE") != NULL;
     static unsigned char px[W * H * 4];
     uint64_t before[NSLOT], sum[NSLOT];
     memset(sum, 0, sizeof sum);
@@ -404,6 +563,12 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nslots; i++)
         if (sum[i]) { printf("calls %s %.2f\n", slot_name[i], (double)sum[i] / counted); total += sum[i]; }
     printf("calls_total %.2f\n", (double)total / counted);
+#ifdef CR_CACHE
+    if (smc_scene)
+        printf("smc vbo_draws=%llu client_draws=%llu upload_bytes=%llu uploads=%llu verified=%llu bad=%llu\n",
+               gl4es_cr_cache_stats[0], gl4es_cr_cache_stats[1], gl4es_cr_cache_stats[2],
+               gl4es_cr_cache_stats[3], gl4es_cr_cache_stats[4], gl4es_cr_cache_stats[5]);
+#endif
     if (argc > 4 && strcmp(argv[4], "-")) {
         FILE *o = fopen(argv[4], "wb");
         if (o) {

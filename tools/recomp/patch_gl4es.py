@@ -35,6 +35,11 @@ FASTPATH_PATCHES = {
     # loops stop after the program's last real location. Needs the program_t
     # field and its reset in clear_program(), hence three files.
     'fpe-uniform-slot-table': ('src/gl/program.h', 'src/gl/program.c', 'src/gl/fpe.c'),
+    # Draws from the game's static model cache (declared by runtime/smc_vbo.c, kept
+    # exact by the entry hook on its only writer) read a VBO mirror of it instead
+    # of making the driver copy the client vertices again. Without the runtime
+    # half nothing is declared and every draw takes the original path.
+    'static-cache-vbo': ('src/gl/buffers.c', 'src/gl/buffers.h', 'src/gl/fpe.c'),
 }
 
 

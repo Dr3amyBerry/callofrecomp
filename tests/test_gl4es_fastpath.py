@@ -586,6 +586,82 @@ int main(void) {
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class StaticModelCacheHooks(unittest.TestCase):
+    """runtime/smc_vbo.c against a recording GL4ES: which bytes it reports."""
+
+    def test_reported_ranges(self):
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        harness = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#define SMC_VBO_TEST
+#include "SMC_VBO_C"
+static uint8_t guest[0x01800000];
+uint8_t *MEM = guest;
+unsigned long long gl4es_cr_cache_stats[6];
+int gl4es_cr_cache_verify;
+static int declares, writes, frames;
+static uint32_t lo, len;
+static int (*sync_cb)(void);
+int gl4es_cr_cache_declare(const void *b, size_t n, const void *v, int stride, int (*s)(void)) {
+    declares++; sync_cb = s;
+    if ((const uint8_t *)v != (const uint8_t *)b + 12 || n != 0x180000 || stride != 24) exit(90);
+    return 1;
+}
+void gl4es_cr_cache_written(const void *p, size_t n) { writes++; lo = (uint32_t)((const uint8_t *)p - guest); len = (uint32_t)n; }
+void gl4es_cr_cache_frame(void) { frames++; }
+static void p32(uint32_t a, uint32_t v) { memcpy(guest + a, &v, 4); }
+#define BASE 0x01600000u
+#define SURF 0x01000000u
+#define SLOTS 0x01100000u
+#define ENTRY (0x011bec28u + 0x1c8u * 3 + 0x20u)
+static void fill(uint32_t ret, uint32_t slot) {
+    uint8_t r[64] = {0};
+    const uint32_t ecx = SURF, esp = 0x01200000u, ebp = slot * 4, esi = SLOTS;
+    memcpy(r + 4, &ecx, 4); memcpy(r + 16, &esp, 4); memcpy(r + 20, &ebp, 4); memcpy(r + 24, &esi, 4);
+    p32(esp, ret);
+    codsp_smc_fill(r, guest);
+}
+#define CHECK(c) do { if (!(c)) { printf("line %d: %s (writes=%d lo=%x len=%x)\n", __LINE__, #c, writes, lo, len); return 1; } } while (0)
+int main(void) {
+    p32(0x154955c, BASE); p32(0x1549558, 0xc);
+    p32(SLOTS + 0x2b0, SLOTS + 0x1000);
+    p32(SURF + 0x10, 100u << 16 | 0x55);
+    smc_vbo_frame(0); CHECK(!frames);                      /* nothing declared yet */
+    fill(0x4fa872, 5); CHECK(declares == 1 && !writes);
+    p32(ENTRY + 4, SURF); p32(ENTRY + 8, 640); p32(SLOTS + 0x1000 + 20, ENTRY);
+    CHECK(sync_cb() && writes == 1 && lo == BASE + 640 * 24 && len == 2400);
+    CHECK(sync_cb() && writes == 1);                       /* reported once */
+    fill(0x4fa872, 6);                                     /* no entry stored: cache full */
+    CHECK(sync_cb() && writes == 1);
+    fill(0x4fa872, 5); fill(0x4fa872, 6);                  /* settled by the next fill */
+    CHECK(writes == 2 && lo == BASE + 640 * 24 && declares == 1);
+    fill(0x4fa872, 5); smc_vbo_frame(0);                   /* settled by the frame */
+    CHECK(writes == 3 && frames == 1);
+    fill(0x401000, 5); CHECK(sync_cb() && writes == 4 && lo == BASE && len == 0x180000);
+    p32(ENTRY + 4, SURF + 0x20); fill(0x4fa872, 5);        /* entry of another surface */
+    CHECK(sync_cb() && writes == 5 && lo == BASE && len == 0x180000);
+    p32(ENTRY + 4, SURF); p32(ENTRY + 8, 65500); fill(0x4fa872, 5);   /* past the end */
+    CHECK(sync_cb() && writes == 6 && lo == BASE && len == 0x180000);
+    p32(SLOTS + 0x1000 + 20, 0x01000100u); fill(0x4fa872, 5);         /* not an entry */
+    CHECK(sync_cb() && writes == 7 && len == 0x180000);
+    p32(0x1549558, 0x8892); CHECK(!sync_cb());             /* no longer client memory */
+    p32(0x1549558, 0xc); CHECK(sync_cb());
+    p32(0x154955c, BASE + 64); CHECK(!sync_cb());          /* moved: not until declared again */
+    fill(0x4fa872, 6); CHECK(declares == 2 && sync_cb());
+    uint8_t r[64] = {0};
+    codsp_smc_init(r, guest); CHECK(!sync_cb());           /* emptied until the next fill */
+    fill(0x4fa872, 6); CHECK(declares == 3 && sync_cb());
+    return 0;
+}
+'''.replace('SMC_VBO_C', (ROOT / 'tools/recomp/runtime/smc_vbo.c').as_posix())
+        FastPathPatchTests.run_c(self, compiler, harness, [f'-I{ROOT / "tools/recomp"}'])
+
+
 ANGLE_ENV = ('GL4ES_FASTPATH_ANGLE_DIR', 'GL4ES_FASTPATH_BASE_LIB', 'GL4ES_FASTPATH_LIB')
 
 
@@ -596,7 +672,88 @@ class FastPathAngle(unittest.TestCase):
     (static libOPENGL32.a, e.g. the pinned checkout with --fastpath none or
     without the patch under test, and with it) and run through ANGLE: every
     frame's RGBA hash, the final image and the GLES calls per frame must be
-    identical; the null-driver CPU time per frame is printed."""
+    identical; the null-driver CPU time per frame is printed.
+
+    The static model cache scene (SMC_SCENE) draws from the static-cache-vbo
+    mirror when the library has that patch: there the images must be identical
+    and the driver calls may differ."""
+
+    SMC_VBO = ROOT / 'tools/recomp/runtime/smc_vbo.c'
+
+    def build_smc(self, lib, tmp, tag, hooks=None):
+        """The check with the cache scene; `hooks` replaces smc_vbo.c."""
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        source = (ROOT / 'tests/gl4es_fastpath_angle_check.c').read_text()
+        path = Path(tmp) / f'smc_{tag}.h'
+        path.write_text(hooks or self.SMC_VBO.read_text())
+        include = '../tools/recomp/runtime/smc_vbo.c'
+        self.assertIn(include, source)
+        check = Path(tmp) / f'smc_{tag}.c'
+        check.write_text(source.replace(include, path.name))
+        exe = Path(tmp) / f'smc_{tag}.exe'
+        mirror = ['-DCR_CACHE'] if b'gl4es_cr_cache_declare' in Path(lib).read_bytes() else []
+        subprocess.run([compiler, '-O2', '-std=gnu11', *mirror, f'-I{ROOT / "tools/recomp"}',
+                        str(check), lib, '-o', str(exe)], check=True)
+        return exe, bool(mirror)
+
+    def run_smc(self, exe, tmp, mode):
+        ppm = Path(tmp) / 'smc.ppm'
+        env = dict(os.environ, SMC_SCENE='1', LIBGL_CR_CACHE=mode)
+        run = subprocess.run([str(exe), os.environ['GL4ES_FASTPATH_ANGLE_DIR'], '40', '0', str(ppm)],
+                             capture_output=True, text=True, timeout=600, env=env)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn('SKIP', run.stdout)
+        frames = [l for l in run.stdout.splitlines() if l.startswith('frame ')]
+        self.assertEqual(len(frames), 40)
+        counters = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', run.stdout.splitlines()[-1])}
+        return frames, ppm.read_bytes(), counters
+
+    def test_static_model_cache_images_identical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fast, mirror = self.build_smc(os.environ['GL4ES_FASTPATH_LIB'], tmp, 'fast')
+            if not mirror:
+                self.skipTest('GL4ES_FASTPATH_LIB has no static-cache-vbo patch')
+            base, _ = self.build_smc(os.environ['GL4ES_FASTPATH_BASE_LIB'], tmp, 'base')
+            frames, image, _ = self.run_smc(base, tmp, '0')
+            for mode in ('1', '2', '0'):
+                got, got_image, n = self.run_smc(fast, tmp, mode)
+                self.assertEqual(frames, got, f'LIBGL_CR_CACHE={mode}')
+                self.assertEqual(image, got_image)
+                if mode == '0':
+                    self.assertEqual(n['vbo_draws'], 0)
+                    continue
+                # both ways of drawing, and evictions, must have been exercised
+                self.assertGreater(n['vbo_draws'], 300)
+                self.assertGreater(n['client_draws'], 100)
+                self.assertGreater(n['uploads'], 10)
+                self.assertEqual(n['bad'], 0)
+                self.assertEqual(n['verified'], n['vbo_draws'] if mode == '2' else 0)
+
+    def test_static_model_cache_check_catches_missed_writes(self):
+        source = self.SMC_VBO.read_text()
+        written = 'gl4es_cr_cache_written(G(smc_base + first * SMC_STRIDE), count * SMC_STRIDE);'
+        bugs = {
+            'fill not reported': (written, ''),
+            'half of the entry': (written, written.replace('count * SMC_STRIDE', 'count * SMC_STRIDE / 2')),
+            'unknown caller ignored': ('smc_fill = FILL_UNKNOWN;', 'smc_fill = FILL_NONE;'),
+            'pending fill not seen by the draw': ('    smc_settle();\n    return smc_base &&', '    return smc_base &&'),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base, _ = self.build_smc(os.environ['GL4ES_FASTPATH_BASE_LIB'], tmp, 'base')
+            frames, _, _ = self.run_smc(base, tmp, '0')
+            for i, (name, (old, new)) in enumerate(bugs.items()):
+                with self.subTest(name):
+                    self.assertEqual(source.count(old), 1)
+                    exe, mirror = self.build_smc(os.environ['GL4ES_FASTPATH_LIB'], tmp, f'bug{i}',
+                                                 source.replace(old, new))
+                    if not mirror:
+                        self.skipTest('GL4ES_FASTPATH_LIB has no static-cache-vbo patch')
+                    got, _, _ = self.run_smc(exe, tmp, '1')
+                    self.assertNotEqual(frames, got)
+                    _, _, n = self.run_smc(exe, tmp, '2')
+                    self.assertGreater(n['bad'], 0)
 
     def run_check(self, lib, tmp, tag):
         compiler = host_compiler()

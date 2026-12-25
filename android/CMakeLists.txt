@@ -232,7 +232,7 @@ option(CODRECOMP_NATIVE_GL "Native GLES3 draw path for covered draws, GL4ES for 
 if(CODRECOMP_NATIVE_GL)
   target_sources(main PRIVATE "${ROOT}/tools/recomp/runtime/native_gl.c"
     "${ROOT}/tools/recomp/runtime/native_gl_shader.c")
-  foreach(source gl_thunks.c window.c native_gl.c)
+  foreach(source gl_thunks.c window.c native_gl.c smc_vbo.c)
     set_property(SOURCE "${ROOT}/tools/recomp/runtime/${source}" APPEND
       PROPERTY COMPILE_DEFINITIONS CODRECOMP_NATIVE_GL)
   endforeach()

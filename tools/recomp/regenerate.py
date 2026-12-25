@@ -174,6 +174,9 @@ UI_ASPECT_HOOKS = ['--entry-hook=0x4cd300=codsp_ui_aspect_stretch_pic',
                    '--entry-hook=0x4cd740=codsp_ui_aspect_rotated_pic',
                    '--entry-hook=0x4cda10=codsp_ui_aspect_quad',
                    '--entry-hook=0x4cdcc0=codsp_ui_aspect_text']  # zone per whole string
+# Static model cache (r_smc): start and only writer of its vertices, reported to
+# GL4ES so it can draw them from a VBO mirror (runtime/smc_vbo.c).
+SMC_HOOKS = ['--entry-hook=0x4db0f0=codsp_smc_init', '--entry-hook=0x4da9f0=codsp_smc_fill']
 # REP MOVS/STOS as one memmove/fill when ECX != 0, DF = 0 and the ranges are
 # contiguous and do not overlap forward (pcode2c Gen.rep_prefix; differential
 # tests/test_fnlevel.py RepStringTests and fnlevel_diff --rep-fast on 0x4f5940).
@@ -182,7 +185,7 @@ REP_STRING_FAST = '--rep-string-fast'
 DEFAULT_PCODE2C_ARGS = {
     # UI_ASPECT_HOOKS: all 2D (stretch, gradient, rotated pics and quads) drawn in a
     # centred 4:3 area (runtime guest.c codsp_ui_aspect_*; switch: profile/ui_aspect).
-    'codsp': FAST + ['--fast-direct-calls', REP_STRING_FAST] + UI_ASPECT_HOOKS,
+    'codsp': FAST + ['--fast-direct-calls', REP_STRING_FAST] + UI_ASPECT_HOOKS + SMC_HOOKS,
     'gamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST],
     'cgamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST],
     'uix86': FAST + [REP_STRING_FAST],

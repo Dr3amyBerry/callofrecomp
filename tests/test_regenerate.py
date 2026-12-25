@@ -83,9 +83,11 @@ class RegenerateTests(unittest.TestCase):
 
     def test_fnlevel_patch_args(self):
         hooks = [a for a in regenerate.DEFAULT_PCODE2C_ARGS["codsp"] if a.startswith("--entry-hook=")]
-        self.assertEqual(len(hooks), 5)
-        self.assertEqual(regenerate.fnlevel_patch_args(regenerate.DEFAULT_PCODE2C_ARGS["codsp"], True, True, None)[-5:],
-                         hooks)  # the UI aspect hooks reach the units of the hooked functions
+        self.assertEqual(len(hooks), 7)  # 5 of the 2D aspect, 2 of the static model cache
+        self.assertEqual(regenerate.fnlevel_patch_args(regenerate.DEFAULT_PCODE2C_ARGS["codsp"], True, True, None)[-7:],
+                         hooks)  # the hooks reach the units of the hooked functions
+        for hook in regenerate.SMC_HOOKS:
+            self.assertIn(hook, hooks)
         codsp = [a for a in regenerate.DEFAULT_PCODE2C_ARGS["codsp"] if a not in hooks]
         units = Path("u.txt")
         self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, None),
