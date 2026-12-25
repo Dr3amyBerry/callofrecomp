@@ -122,6 +122,11 @@ FAST += [X87_VSTACK_CFG, X87_STATUS_LIVENESS]
 # proven by abi_flags_check.py; A+B build played and full A/B/A/B 2026-12-21),
 # except the CRT functions of ABI_EXCLUDE. --no-fnlevel-abi-flags turns it off.
 ABI_EXCLUDE = ROOT / 'analysis/fnlevel_abi_exclude.txt'
+# fnlevel callee copies (fnlevel.py --inline-callees N): a CALL between units
+# whose callee reaches at most N instructions, every path ending in RET (calls
+# allowed, no indirect jumps), runs a p-code copy of the callee in the caller.
+# --fnlevel-inline-callees N changes N, --no-fnlevel-inline-callees turns it off.
+FNLEVEL_INLINE_CALLEES = 0
 FNLEVEL_FUNCTIONS = {m: ROOT / f'analysis/fnlevel_hot_{m}.txt' for m in ('codsp', 'gamex86', 'cgamex86')}
 # 0.2.7: CoDSP uses every swept unit except its C/C++ library (>= 0x51a800, a
 # unit there broke std::string during save loading), plus the verified hot CRT
@@ -182,11 +187,13 @@ DEFAULT_PCODE2C_ARGS = {
 
 
 def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls: Path | None,
-                       indirect: bool = False, thunks: bool = False) -> list[str]:
+                       indirect: bool = False, thunks: bool = False, inline: int = 0,
+                       abi_exclude: Path | None = None) -> list[str]:
     """Options of `fnlevel.py patch` for one batch of a module translated with module_args.
 
     indirect: --indirect-unit-calls (only with unit calls); thunks: also
-    --thunk-calls (only with indirect unit calls)."""
+    --thunk-calls (only with indirect unit calls); inline: --inline-callees N
+    (only with unit calls), abi_exclude: the module's units without ABI flags."""
     direct = '--fast-direct-calls' in module_args
     indirect = indirect and unit_calls is not None and direct
     return [*(['--x87-double-slots'] if '--x87-double-slots' in module_args else []),
@@ -197,7 +204,10 @@ def fnlevel_patch_args(module_args: list[str], abi: bool, hle: bool, unit_calls:
             *([REP_STRING_FAST] if REP_STRING_FAST in module_args else []),
             *(['--unit-calls', f'@{unit_calls}'] if unit_calls is not None and direct else []),
             *(['--indirect-unit-calls'] if indirect else []),
-            *(['--thunk-calls'] if indirect and thunks else [])]
+            *(['--thunk-calls'] if indirect and thunks else []),
+            *(['--inline-callees', str(inline)] if inline and unit_calls is not None and direct else []),
+            *(['--abi-exclude', f'@{abi_exclude}'] if inline and abi_exclude is not None
+              and unit_calls is not None and direct else [])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -244,6 +254,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--no-fnlevel-thunk-calls', dest='fnlevel_thunk_calls', action='store_false',
                         help='CALLIND/BRANCHIND of units to host thunks (imports: OpenGL, CRT, kernel32) leave '
                              'through the dispatcher (the default runs the thunk in place: fnlevel.py --thunk-calls)')
+    parser.add_argument('--fnlevel-inline-callees', type=int, default=FNLEVEL_INLINE_CALLEES, metavar='N',
+                        help='CALLs between fnlevel units to a callee of at most N instructions run a p-code copy '
+                             f'of it in the caller (fnlevel.py --inline-callees; default {FNLEVEL_INLINE_CALLEES})')
+    parser.add_argument('--no-fnlevel-inline-callees', dest='fnlevel_inline_callees', action='store_const', const=0,
+                        help='no callee copies: every CALL between units is a C call (fnlevel.py without --inline-callees)')
     parser.add_argument('--no-x87-vstack-cfg', dest='x87_vstack_cfg', action='store_false',
                         help='virtual x87 stack only inside straight-line runs (no pcode2c/fnlevel --x87-vstack-cfg)')
     parser.add_argument('--no-x87-status-liveness', dest='x87_status_liveness', action='store_false',
@@ -304,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
             # @file: thousands of addresses do not fit a Windows command line
             with tempfile.TemporaryDirectory() as tmp:
                 every = None
+                noabi = Path(tmp) / 'noabi.txt'
+                noabi.write_text(','.join(u for u in units if u in excluded), encoding='utf-8')
                 if args.fnlevel_unit_calls:  # every batch must know all units of the module
                     every = Path(tmp) / 'units.txt'
                     every.write_text(','.join(units), encoding='utf-8')
@@ -315,7 +332,8 @@ def main(argv: list[str] | None = None) -> int:
                     subprocess.run([sys.executable, str(ROOT / 'tools/recomp/fnlevel.py'), 'patch', '--pcode', str(pcode),
                                     '--pe', str(binary), '--functions', f'@{listing}', '--c-dir', str(args.out),
                                     *fnlevel_patch_args(module_args, abi, args.hle, every,
-                                                        args.fnlevel_indirect_calls, args.fnlevel_thunk_calls)],
+                                                        args.fnlevel_indirect_calls, args.fnlevel_thunk_calls,
+                                                        args.fnlevel_inline_callees, noabi)],
                                    check=True, stdout=subprocess.DEVNULL)
             hle_units = sorted(f'{lo:x}' for lo in hle_registry(module) if f'{lo:x}' in units) if args.hle else []
             print(f'[{module}] fnlevel units: {len(units)} ({len(units) - len(excluded & set(units))} with ABI flags, '
@@ -327,7 +345,9 @@ def main(argv: list[str] | None = None) -> int:
                           and args.fnlevel_indirect_calls and '--fast-direct-calls' in module_args,
                           'fnlevel_thunk_calls': bool(units) and args.fnlevel_unit_calls
                           and args.fnlevel_indirect_calls and args.fnlevel_thunk_calls
-                          and '--fast-direct-calls' in module_args}
+                          and '--fast-direct-calls' in module_args,
+                          'fnlevel_inline_callees': args.fnlevel_inline_callees if units and args.fnlevel_unit_calls
+                          and '--fast-direct-calls' in module_args else 0}
     generated = sorted(args.out.glob('*_recomp*.c'))
     (args.out / 'SHA256SUMS').write_text(''.join(f'{sha256(p)} *{p.name}\n' for p in generated), encoding='utf-8')
     (args.out / 'regenerate-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')

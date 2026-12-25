@@ -378,7 +378,9 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
         calls = table = indirect = None
         if unit_calls:
             fns = dict(units)
-            calls = fnlevel.unit_callees('can', fns, fnlevel.CallSummaries(fns.__getitem__, fns), hle_units)
+            calls = fnlevel.unit_callees('can', fns, fnlevel.CallSummaries(fns.__getitem__, fns), hle_units,
+                                         pure_ops=frozenset(k for k, v in userops.items() if fnlevel.unit_callother(v)),
+                                         no_abi=frozenset(u for u in fns if not (unit_abi or {}).get(u, abi_flags)))
             if indirect_calls:
                 table, indirect = fnlevel.unit_table('can', fns, thunks=thunk_calls)
         info, unit_entries, infos, by_chunk = {}, [], {}, {}
@@ -693,6 +695,9 @@ def main():
                     help='real callee functions (hex list or @file) added to every module instead of stubs')
     ap.add_argument('--unit-calls', action='store_true',
                     help='the candidate units call each other as fnlevel.py --unit-calls does')
+    ap.add_argument('--inline-callees', type=int, default=0, metavar='N',
+                    help='with --unit-calls: candidate with fnlevel.py --inline-callees N (small callees '
+                         'copied into their callers)')
     ap.add_argument('--rep-fast', action='store_true',
                     help='candidate translated with pcode2c --rep-string-fast (chunks and units)')
     ap.add_argument('--indirect-calls', action='store_true',
@@ -712,6 +717,7 @@ def main():
                     help='with --pe: case entries on both sides, candidate units without the switch dispatch')
     args = ap.parse_args()
     fnlevel.DSLOTS = args.x87_double_slots
+    fnlevel.INLINE_CALLEES = args.inline_callees
     pcode2c.Gen.x87_cfg_default = args.x87_vstack_cfg
     import shutil
     cc = args.cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')

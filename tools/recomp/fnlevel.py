@@ -150,8 +150,11 @@ class Analysis:
     """Op-level CFG of one function plus flag and register-cell dataflow."""
 
     def __init__(self, body, chunk_of, abi_flags=False, pure_ops=frozenset(), names=None,
-                 unit_calls=None, hle_resume=frozenset(), branch_targets=None):
+                 unit_calls=None, hle_resume=frozenset(), branch_targets=None, strict_exits=frozenset()):
         self.body = body
+        # exit nodes where abi_flags does not apply (the RETURN of an inlined
+        # callee translated without ABI flags: inline_callees)
+        self.strict = strict_exits
         self.index = {a: j for j, (a, _, _) in enumerate(body)}
         self.end_of = {a + n: j for j, (a, n, _) in enumerate(body)}
         self.abi = abi_flags
@@ -268,8 +271,8 @@ class Analysis:
         ops = self.body[j][2]
         return ops[i] if i < len(ops) else None
 
-    def observed_flags(self, kind):
-        return set() if self.abi and kind in ('call', 'ret') else set(FLAGS)
+    def observed_flags(self, kind, node=None):
+        return set() if self.abi and kind in ('call', 'ret') and node not in self.strict else set(FLAGS)
 
     def _backward(self, gen, kill):
         live = {n: set() for n in self.nodes}
@@ -296,7 +299,7 @@ class Analysis:
                     for v in op[2]:
                         g |= _flag_bytes(v)
                 if n in self.exit_kind:
-                    g |= self.observed_flags(self.exit_kind[n])
+                    g |= self.observed_flags(self.exit_kind[n], n)
                 return g
 
             def kill(n, removed=removed):
@@ -412,7 +415,7 @@ class Analysis:
         kind = self.exit_kind.get(n)
         if kind is None:
             return set()
-        if self.abi and kind in ('call', 'ret'):
+        if self.abi and kind in ('call', 'ret') and n not in self.strict:
             return {c for c in self.dirty[n] if not c.flag}
         return set(self.dirty[n])
 
@@ -671,7 +674,7 @@ class FnGen(Gen):
             reload = load_code(an.live[an.sync[node]])
             call = (f'PC=0x{t:x}u; {flush}{{ extern void {callee}(void); '
                     f'FNL_ESCAPE(guest_regs, guest_mem); '
-                    f'if (fnl_call({callee}) && PC == 0x{ret:x}u) {{ {reload}goto L_{ret:x}; }} }} '
+                    f'if (fnl_call({callee}) && PC == 0x{self.pc_of(ret):x}u) {{ {reload}goto L_{ret:x}; }} }} '
                     f'return/*fnl*/;')
             self.direct_calls += 1
             return text[:-len(exit_text)] + call
@@ -681,6 +684,10 @@ class FnGen(Gen):
                 return converted
         text = text.replace('goto dyn;', flush + 'return/*fnl*/;')
         return text.replace('return;', flush + 'return/*fnl*/;')
+
+    def pc_of(self, addr):
+        """The guest PC of instruction `addr` (an inlined copy's original address, inline_callees)."""
+        return self.orig.get(addr, addr)
 
     def _switch_exit(self, node, text, flush):
         """A switch's BRANCHIND whose cases are entries of this unit, or None.
@@ -769,7 +776,7 @@ class FnGen(Gen):
                 return text.replace('goto dyn;', f'{flush}{{ {decl}(void){call}; }} return/*fnl*/;')
             self.stats['indirect_calls'] += 1
             reload = load_code(an.live[(an.index[ret], 0)])
-            return text.replace('goto dyn;', f'{flush}{{ {decl}if ({call} && PC == 0x{ret:x}u) '
+            return text.replace('goto dyn;', f'{flush}{{ {decl}if ({call} && PC == 0x{self.pc_of(ret):x}u) '
                                              f'{{ {reload}goto L_{ret:x}; }} }} return/*fnl*/;')
         t = an.jump_target.get(node)
         if t is None or not (t in self.unit_calls or (an.exit_kind[node] == 'jump' and t in self.chunk_of)):
@@ -803,7 +810,7 @@ class FnGen(Gen):
         self.stats['unit_calls'] += 1
         self.stats['flushes_deferred'] += len(later)
         self.stats['reloads_skipped'] += len(live) - len(reload)
-        return (f'PC=0x{t:x}u; {flush_code(before)}{{ {decl}if ({call} && PC == 0x{ret:x}u) '
+        return (f'PC=0x{t:x}u; {flush_code(before)}{{ {decl}if ({call} && PC == 0x{self.pc_of(ret):x}u) '
                 f'{{ {load_code(reload)}goto L_{ret:x}; }} }} {flush_code(later)}return/*fnl*/;')
 
 
@@ -850,6 +857,11 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
         indirect = None
     # direct_calls=False: every CALL leaves the unit through the dispatcher (modules
     # translated without --fast-direct-calls: uix86)
+    if body[-1][0] + body[-1][1] > INLINE_BASE:
+        raise ValueError(f'function {lo:x} reaches the inline copy addresses')
+    strict, orig, copy_sites = [], {}, 0
+    if any(uc.get('copy') for uc in unit_calls.values()):
+        body, strict, orig, copy_sites = inline_callees(body, unit_calls, frozenset(hle_resume), abi_flags)
     addrs = {a for a, _, _ in body}
     unit_entries = sorted({lo} | (set(entries) & addrs))
     entry_set = set(unit_entries)
@@ -860,10 +872,13 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
             known = sorted(set(cases) & entry_set)
             if known:
                 branch_targets[a] = known
+    index = {a: j for j, (a, _, _) in enumerate(body)}
     an = Analysis(body, chunk_of if direct_calls else {}, abi_flags, pure, userops,
                   unit_calls={t: uc.get('summary') for t, uc in unit_calls.items()},
-                  hle_resume=frozenset(hle_resume), branch_targets=branch_targets)
+                  hle_resume=frozenset(hle_resume), branch_targets=branch_targets,
+                  strict_exits=frozenset((index[a], i) for a, i in strict))
     g = FnGen(userops, an, ident)
+    g.orig = orig
     g.dslots = DSLOTS
     g.rep_fast = rep_fast
     g.chunk_of = chunk_of
@@ -885,12 +900,17 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     out = [' goto fnl_entry;']
     emit_virtual_stack_chunk(g, body, addrs, out, an.removed, set(), set(), True, values)
     lines = []
+    copy_rows = {j for j, (a, _, _) in enumerate(body) if a in orig}
     for line in out:
         if 'return;' in line:
             def sub(m):
                 nxt = int(m[1], 16)
                 j = an.end_of[nxt]
                 node = (j, len(body[j][2]))
+                if j in copy_rows:  # after a copied RETURN: unreachable (inline_body), dropped
+                    if not body[j][2] or body[j][2][-1][0] not in UNCONDITIONAL:
+                        raise AssertionError(f'fallthrough out of an inlined copy: {line}')
+                    return ''
                 if an.exit_kind.get(node) != 'jump':
                     raise AssertionError(f'raw exit without end node: {line}')
                 tail = g.tail_code(nxt) if indirect and nxt not in an.index else ''
@@ -941,6 +961,14 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
             'abi_flags': abi_flags}
     if unit_calls:
         info.update(g.stats)
+    if copy_sites:
+        info['copied_calls'] = copy_sites
+        copied = set(orig)
+        info['copied_insns'] = len(copied)
+        stray = [v for v in re.findall(r'PC ?==? ?0x([0-9a-f]+)u', ' '.join(lines)) if int(v, 16) in copied]
+        if stray:  # a copy address used as a PC (labels carry no 0x): never expected
+            where = next(l for l in lines if f'0x{stray[0]}u' in l)
+            raise AssertionError(f'{lo:x}: inline copy address 0x{stray[0]} in the generated code: {where[:300]}')
     if indirect:
         info.update(g.stats)
     if rep_fast:
@@ -1074,6 +1102,187 @@ def unit_summary(fn_insns, entry, resolve):
     return frozenset(reads), frozenset(writes)
 
 
+# Callee inlining (--inline-callees N): a CALL from a unit to the start of a
+# small unit runs a copy of the callee's p-code inside the caller. The
+# copy's instructions are relocated to synthetic addresses, one
+# INLINE_STRIDE window per copy; those addresses are only labels (no copied
+# instruction is a dispatcher entry and every PC the code compares or sets
+# is an original address: FnGen.orig).
+INLINE_BASE, INLINE_STRIDE, INLINE_END = 0xE7F00000, 0x10000, 0xF7F00000
+INLINE_TMP = 0xFFFFF000   # unique-space offset of an inlined RET's comparison
+INLINE_BUDGET = 1024      # copied instructions per caller unit, at most
+INLINE_DEPTH = 2          # copies inside copies, at most this deep
+INLINE_CALLEES = 0        # default size limit of unit_callees (0: off)
+
+
+def inline_body(fn_insns, entry, limit, pure_ops=None):
+    """The instructions of a unit reachable from `entry` when it can be copied into callers, or None.
+
+    Every reachable path stays inside fn_insns (a CALL or CALLIND continues
+    at its return site, which must be inside) and ends in RETURN; no
+    BRANCHIND, call through a relative target, or CALLOTHER outside pure_ops
+    (None: any CALLOTHER refuses); at most `limit` instructions are
+    reachable. The result keeps address order.
+    """
+    index = {a: j for j, (a, _, _) in enumerate(fn_insns)}
+    if entry not in index or limit <= 0:
+        return None
+    seen, todo = set(), [index[entry]]
+    while todo:
+        j = todo.pop()
+        if j in seen:
+            continue
+        seen.add(j)
+        if len(seen) > limit:
+            return None
+        addr, length, ops = fn_insns[j]
+        nxt = addr + length
+        succ = []
+        for i, (mn, out, ins) in enumerate(ops):
+            if mn == 'BRANCHIND':
+                return None
+            if mn == 'CALLOTHER' and (pure_ops is None or ins[0][1] not in pure_ops):
+                return None
+            if mn == 'CALLIND':
+                succ.append(nxt)
+            if mn in ('BRANCH', 'CBRANCH', 'CALL'):
+                tgt = ins[0]
+                if tgt[0] == 'c':
+                    if mn == 'CALL':
+                        return None
+                    if i + rel(tgt[1]) >= len(ops):
+                        succ.append(nxt)
+                elif mn == 'CALL':
+                    succ.append(nxt)
+                else:
+                    succ.append(tgt[1])
+        if not ops or ops[-1][0] not in UNCONDITIONAL:
+            succ.append(nxt)
+        for a in succ:
+            if a not in index:
+                return None
+            todo.append(index[a])
+    body = [fn_insns[j] for j in sorted(seen)]
+    if body[-1][0] + body[-1][1] - entry > INLINE_STRIDE // 2:
+        return None
+    return body
+
+
+def is_leaf(fn_insns):
+    return not any(mn in ('CALL', 'CALLIND') for _, _, ops in fn_insns for mn, _, _ in ops)
+
+
+def loop_free(fn_insns):
+    """True when the control flow of fn_insns has no cycle (a relative branch backwards inside an
+    instruction, REP for instance, counts as one)."""
+    index = {a: j for j, (a, _, _) in enumerate(fn_insns)}
+    succ = []
+    for a, n, ops in fn_insns:
+        out = []
+        for i, (mn, _, ins) in enumerate(ops):
+            if mn in ('BRANCH', 'CBRANCH'):
+                tgt = ins[0]
+                if tgt[0] == 'c':
+                    if rel(tgt[1]) <= 0:
+                        return False
+                    if i + rel(tgt[1]) >= len(ops) and a + n in index:
+                        out.append(index[a + n])
+                elif tgt[1] in index:
+                    out.append(index[tgt[1]])
+        if (not ops or ops[-1][0] not in UNCONDITIONAL or ops[-1][0] in ('CALL', 'CALLIND')) and a + n in index:
+            out.append(index[a + n])
+        succ.append(out)
+    state = [0] * len(fn_insns)  # 0 new, 1 on the path, 2 done
+    for root in range(len(fn_insns)):
+        if state[root]:
+            continue
+        stack = [(root, iter(succ[root]))]
+        state[root] = 1
+        while stack:
+            v, it = stack[-1]
+            w = next(it, None)
+            if w is None:
+                state[v] = 2
+                stack.pop()
+            elif state[w] == 1:
+                return False
+            elif state[w] == 0:
+                state[w] = 1
+                stack.append((w, iter(succ[w])))
+    return True
+
+
+def inline_callees(body, unit_calls, hle_resume=frozenset(), abi_flags=False, budget=INLINE_BUDGET):
+    """(body, strict exit positions, original addresses, sites): `body` with CALLs to small units
+    replaced by copies of the callee.
+
+    A CALL (last op of its instruction: the return address is already
+    pushed) whose target starts a unit with a 'copy' body (unit_callees),
+    lies outside this body, and returns to an instruction of this body that
+    is no HLE resume site becomes a BRANCH to the copy. Each RETURN of the
+    copy becomes `if (target == return address) goto return site; RETURN
+    target`: the caller continues where the unit call would have continued
+    (PC == return address), any other return address leaves the unit with
+    that PC and every dirty register written back, as the unit call's
+    fallback does. Nothing else changes: the pushed return address, the
+    callee's loads, stores, register writes and its own calls run as they
+    are; a call inside a copy compares PC with the original return address
+    (FnGen.orig) and, when it falls back, leaves the caller with the real
+    return addresses on the guest stack, so the dispatcher resumes the
+    callee's own unit exactly there. Calls inside copies are copied in turn
+    up to INLINE_DEPTH.
+
+    The copies get no entries and no call depth: they run in the caller's C
+    function. Under the caller's ABI-flags assumption the flags at a copy's
+    CALL, CALLIND and RETURN stay observable unless the callee is an
+    ABI-flags unit too ('abi' of its unit_calls entry): those exits come back
+    as (copy instruction address, op index) in the strict list.
+    orig: {copy instruction address: original address}.
+    """
+    addrs = {a for a, _, _ in body}
+    out, strict, orig, sites = list(body), [], {}, 0
+    base = INLINE_BASE
+    work = [(j, 0) for j in range(len(body))]
+    while work:
+        j, depth = work.pop(0)
+        a, n, ops = out[j]
+        if not ops or ops[-1][0] != 'CALL' or depth >= INLINE_DEPTH:
+            continue
+        tgt = ops[-1][2][0]
+        if tgt[0] == 'c' or tgt[1] in addrs:
+            continue
+        uc = unit_calls.get(tgt[1])
+        copy = uc.get('copy') if uc else None
+        ret = a + n
+        if not copy or ret not in addrs or ret in hle_resume or len(copy) > budget:
+            continue
+        if base + INLINE_STRIDE > INLINE_END:
+            break
+        budget -= len(copy)
+        off = base - tgt[1]
+        keep_abi = abi_flags and uc.get('abi', False)
+        ret_value = orig.get(ret, ret)
+        for ca, cn, cops in copy:
+            nops = []
+            for mn, o, ins in cops:
+                if mn in ('BRANCH', 'CBRANCH') and ins[0][0] != 'c':
+                    ins = [(ins[0][0], ins[0][1] + off, ins[0][2]), *ins[1:]]
+                if mn == 'RETURN':
+                    v, u = ins[0], ('u', INLINE_TMP, 1)
+                    nops += [('INT_EQUAL', u, [v, ('c', ret_value, v[2])]), ('CBRANCH', None, [('m', ret, 4), u])]
+                if mn in ('RETURN', 'CALL', 'CALLIND') and not keep_abi:
+                    strict.append((ca + off, len(nops)))
+                nops.append((mn, o, list(ins)))
+            out.append((ca + off, cn, nops))
+            addrs.add(ca + off)
+            orig[ca + off] = ca
+            work.append((len(out) - 1, depth + 1))
+        out[j] = (a, n, ops[:-1] + [('BRANCH', None, [(tgt[0], base, tgt[2])])])
+        base += INLINE_STRIDE
+        sites += 1
+    return out, strict, orig, sites
+
+
 class CallSummaries:
     """unit_summary of unit starts, memoized; callees outside `units` are unknown.
 
@@ -1097,23 +1306,42 @@ class CallSummaries:
         return self.memo[t]
 
 
-def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True):
+def unit_callees(ident, units, summaries=None, registry=None, inline_hle=True, copies=None,
+                 pure_ops=None, no_abi=frozenset()):
     """{target: callee} for build_unit(unit_calls=...): every unit start in `units`.
 
     callee: {'name': C function, 'summary': CallSummaries result or None,
     'inline': (name, lines) of the call-site copy of the callee's HLE body
-    for the entry at its start, or None}.
+    for the entry at its start, or None, 'copy': inline_body of the unit (at
+    most `copies` instructions; needs summaries) or None, 'abi': False for
+    the units of no_abi (translated without ABI flags)}.
+    A unit with an HLE body at its start keeps its call-site copy unless it
+    is a loop-free leaf (is_leaf, loop_free): straight-line code inlined as p-code
+    keeps the caller's registers and x87 stack in place, which the call-site
+    copy cannot (__ftol in 0x4826e0: 130 ARM64 instructions per call with the
+    copy, 101 with the p-code; the HLE bodies that pay are loops: crc32, memcpy).
     """
+    copies = INLINE_CALLEES if copies is None else copies
     out = {}
     for t in sorted(set(units)):
-        inline = None
+        inline = copy = None
         unit = (registry or {}).get(t)
         if inline_hle and unit is not None:
             f = next((f for f in unit.functions if f.entry == t), None)
             if f is not None:
                 inline = hle.callsite_copy(ident, unit, f)
+        if copies and summaries is not None and (unit is None or inline is not None):
+            try:
+                copy = inline_body(summaries.fn_of(t), t, copies, pure_ops)
+            except ValueError:
+                copy = None
+            if unit is not None:
+                if copy is not None and is_leaf(copy) and loop_free(copy):
+                    inline = None
+                else:
+                    copy = None
         out[t] = {'name': f'{ident}_fnl_{t:x}', 'summary': summaries(t) if summaries else None,
-                  'inline': inline}
+                  'inline': inline, 'copy': copy, 'abi': t not in no_abi}
     return out
 
 
@@ -1390,6 +1618,14 @@ def main():
         p.add_argument('--thunk-calls', action='store_true',
                        help='with --indirect-unit-calls: a CALLIND/BRANCHIND to a host thunk (imports) runs it '
                             'in place (guest_thunk_call) and the unit continues at the return address')
+        p.add_argument('--inline-callees', type=int, default=0, metavar='N',
+                       help='with --unit-calls: a CALL to a unit of at most N reachable instructions '
+                            '(no indirect jumps, every path ends in RET) runs a copy of its p-code in the '
+                            'caller (inline_callees); 0 = off')
+        p.add_argument('--abi-exclude', metavar='@FILE|ADDRS',
+                       help='with --inline-callees: units translated without --abi-flags (their inlined RETURNs '
+                            'keep every flag); without it a copy keeps them unless caller and '
+                            'callee are of this batch with --abi-flags')
         p.add_argument('--no-inline-hle', action='store_true',
                        help='with --unit-calls: call HLE units instead of inlining their body')
         p.add_argument('--rep-string-fast', action='store_true',
@@ -1427,7 +1663,14 @@ def main():
         if missing:
             raise SystemExit(f'--unit-calls must list every unit; missing {missing[0]:x}')
         summaries = CallSummaries(lambda t: function_insns(insns, funcs, t, bodies), all_units)
-        kw['unit_calls'] = unit_callees(ident, all_units, summaries, registry, inline_hle=not args.no_inline_hle)
+        if args.abi_exclude is not None:
+            no_abi = frozenset(int(x, 16) for x in read_functions(args.abi_exclude))
+        else:  # unknown: only this batch's units are known to share its ABI setting
+            no_abi = frozenset(all_units) - (frozenset(los) if args.abi_flags else frozenset())
+        kw['unit_calls'] = unit_callees(ident, all_units, summaries, registry, inline_hle=not args.no_inline_hle,
+                                        copies=args.inline_callees,
+                                        pure_ops=frozenset(k for k, v in userops.items() if unit_callother(v)),
+                                        no_abi=no_abi)
         kw['resume'] = {lo: u.entries() for lo, u in registry.items()}
         if args.indirect_unit_calls and not args.no_direct_calls:
             table, kw['indirect'] = unit_table(ident, all_units, thunks=args.thunk_calls)

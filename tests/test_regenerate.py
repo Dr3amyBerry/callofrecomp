@@ -105,6 +105,17 @@ class RegenerateTests(unittest.TestCase):
         self.assertNotIn("--thunk-calls", regenerate.fnlevel_patch_args(cgame, True, True, units, True, True))
         no_cfg = [a for a in codsp if a != "--x87-vstack-cfg"]
         self.assertNotIn("--x87-vstack-cfg", regenerate.fnlevel_patch_args(no_cfg, True, True, None))
+        noabi = Path("n.txt")
+        self.assertEqual(regenerate.fnlevel_patch_args(codsp, True, True, units, True, True, 24, noabi)[-4:],
+                         ["--inline-callees", "24", "--abi-exclude", "@n.txt"])
+        for args in ((codsp, True, True, None, True, True, 24, noabi), (cgame, True, True, units, True, True, 24, noabi),
+                     (codsp, True, True, units, True, True, 0, noabi)):
+            self.assertNotIn("--inline-callees", regenerate.fnlevel_patch_args(*args))
+
+    def test_inline_callees_switch(self):
+        self.assertEqual(self._parse()["fnlevel_inline_callees"], regenerate.FNLEVEL_INLINE_CALLEES)
+        self.assertEqual(self._parse("--fnlevel-inline-callees", "12")["fnlevel_inline_callees"], 12)
+        self.assertEqual(self._parse("--no-fnlevel-inline-callees")["fnlevel_inline_callees"], 0)
 
     def test_thunk_calls_and_x87_cfg_are_the_default(self):
         self.assertTrue(self._parse()["fnlevel_thunk_calls"])

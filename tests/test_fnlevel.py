@@ -813,6 +813,126 @@ class UnitCallTests(unittest.TestCase):
         self.assertGreater(found, 0)
 
 
+
+class InlineCalleeTests(unittest.TestCase):
+    """fnlevel --inline-callees: small callee units run as p-code copies inside their callers."""
+
+    def setUp(self):
+        self.saved = fnlevel.INLINE_CALLEES
+        fnlevel.INLINE_CALLEES = 16
+
+    def tearDown(self):
+        fnlevel.INLINE_CALLEES = self.saved
+
+    def x87_nested_module(self, rng, abi):
+        """build_module, callee 0 doing x87 work and callee 1 calling callee 0 (a copy inside a copy)."""
+        insns, count = build_module(rng, abi=abi)
+        c0, c1, c2 = (a for a, _, _ in insns[count:])
+        x87 = list(PUSH) + [('FLOAT2FLOAT', st(0), [r(0x1240)]), ('FLOAT_ADD', st(1), [st(0), st(1)]),
+                            ('FLOAT2FLOAT', r(0x1220), [st(0)])] + list(POP)
+        body0 = insns[count][2]
+        insns[count] = (c0, 1, x87 + body0)
+        insns[count + 1] = (c1, 1, [('INT_ADD', r(0x8), [r(0x8), c(3)])] + push_ret(c1 + 1)
+                            + [('CALL', None, [('m', c0, 4)])])
+        insns.insert(count + 2, (c1 + 1, 1, [('INT_XOR', r(0x0), [r(0x0), r(0x8)])] + ret_ops()))
+        for k in rng.sample(range(count - 1), 4):  # calls of the x87 callee and of the calling one
+            a = insns[k][0]
+            insns[k] = (a, 1, push_ret(a + 1) + [('CALL', None, [('m', rng.choice((c0, c1)), 4)])])
+        return insns, count, [c0, c1, c2]
+
+    def sources(self, insns, count, callees, abi, unit_abi=False, **kw):
+        units = [(0x1000, insns[:count])]
+        tail = insns[count:]
+        for a in callees:
+            nxt = [t for t in callees if t > a]
+            units.append((a, [x for x in tail if a <= x[0] < (nxt[0] if nxt else 1 << 32)]))
+        return fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=abi, units=units,
+                                    unit_calls=True, unit_abi=dict.fromkeys(callees, unit_abi), **kw)
+
+    def test_inlined_callees_match_the_translation(self):
+        copied = 0
+        for seed, abi in [(s, False) for s in range(400, 405)] + [(s, True) for s in range(410, 414)]:
+            insns, count = build_module(random.Random(seed), abi=abi)
+            callees = [a for a, _, _ in insns[count:]]
+            srcs, info, n, entries = self.sources(insns, count, callees, abi)
+            copied += info.get('copied_calls', 0)
+            if info.get('copied_calls'):
+                self.assertNotIn('fnl_ucall(can_fnl_20', srcs[1].split('FNL_UNIT void can_fnl_1000(')[1]
+                                 .split('#undef GR')[0])
+            run_sources(self, insns, count, srcs, n, entries, seed, abi)
+        self.assertGreater(copied, 10)
+
+    def test_nested_and_x87_copies_match_the_translation(self):
+        """A copy calls another unit (copied in turn) and keeps the x87 stack in place; conservative
+        callees under an ABI caller; indirect calls and thunks on. (ABI callees would break the
+        random callers, which read flags a callee set: test_copies_of_conservative_callees_keep_their_flags.)"""
+        copied = 0
+        for seed, abi in [(420, False), (421, False), (422, True), (423, True), (424, True)]:
+            insns, count, callees = self.x87_nested_module(random.Random(seed), abi)
+            srcs, info, n, entries = self.sources(insns, count, callees, abi, False,
+                                                  indirect_calls=True, thunk_calls=True)
+            copied += info.get('copied_calls', 0)
+            run_sources(self, insns, count, srcs, n, entries, seed, abi)
+        self.assertGreater(copied, 10)
+
+    def test_copies_of_conservative_callees_keep_their_flags(self):
+        """Under an ABI caller, the RETURN fallback of a copied callee without ABI flags writes the
+        flags back; an ABI callee's copy leaves them, as its unit would."""
+        insns, count, callees = self.x87_nested_module(random.Random(450), True)
+        for unit_abi in (False, True):
+            srcs = self.sources(insns, count, callees, True, unit_abi)[0]
+            unit = srcs[1].split('FNL_UNIT void can_fnl_1000(')[1].split('#undef GR')[0]
+            rets = [l for l in unit.splitlines() if 'ut_fffff000_1)' in l or 'PC=(uint32_t)ut_900_4' in l]
+            copy_exits = [l for l in rets if 'PC=(uint32_t)ut_900_4' in l]
+            self.assertTrue(copy_exits)
+            flags = any('guest_regs+0x200,1' in l for l in copy_exits)
+            self.assertEqual(flags, not unit_abi, unit_abi)
+
+    def test_copy_compares_original_return_addresses(self):
+        insns, count, callees = self.x87_nested_module(random.Random(430), False)
+        fnlevel.INLINE_DEPTH, saved = 1, fnlevel.INLINE_DEPTH
+        try:
+            srcs, info, n, entries = self.sources(insns, count, callees, False)
+        finally:
+            fnlevel.INLINE_DEPTH = saved
+        unit = srcs[1].split('FNL_UNIT void can_fnl_1000(')[1].split('#undef GR')[0]
+        self.assertIn('goto L_e', unit)
+        if f'fnl_ucall(can_fnl_{callees[0]:x}' in unit:  # callee 1's own call resumes at the original address
+            self.assertIn(f'PC == 0x{callees[1] + 1:x}u', unit)
+        self.assertNotRegex(unit, r'PC ?==? ?0x[ef][0-9a-f]{7}u')
+        run_sources(self, insns, count, srcs, n, entries, 430)
+
+    def test_off_leaves_the_output_unchanged(self):
+        insns, count = build_module(random.Random(440))
+        callees = [a for a, _, _ in insns[count:]]
+        on = self.sources(insns, count, callees, True)
+        fnlevel.INLINE_CALLEES = 0
+        off = self.sources(insns, count, callees, True)
+        plain = fnlevel_diff.sources(insns, 0x1000, count, [0x1000, *callees], abi_flags=True,
+                                     units=[(0x1000, insns[:count])] + [(x[0], [x]) for x in insns[count:]],
+                                     unit_calls=True, unit_abi=dict.fromkeys(callees, False))
+        self.assertEqual(off[0], plain[0])
+        self.assertEqual(on[0][0], off[0][0])
+        self.assertNotIn('copied_calls', off[1])
+
+    def test_inline_body_shapes(self):
+        leaf = [(0x2000, 1, [('INT_ADD', r(0x0), [r(0x0), c(1)])]), (0x2001, 1, ret_ops())]
+        self.assertEqual(fnlevel.inline_body(leaf, 0x2000, 8), leaf)
+        self.assertIsNone(fnlevel.inline_body(leaf, 0x2000, 1))                     # too big
+        out = [(0x2000, 1, [('BRANCH', None, [('m', 0x9000, 4)])])]
+        self.assertIsNone(fnlevel.inline_body(out, 0x2000, 8))                      # leaves the function
+        ind = [(0x2000, 1, [('COPY', u(0x80), [c(0x2000)]), ('BRANCHIND', None, [u(0x80)])])]
+        self.assertIsNone(fnlevel.inline_body(ind, 0x2000, 8))
+        calls = [(0x2000, 1, push_ret(0x2001) + [('CALL', None, [('m', 0x3000, 4)])]), (0x2001, 1, ret_ops())]
+        self.assertEqual(fnlevel.inline_body(calls, 0x2000, 8), calls)
+        self.assertFalse(fnlevel.is_leaf(calls))
+        dead = leaf + [(0x2002, 1, [('BRANCH', None, [('m', 0x9000, 4)])])]      # unreachable tail is dropped
+        self.assertEqual(fnlevel.inline_body(dead, 0x2000, 8), leaf)
+        loop = [(0x2000, 1, [('CBRANCH', None, [('m', 0x2000, 4), r(0x206, 1)])]), (0x2001, 1, ret_ops())]
+        self.assertFalse(fnlevel.loop_free(loop))
+        self.assertTrue(fnlevel.loop_free(leaf))
+
+
 def rep_insn(addr, kind, size):
     """Ghidra's REP MOVS/STOS p-code (see pcode2c.rep_string_shape)."""
     z = u(0x7000, 1)
