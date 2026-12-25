@@ -252,6 +252,8 @@ if(CODRECOMP_MEMCPY_STATS)
   target_link_options(main PRIVATE
     "-Wl,--wrap=memcpy,--wrap=memmove,--wrap=__memcpy_chk,--wrap=__memmove_chk")
   target_compile_definitions(GL PRIVATE CODRECOMP_MEMCPY_STATS)
+  # Counters of the ComputeTexCoords HLE (tools/recomp/hle/codsp_tc.py) in the generated unit.
+  set_property(SOURCE ${GENERATED} APPEND PROPERTY COMPILE_DEFINITIONS CODRECOMP_TC_STATS)
 endif()
 
 # Opt-in redundant guest GL state-call filter (tools/recomp/runtime/gl_state_filter.h).

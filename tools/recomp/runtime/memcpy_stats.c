@@ -10,6 +10,9 @@
 //   memcpy site: <lib>+0x<off> <symbol>+0x<off> calls/f=… KB/f=… us/f=… avg=…B
 //   gl4es client arrays: draws/f=… client/f=… locked/f=… verts/f=… used_KB/f=… stale_KB/f=…
 //     index_KB/f=… pos_repeat_KB/f=… interleaved_KB/f=…
+//   texcoords 4f5940: calls/f=… copies/f=… copy_KB/f=… avoidable/f=… avoidable_KB/f=… transformed/f=…
+//     transformed_KB/f=… restores/f=… poisoned/f=… avoidable_kept/f=…
+//   texcoords 4f5940 kind=<tcGen> fast=0|1 tcmod=0|1: bundles/f=… KB/f=…
 //
 // used/stale: client attributes the GLES program reads / leaves enabled but does
 // not read. pos_repeat: positions with the same pointer and index range as the
@@ -131,6 +134,10 @@ static int ms_row_cmp(const void *a, const void *b) {
 }
 
 static ms_row ms_rows[MS_SLOTS];
+// ComputeTexCoords HLE counters (tools/recomp/hle/codsp_tc.py, CODSP_TC_STATS_LAYOUT),
+// defined in the generated unit when it is compiled with CODRECOMP_TC_STATS.
+extern unsigned long long codsp_hle_tc_stats[64] __attribute__((weak));
+static unsigned long long ms_tc_prev[64];
 #define MS_GL_COUNTERS 9  // gl4es_cr_copy_stats[] in client-array-copy-stats.patch
 static unsigned long long ms_gl_prev[MS_GL_COUNTERS];
 static const unsigned long long *ms_gl;  // GL4ES counters, NULL if libGL lacks the patch
@@ -227,6 +234,27 @@ void memcpy_stats_frame(uint64_t now_ms) {
                " stale_KB/f=%.1f index_KB/f=%.1f pos_repeat_KB/f=%.1f interleaved_KB/f=%.1f\n",
                gl[0] / f, gl[6] / f, gl[7] / f, gl[1] / f, gl[2] / 1024.0 / f, gl[3] / 1024.0 / f,
                gl[4] / 1024.0 / f, gl[5] / 1024.0 / f, gl[8] / 1024.0 / f);
+    if (codsp_hle_tc_stats) {
+        static const char *const kinds[7] = {"texture", "lightmap", "normal3", "tangent3", "binormal3", "zero", "other"};
+        unsigned long long d[64];
+        for (int i = 0; i < 64; i++) {
+            unsigned long long v = __atomic_load_n(&codsp_hle_tc_stats[i], __ATOMIC_RELAXED);
+            d[i] = v - ms_tc_prev[i]; ms_tc_prev[i] = v;
+        }
+        unsigned long long copies = 0, copy_bytes = 0;  // memmove copies of kinds 0-4 (zero fill excluded)
+        for (int i = 0; i < 40; i += 2) if (d[i + 1]) { copies += d[i]; copy_bytes += d[i + 1]; }
+        printf("texcoords 4f5940: calls/f=%.1f copies/f=%.1f copy_KB/f=%.1f avoidable/f=%.1f avoidable_KB/f=%.1f"
+               " transformed/f=%.1f transformed_KB/f=%.1f restores/f=%.1f poisoned/f=%.1f avoidable_kept/f=%.1f\n",
+               d[56] / f, copies / f, copy_bytes / 1024.0 / f, d[61] / f, d[62] / 1024.0 / f, d[57] / f,
+               d[58] / 1024.0 / f, d[59] / f, d[60] / f, d[63] / f);
+        for (int k = 0; k < 7; k++)
+            for (int fast = 0; fast < 2; fast++)
+                for (int mod = 0; mod < 2; mod++) {
+                    const int i = ((k * 2 + fast) * 2 + mod) * 2;
+                    if (d[i]) printf("texcoords 4f5940 kind=%s fast=%d tcmod=%d: bundles/f=%.1f KB/f=%.1f\n",
+                                     kinds[k], fast, mod, d[i] / f, d[i + 1] / 1024.0 / f);
+                }
+    }
     fflush(stdout);
     start_ms = now_ms; frames = 0;
 }
