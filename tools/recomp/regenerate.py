@@ -165,7 +165,7 @@ FNLEVEL_STARTS = {m: ROOT / f'analysis/fnlevel_starts_{m}.txt' for m in ('codsp'
 # other way round: CoDSP is never unloaded, the DLLs are.
 ENGINE_CALLS = {m: ['--direct-target=0x44f040=codsp_fnl_44f040',
                     '--module-call=0x400000-0x1864000=codsp_fnl_icall'] for m in ('gamex86', 'cgamex86')}
-# --crt-rounding (off by default, pending the in-game check on the phone): the
+# --crt-rounding (default since 2026-12-25; off: --no-crt-rounding): the
 # FRNDINT that the MSVC floor, ceil and modf of each module run after loading a
 # control word that rounds down/up/toward zero (helper 0x525201 of CoDSP and its
 # twins). They are the only FRNDINT/FIST(P) of the game that execute with another
@@ -294,10 +294,9 @@ def main(argv: list[str] | None = None) -> int:
                         help='the C runtime of every module stays chunk code')
     # Default since 2026-12-25 with --fnlevel-starts and --fnlevel-crt. TECNO, Stalingrad: CPU -3 % (A/B/A/B),
     # dispatcher and chunk code 24 % -> 2 % of the game thread; continue, die, level changes checked.
-    parser.add_argument('--crt-rounding', action='store_true',
+    parser.add_argument('--crt-rounding', action=argparse.BooleanOptionalAction, default=True,
                         help='floor, ceil and modf of the four modules round down/up/toward zero as in the original '
-                             'instead of to nearest (pcode2c --x87-rounding-control; off by default until checked '
-                             'in the game on the phone)')
+                             'instead of to nearest (pcode2c --x87-rounding-control; the default)')
     parser.add_argument('--no-hle', dest='hle', action='store_false',
                         help='fnlevel units without the hand-written C of tools/recomp/hle/<module>.py '
                              '(the default applies it to the units it covers)')

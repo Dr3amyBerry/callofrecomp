@@ -232,9 +232,9 @@ class RegenerateTests(unittest.TestCase):
             self.assertEqual(new, old + starts)
             self.assertFalse(set(starts) & excluded)
 
-    def test_crt_rounding_is_opt_in(self):
-        self.assertFalse(self._parse()["crt_rounding"])
-        self.assertTrue(self._parse("--crt-rounding")["crt_rounding"])
+    def test_crt_rounding_is_the_default(self):
+        self.assertTrue(self._parse()["crt_rounding"])
+        self.assertFalse(self._parse("--no-crt-rounding")["crt_rounding"])
         self.assertEqual(set(regenerate.CRT_ROUNDING), set(regenerate.MODULES))
         # the units must be translated from the same p-code as their module
         option = "--x87-rounding-control=" + regenerate.CRT_ROUNDING["codsp"]
