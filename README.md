@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/Android-8.0%2B%20ARM64-3DDC84?logo=android&logoColor=white)](#requirements--performance)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-> **Support / Apoyar:** CallofRecomp is free and open source. If you want to support development time and testing toward 60 FPS on modest phones, you can make a voluntary donation on **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(voluntary donations only — no private builds or copyrighted game files are included or unlocked)*.
+> **Support / Apoyar:** CallofRecomp is free and open source. If you want to support development time and testing on modest phones, you can make a voluntary donation on **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(voluntary donations only — no private builds or copyrighted game files are included or unlocked)*.
 
 **Language / Idioma:** [English](#english) · [Español](#español)
 
@@ -44,7 +44,7 @@ CallofRecomp is an independent, open-source project focused on bringing the sing
 | **Menus, loading & saves** | `█████████░` 90% | ✅ Original menus, map loading, manual save/load & thumbnails verified on real hardware |
 | **60 FPS on modest phones** | `████████░░` 85% | 🔄 **v0.2.8:** heavy training and Stalingrad at **60 FPS** (`14.2` and `15.7 ms/frame`) on Helio G85; the heaviest fights (Red Square) still run at **45–54 FPS** |
 | **Controls & launcher UX** | `████████░░` 80% | ✅ RetroTouch layout editor, EN/ES launcher, web packager · ✅ v0.2.7: FPS counter, app icon, log export & gamepad support (remapping, menu navigation) · ✅ v0.2.8: new touch layout, unstretched menus & HUD, loading screen with real progress |
-| **Full campaign verification** | `████░░░░░░` 40% | 🔄 Pre-release build — full end-to-end campaign playthroughs & 20:9 screen-scaling edge cases still being tested |
+| **Full campaign verification** | `████░░░░░░` 40% | 🔄 Pre-release build — full end-to-end campaign playthroughs still being tested |
 
 <details>
 <summary><strong>Measured FPS progression on TECNO CK6n (Helio G85)</strong></summary>
@@ -60,11 +60,14 @@ CallofRecomp is an independent, open-source project focused on bringing the sing
 
 </details>
 
-### What's Next: Expanding to Other *Call of Duty* Titles
+### What's Next: *United Offensive*
 
-Right now, **100% of development focus is on finishing *Call of Duty 1.5*** — reaching our 60 FPS target on budget Android hardware, verifying the full single-player campaign, and polishing controls, gamepad support, and launcher UX.
+With v0.2.8 reaching 60 FPS in our reference scenes, the order of work is:
 
-Once *Call of Duty 1.5* is **100% complete and rock-solid**, the plan is to **expand this static recompilation effort to other classic *Call of Duty* games** on Android using the tooling and architecture proven here. No dates or specific titles are promised yet — finishing this first port properly comes first.
+1. ***Call of Duty: United Offensive*** (single-player). **Just started: not playable yet.** The expansion has its own executable and DLLs, so it needs its own recompilation, but it reuses the tools, runtime, app, and controls built here.
+2. **Multithreading**, to hold 60 FPS in the heaviest fights of both games.
+
+Meanwhile, *Call of Duty 1.5* keeps getting fixes and campaign testing. No dates are promised. Other classic *Call of Duty* titles may follow later.
 
 ### Getting Started on Android
 
@@ -114,13 +117,14 @@ On Windows, you can verify a file hash in PowerShell with `Get-FileHash CoDSP.ex
 | Storage | Space for the APK, `.codpack`, and extracted assets (re-importing temporarily keeps the previous files) |
 | FPS | 60 FPS cap; sustained performance depends on the device |
 
-The launcher lets you choose between **Light** (up to 960×540), **Balanced** (up to 1280×720), and **High** (native resolution). Aspect ratio is preserved with a widescreen camera rather than stretching a 4:3 image. Preset changes apply on game launch. On modest phones, start with **Light**.
+The launcher lets you choose between **Light** (up to 960×540), **Balanced** (up to 1280×720), and **High** (native resolution). Aspect ratio is preserved with a widescreen camera rather than stretching a 4:3 image, and menus, text, and the HUD keep their original proportions (stretched full-screen menus are an option in the launcher settings). Preset changes apply on game launch. On modest phones, start with **Light**.
 
-During startup and map loading, an activity indicator updates with engine stages (it is not a measured percentage). You can hide touch controls to interact directly with menus. Save games and settings are stored separately from imported assets. Once import succeeds, you can delete the `.codpack` file to free up space.
+While a mission loads, a progress bar shows the real percentage along with the mission's place and date. Touch controls are on by default when no gamepad is connected; tap the ⚙ in the top-right corner to edit their layout, show the FPS counter, or set up a gamepad. You can also hide them to interact directly with menus. Save games and settings are stored separately from imported assets. Once import succeeds, you can delete the `.codpack` file to free up space.
 
 ### What Works & What Needs Testing
 
-- Original menus, map loading, manual saves, and integrated touch controls.
+- Verified on real phones: original menus, map loading, manual saves and autosaves, continuing after dying, level changes, touch controls, and gamepads.
+- 60 FPS on our reference phone at the start of most missions we measured; the heaviest fights still drop to around 45–54 FPS.
 - Smooth movement and aiming confirmed on PC after input fixes.
 - Original menu confirmed on WSA with the native x86_64 build.
 - Automated checks cover the engine, asset import, controls, and graphics presets.
@@ -160,7 +164,7 @@ Android build (once private generated sources are present):
 python tools/recomp/build_android.py --sdk /path/to/Android/Sdk --ndk /path/to/ndk --java /path/to/jdk --abi arm64-v8a
 ```
 
-The builder pins SDL2, gl4es, and RetroTouch, and checks APK signing and native library alignment. The signing keystore lives **outside the repository** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, or `CALLOFRECOMP_KEYSTORE` / `--keystore`); the builder stops if it is missing and never regenerates it automatically. Starting with v0.2.5, APKs use a new signing key because the v0.2.0–v0.2.4 key was lost, so v0.2.5+ cannot upgrade an existing 0.2.4 installation in place (v0.2.6+ upgrades cleanly over v0.2.5). The web packager lives in `web/dist/`, has no runtime dependencies or backend, and can be served locally with `python -m http.server 8080 --directory web/dist`.
+The builder pins SDL2, gl4es, and RetroTouch, and checks APK signing and native library alignment. The signing keystore lives **outside the repository** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, or `CALLOFRECOMP_KEYSTORE` / `--keystore`); the builder stops if it is missing and never regenerates it automatically. Starting with v0.2.5, APKs use a new signing key because the v0.2.0–v0.2.4 key was lost, so v0.2.5+ cannot upgrade an existing 0.2.4 installation in place (later versions upgrade cleanly over v0.2.5 and newer). The web packager lives in `web/dist/`, has no runtime dependencies or backend, and can be served locally with `python -m http.server 8080 --directory web/dist`.
 
 Private folders (`.local/`) and what can be regenerated are documented in [AGENTS.md](AGENTS.md).
 
@@ -176,7 +180,7 @@ The license **does not cover** *Call of Duty*, its executables, DLLs, PK3s, or a
 
 [![Apoyar en Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyar%20el%20proyecto-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/yosoydreamy)
 
-> **Apoyar el proyecto:** CallofRecomp es independiente, gratuito y de código abierto. Si quieres apoyar el tiempo de desarrollo y las pruebas hacia los 60 FPS en teléfonos modestos, puedes hacer una donación voluntaria en **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(las donaciones son opcionales y no desbloquean builds privadas ni incluyen archivos del juego)*.
+> **Apoyar el proyecto:** CallofRecomp es independiente, gratuito y de código abierto. Si quieres apoyar el tiempo de desarrollo y las pruebas en teléfonos modestos, puedes hacer una donación voluntaria en **[Ko-fi](https://ko-fi.com/yosoydreamy)** *(las donaciones son opcionales y no desbloquean builds privadas ni incluyen archivos del juego)*.
 
 ***Call of Duty* clásico de PC (versión 1.5) corriendo de forma nativa en Android mediante recompilación estática.**
 
@@ -207,7 +211,7 @@ Proyecto independiente y de código abierto centrado en llevar la campaña de un
 | **Menús, carga y guardados** | `█████████░` 90% | ✅ Menús originales, carga de mapas, guardado manual y miniaturas verificados en teléfono real |
 | **60 FPS en teléfonos modestos** | `████████░░` 85% | 🔄 **v0.2.8:** entrenamiento pesado y Stalingrado a **60 FPS** (`14,2` y `15,7 ms/frame`) en Helio G85; los combates más cargados (Plaza Roja) siguen entre **45 y 54 FPS** |
 | **Controles y UX del lanzador** | `████████░░` 80% | ✅ Editor táctil RetroTouch, lanzador ES/EN, empaquetador web · ✅ v0.2.7: contador de FPS, icono propio, exportar logs y soporte de mando (reasignación, navegación de menús) · ✅ v0.2.8: nueva distribución táctil, menús e indicadores sin estirar, pantalla de carga con avance real |
-| **Verificación completa de campaña** | `████░░░░░░` 40% | 🔄 Versión de prueba — faltan pruebas completas de principio a fin de la campaña y casos de escalado en pantallas 20:9 |
+| **Verificación completa de campaña** | `████░░░░░░` 40% | 🔄 Versión de prueba — faltan pruebas completas de principio a fin de la campaña |
 
 <details>
 <summary><strong>Evolución medida de FPS en TECNO CK6n (Helio G85)</strong></summary>
@@ -223,11 +227,14 @@ Proyecto independiente y de código abierto centrado en llevar la campaña de un
 
 </details>
 
-### Próximamente: expansión a otros *Call of Duty*
+### Próximamente: *United Offensive*
 
-Ahora mismo el **100 % del esfuerzo está puesto en terminar *Call of Duty 1.5***: alcanzar los 60 FPS en teléfonos modestos, verificar la campaña completa y pulir los controles, soporte para mandos y la experiencia del lanzador.
+Con la v0.2.8 a 60 FPS en nuestras escenas de referencia, el orden de trabajo es:
 
-Cuando *Call of Duty 1.5* esté **al 100 % y completamente sólido**, la idea es **expandir este trabajo de recompilación estática a otros títulos clásicos de *Call of Duty*** en Android aprovechando las herramientas y la arquitectura construidas aquí. Aún no hay fechas ni entregas confirmadas: primero toca dejar este port al 100 %.
+1. ***Call of Duty: United Offensive*** (un jugador). **Recién empezado: todavía no se puede jugar.** La expansión tiene su propio ejecutable y sus DLL, así que necesita su propia recompilación, pero reutiliza las herramientas, el runtime, la app y los controles hechos aquí.
+2. **Multihilo**, para mantener los 60 FPS en los combates más cargados de los dos juegos.
+
+Mientras tanto, *Call of Duty 1.5* sigue recibiendo correcciones y pruebas de campaña. No se prometen fechas. Más adelante podrían venir otros *Call of Duty* clásicos.
 
 ### Empezar en Android
 
@@ -277,13 +284,14 @@ En Windows puedes comprobarlo en PowerShell con `Get-FileHash CoDSP.exe`.
 | Almacenamiento | Espacio para el APK, el `.codpack` y los archivos extraídos (una reinstalación conserva temporalmente los anteriores) |
 | FPS | Tope de 60; el rendimiento sostenido depende del dispositivo |
 
-El lanzador permite elegir **Ligero** (hasta 960×540), **Equilibrado** (hasta 1280×720) y **Alta** (resolución nativa). Se respeta la proporción de la pantalla con cámara panorámica, sin estirar una imagen 4:3. El cambio de perfil se aplica al iniciar el juego. En teléfonos modestos, comienza en **Ligero**.
+El lanzador permite elegir **Ligero** (hasta 960×540), **Equilibrado** (hasta 1280×720) y **Alta** (resolución nativa). Se respeta la proporción de la pantalla con cámara panorámica, sin estirar una imagen 4:3, y los menús, textos e indicadores mantienen su forma original (los menús estirados a pantalla completa son una opción de los ajustes del lanzador). El cambio de perfil se aplica al iniciar el juego. En teléfonos modestos, comienza en **Ligero**.
 
-Durante el arranque y la carga de misiones aparece un indicador de actividad que cambia con las fases del motor (no representa un porcentaje medido). La opción de ocultar los controles permite interactuar con el menú. Las partidas y la configuración se guardan por separado de los recursos importados. Después de una importación correcta puedes borrar el `.codpack` para recuperar espacio.
+Al cargar una misión, una barra muestra el porcentaje real junto con el lugar y la fecha. Los controles táctiles aparecen activados si no hay un mando conectado; toca la ⚙ de la esquina superior derecha para editar su distribución, mostrar el contador de FPS o configurar un mando. También puedes ocultarlos para interactuar con el menú. Las partidas y la configuración se guardan por separado de los recursos importados. Después de una importación correcta puedes borrar el `.codpack` para recuperar espacio.
 
 ### Qué funciona y qué falta comprobar
 
-- Menús originales, carga de mapas, guardado manual y controles táctiles integrados.
+- Comprobado en teléfonos reales: menús originales, carga de mapas, guardado manual y automático, continuar después de morir, cambios de nivel, controles táctiles y mandos.
+- 60 FPS en nuestro teléfono de referencia al principio de casi todas las misiones medidas; los combates más cargados todavía bajan a unos 45–54 FPS.
 - En PC, movimiento y apuntado fluido confirmados tras las correcciones.
 - En WSA con la build nativa x86_64, menú original confirmado.
 - Hay comprobaciones automáticas del motor, importación, controles y perfiles gráficos.
@@ -323,7 +331,7 @@ Construcción Android (con las fuentes privadas ya generadas):
 python tools/recomp/build_android.py --sdk /ruta/Android/Sdk --ndk /ruta/ndk --java /ruta/jdk --abi arm64-v8a
 ```
 
-El builder fija las dependencias SDL2, gl4es y RetroTouch, y comprueba la firma y la alineación de las librerías nativas. La clave de firma vive **fuera del repositorio** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, o `CALLOFRECOMP_KEYSTORE` / `--keystore`); el builder se detiene si falta y nunca la regenera solo. Desde la v0.2.5 las APK usan una clave nueva porque la clave de la v0.2.0–v0.2.4 se perdió, así que una APK nueva no puede actualizar una instalación 0.2.4 (v0.2.6+ actualiza sin problemas sobre v0.2.5). La web está en `web/dist/`, no necesita dependencias ni backend y puede servirse localmente con `python -m http.server 8080 --directory web/dist`.
+El builder fija las dependencias SDL2, gl4es y RetroTouch, y comprueba la firma y la alineación de las librerías nativas. La clave de firma vive **fuera del repositorio** (`../callofrecomp-backup-key/callofrecomp-debug.keystore`, o `CALLOFRECOMP_KEYSTORE` / `--keystore`); el builder se detiene si falta y nunca la regenera solo. Desde la v0.2.5 las APK usan una clave nueva porque la clave de la v0.2.0–v0.2.4 se perdió, así que una APK nueva no puede actualizar una instalación 0.2.4 (las posteriores actualizan sin problemas sobre la v0.2.5 o más nuevas). La web está en `web/dist/`, no necesita dependencias ni backend y puede servirse localmente con `python -m http.server 8080 --directory web/dist`.
 
 Las carpetas privadas (`.local/`) y qué se puede regenerar están descritas en [AGENTS.md](AGENTS.md).
 
