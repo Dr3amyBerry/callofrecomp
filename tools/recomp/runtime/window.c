@@ -713,7 +713,8 @@ K(SwapBuffers) {
         extern void guest_debug_force_cheats(void);
         guest_debug_force_cheats();  // test aid; no-op unless profile/force_cheats
         static Uint64 psa_saved;  // save new shader programs while a loading screen is up
-        if (window_load_state() != 0 && SDL_GetTicks64() - psa_saved >= 2000) {
+        // with frame stats also while playing: the tests stop the app without warning
+        if ((window_load_state() != 0 || getenv("CODRECOMP_FRAME_STATS")) && SDL_GetTicks64() - psa_saved >= 2000) {
             psa_saved = SDL_GetTicks64();
             shader_archive_flush();
         }
