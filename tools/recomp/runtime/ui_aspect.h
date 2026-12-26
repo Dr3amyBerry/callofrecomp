@@ -60,6 +60,10 @@ static inline int ui_aspect_full_width(const ui_aspect *a, float lo, float hi) {
 // so they line up with their full-screen backgrounds.
 static inline int ui_aspect_zone(const ui_aspect *a, float centre) {
     if (!a->hud) return UI_ZONE_CENTRE;
+    // The compass (ui/menudef.h of both games: x -25, y 345, 160x160 on the
+    // 640x480 canvas) starts above the bottom band: friends and objectives
+    // drawn over its upper part belong to it.
+    if (a->cy >= a->height * (345.0f / 480.0f) && centre <= a->width * (135.0f / 640.0f)) return UI_ZONE_LEFT;
     // Only the bottom HUD band (compass, stance, health, ammo) anchors to the
     // borders; weapon slots, scoreboards and the like stay centred together.
     if (a->cy >= 0.0f && a->cy < a->height * 0.8f) return UI_ZONE_CENTRE;

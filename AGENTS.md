@@ -69,6 +69,7 @@ Los microajustes no marcan la agenda.
 | `fixtures/` | Partida, config y captura de la escena de medición del TECNO | **No** |
 | `dependencies/`, `references/` | SDL, gl4es, RetroTouch, repos de referencia | Sí |
 | `builds/` | Builds intermedias | Sí |
+| `archivo/` | Scripts y notas de los agentes ya cerrados (`agentes-*.tar.xz` con su lista `.json`) y `simbolos/`: `libmain.so` con símbolos de cada versión publicada | **No** |
 | `profiles/runs/<objetivo>/<fecha>/<estudio>/` | Una sesión por experimento: `python tools/local_workspace.py new-run ...`. Al cerrar el bloque se deja solo lo último que sirva. | — |
 
 Nunca subir a git binarios comerciales, C generado, partidas ni APK.

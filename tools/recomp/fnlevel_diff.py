@@ -50,13 +50,20 @@ ROOT = Path(__file__).resolve().parents[2]
 PE = SimpleNamespace(imports=lambda: [], exports=lambda: [], image_base=0x400000,
                      size_of_image=0x400000, entry_rva=0)
 GR_DEF = '#define GR(a) (guest_mem + (uint32_t)(a))'
-GR_MASKED = '#define GR(a) (guest_mem + ((uint32_t)(a) & 0xffffu & fnl_tick()))'
+GR_MASKED = '#define GR(a) (guest_mem + (FNL_FOLD(a) & fnl_tick()))'
 # Every guest memory access ticks a budget; a run that exceeds it (a loop whose
 # count came from random memory) longjmps back to the harness and the trial is
 # skipped on both sides. Same C semantics otherwise.
 PRELUDE = r'''#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
+/* guest address -> offset in the 64 KiB window. --fold-bit20: bit 20 also picks the
+   other half, so arrays 0x340000 apart (1.51 tessellator) do not fall on each other. */
+#ifdef FNL_FOLD20
+#define FNL_FOLD(a) (((uint32_t)(a) ^ ((uint32_t)(a) >> 5 & 0x8000u)) & 0xffffu)
+#else
+#define FNL_FOLD(a) ((uint32_t)(a) & 0xffffu)
+#endif
 static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, icall_hits, thunk_hits, thunk_miss, switch_hits, chunk_hits;
 #define HLE_HIT() (hle_hits++)
 #define HLE_FAST() (hle_fast++)
@@ -67,7 +74,7 @@ static jmp_buf fnl_jmp; static unsigned long fnl_ticks, hle_hits, hle_fast, ical
 #define FNL_THUNK_HIT() (thunk_hits++, thunk_miss += recomp_miss != 0)
 static inline uint32_t fnl_tick(void) { if (++fnl_ticks > 300000ul) longjmp(fnl_jmp, 1); return 0xffffffffu; }
 /* --rep-string-fast: a range is contiguous in the folded window */
-#define REP_SPAN(a, n) ((uint64_t)((uint32_t)(a) & 0xffffu) + (uint64_t)(n) <= 0x10000u)
+#define REP_SPAN(a, n) ((uint64_t)FNL_FOLD(a) + (uint64_t)(n) <= 0x10000u)
 /* A guest integer division by zero (#DE on x86) traps on the host too: the
    run ends with status 4, which both sides must reach at the same point. */
 #ifdef _WIN32
@@ -140,7 +147,7 @@ static uint32_t pcs[2];
    leaves recomp_miss set (a nested guest_run under guest_call); stdcall
    reading its return address. ABI: a callee may leave any CF/PF/ZF/SF/OF. */
 #define NTHUNKS 5
-static uint32_t th_arg(uint32_t esp, int i) { uint32_t v; memcpy(&v, MEM + ((esp + 4u + 4u * i) & 0xffffu), 4); return v; }
+static uint32_t th_arg(uint32_t esp, int i) { uint32_t v; memcpy(&v, MEM + FNL_FOLD(esp + 4u + 4u * i), 4); return v; }
 static uint32_t th_cdecl(uint32_t esp) { return th_arg(esp, 0) + 3u * th_arg(esp, 1); }
 static uint32_t th_store(uint32_t esp) {
   uint32_t p = th_arg(esp, 0), v = th_arg(esp, 1) ^ 0x5a5a5a5au; memcpy(MEM + (p & 0xfffcu), &v, 4); return p ^ v; }
@@ -148,13 +155,13 @@ static uint32_t th_float(uint32_t esp) { x87_st_push(R, (double)(int32_t)th_arg(
 static uint32_t th_clobber(uint32_t esp) {
   set_reg32(REG_ECX, th_arg(esp, 0) * 7u); set_reg32(REG_EDX, 0xdead0000u | (th_arg(esp, 1) & 0xffffu));
   wr(R + 0xc, 4, th_arg(esp, 2) + 1u); recomp_miss = 1; return th_arg(esp, 2); }
-static uint32_t th_ret(uint32_t esp) { uint32_t v; memcpy(&v, MEM + (esp & 0xffffu), 4); return v * 5u + th_arg(esp, 2); }
+static uint32_t th_ret(uint32_t esp) { uint32_t v; memcpy(&v, MEM + FNL_FOLD(esp), 4); return v * 5u + th_arg(esp, 2); }
 static uint32_t (*const th_fn[NTHUNKS])(uint32_t) = {th_cdecl, th_store, th_float, th_clobber, th_ret};
 static const int th_pop[NTHUNKS] = {0, 8, 4, 0, 12};
 static int th_pc(uint32_t pc) { return pc >= GUEST_THUNK_BASE && pc < GUEST_THUNK_BASE + 16u * NTHUNKS; }
 static void th_invoke(void) {
   int k = (int)((PC - GUEST_THUNK_BASE) / 16u);
-  uint32_t esp = reg32(REG_ESP), ret; memcpy(&ret, MEM + (esp & 0xffffu), 4);
+  uint32_t esp = reg32(REG_ESP), ret; memcpy(&ret, MEM + FNL_FOLD(esp), 4);
   uint32_t eax = th_fn[k](esp);
   set_reg32(REG_EAX, eax);
   set_reg32(REG_ESP, esp + 4u + (uint32_t)th_pop[k]);
@@ -177,8 +184,8 @@ static int in_module(uint32_t pc) {
 static unsigned long hook_hits;
 void fnl_test_hook(uint8_t *r, uint8_t *m) {
   uint32_t esp, v; memcpy(&esp, r + 0x10, 4); hook_hits++;
-  memcpy(&v, m + ((esp + 4u) & 0xffffu), 4); v = v * 3u + (uint32_t)r[0x1];
-  memcpy(m + ((esp + 4u) & 0xffffu), &v, 4); }
+  memcpy(&v, m + FNL_FOLD(esp + 4u), 4); v = v * 3u + (uint32_t)r[0x1];
+  memcpy(m + FNL_FOLD(esp + 4u), &v, 4); }
 __attribute__((noinline)) int guest_chunk_call(void) {
   int i = in_module(PC);
   if (i < 0 || th_pc(PC) || recomp_depth >= 200) return 0;
@@ -203,8 +210,8 @@ static int run(int w) {  /* 0: left the module, 2: miss inside a chunk, 3: step 
   memcpy(regs[w], R, 0x2000); pcs[w] = PC;
   return 0;
 }
-static uint32_t ld32(const uint8_t *m, uint32_t a) { uint32_t v; memcpy(&v, m + (a & 0xffffu), 4); return v; }
-static void st32(uint8_t *m, uint32_t a, uint32_t v) { memcpy(m + (a & 0xffffu), &v, 4); }
+static uint32_t ld32(const uint8_t *m, uint32_t a) { uint32_t v; memcpy(&v, m + FNL_FOLD(a), 4); return v; }
+static void st32(uint8_t *m, uint32_t a, uint32_t v) { memcpy(m + FNL_FOLD(a), &v, 4); }
 static int is_flag(unsigned z) { return z == 0x200 || z == 0x202 || z == 0x206 || z == 0x207 || z == 0x20b; }
 static int nan32(const uint8_t *p) { uint32_t b; memcpy(&b, p, 4); return (b & 0x7f800000u) == 0x7f800000u && (b & 0x7fffffu); }
 static int nan64(const uint8_t *p) { uint64_t b; memcpy(&b, p, 8);
@@ -726,6 +733,8 @@ def main():
     ap.add_argument('--ref-optnone', action='store_true',
                     help='compile the reference translation without optimization at every level (clang): '
                          'the -O2 translation does not pin which NaN survives a lane operation with two NaN operands')
+    ap.add_argument('--fold-bit20', action='store_true',
+                    help='bit 20 of an address picks the other half of the window (arrays 0x340000 apart)')
     ap.add_argument('--no-nan', action='store_true', help='no NaN/Inf input words (-DNO_NAN)')
     ap.add_argument('--special-fp', type=int, metavar='PERCENT',
                     help='percent of random words that are binary32 special values (default 30 with --hle, else 0)')
@@ -774,6 +783,8 @@ def main():
     cc = args.cc or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
     dslots = ['-DCODRECOMP_X87_DOUBLE_SLOTS'] if fnlevel.DSLOTS else []
     opts = bitwise_opts(cc) + ((('-O2', dslots),) if args.also_default_fp else ())
+    if args.fold_bit20:
+        opts = tuple((o, [*extra, '-DFNL_FOLD20']) for o, extra in opts)
     if args.no_nan:
         opts = tuple((o, [*extra, '-DNO_NAN']) for o, extra in opts)
     bad = 0

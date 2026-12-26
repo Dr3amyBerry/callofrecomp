@@ -183,6 +183,12 @@ static void hud_zones(void) {
     CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x + 0.5f * w - 1200.0f) < 0.01f);
     float cx = 100, cw = 200;  // rotated compass needle keeps its size and anchors left
     CHECK(ui_aspect_rotated(&a, &cx, &cw) && fabsf(cw - 120.0f) < 0.01f && fabsf(cx + 0.5f * cw - 120.0f) < 0.01f);
+    a.cy = a.height * 380 / 480;  // compass icon straight ahead: above the bottom band, inside the compass box
+    CHECK(ui_aspect_zone(&a, a.width * 90 / 640) == UI_ZONE_LEFT);
+    CHECK(ui_aspect_zone(&a, a.width * 180 / 640) == UI_ZONE_CENTRE);
+    a.cy = a.height * 300 / 480;
+    CHECK(ui_aspect_zone(&a, a.width * 90 / 640) == UI_ZONE_CENTRE);
+    a.cy = -1.0f;
     a.hud = 0;               // menus: centred mapping
     x = 100; w = 200;
     CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x - (1200.0f + (100.0f - 1200.0f) * a.scale)) < 0.01f);
