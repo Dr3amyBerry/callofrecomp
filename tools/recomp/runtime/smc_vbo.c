@@ -18,19 +18,20 @@
 // LIBGL_CR_CACHE (profile/gl_env): 0 = client arrays as before, 2 = compare the
 // whole cache with the mirror at every draw (diagnostic, slow).
 #include "recomp_rt.h"
+#include "guest_addresses.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define SMC_BASE_PTR 0x0154955cu
-#define SMC_KIND 0x01549558u
+#define SMC_BASE_PTR GAME_SMC_BASE_PTR
+#define SMC_KIND GAME_SMC_KIND
 #define SMC_KIND_CLIENT 0xcu
 #define SMC_BYTES 0x180000u
 #define SMC_STRIDE 24u
 #define SMC_XYZ 12u
-#define SMC_TABLE 0x011bec28u       // 128 blocks of 0x1c8 bytes with their entries
+#define SMC_TABLE GAME_SMC_TABLE       // 128 blocks of 0x1c8 bytes with their entries
 #define SMC_TABLE_BYTES 0xe400u
-#define SMC_CALLER_RET 0x004fa872u
+#define SMC_CALLER_RET GAME_SMC_CALLER_RET
 
 #ifdef __ANDROID__
 extern int gl4es_cr_cache_declare(const void *, size_t, const void *, int, int (*)(void)) __attribute__((weak));

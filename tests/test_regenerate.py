@@ -242,6 +242,36 @@ class RegenerateTests(unittest.TestCase):
         args = regenerate.fnlevel_patch_args(["--fast-direct-calls", option], True, True, None)
         self.assertIn(option, args)
 
+    def test_united_offensive_has_its_own_lists_and_addresses(self):
+        uo = regenerate.GAMES['uo']
+        self.assertEqual(list(uo.modules), ['coduosp', 'uo_gamex86', 'uo_cgamex86', 'uo_uix86'])
+        self.assertFalse(set(uo.modules) & set(regenerate.MODULES))
+        abi_exclude = regenerate.read_hex_list(uo.abi_exclude)
+        for module in regenerate.UO_UNITS:
+            units, excluded = regenerate.fnlevel_batches(module, uo.functions[module], True, False, uo.crt[module],
+                                                         uo.starts[module], uo.abi_exclude)
+            self.assertEqual(len(units), len(set(units)))
+            self.assertEqual(excluded, set(abi_exclude))
+            self.assertIn('--fast-direct-calls', uo.pcode2c_args[module])
+        self.assertNotIn('--fast-direct-calls', uo.pcode2c_args['uo_uix86'])
+        # an `out` instruction: fnlevel.py cannot build it
+        self.assertNotIn('49fcf0', regenerate.read_hex_list(uo.functions['coduosp']))
+        # hooks name the runtime functions of CoD 1.5, never its addresses
+        hooks = [a.partition('=')[2].split('=') for a in regenerate.UO_HOOKS]
+        cod1 = ' '.join(regenerate.DEFAULT_PCODE2C_ARGS['codsp'])
+        for address, function in hooks:
+            self.assertIn(f'={function}', cod1)
+            self.assertNotIn(address, cod1)
+
+    def test_drop_code_from_removes_functions_and_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pcode = Path(tmp) / 'm.pcode'
+            pcode.write_text('H header\nF 16 a\nF 64 b\nI 16 1 x\nP one\nI 64 1 y\nP two\nI 32 1 z\nP three\n',
+                             encoding='utf-8', newline='')
+            regenerate.drop_code_from(pcode, 64)
+            self.assertEqual(pcode.read_text(encoding='utf-8'),
+                             'H header\nF 16 a\nI 16 1 x\nP one\nI 32 1 z\nP three\n')
+
 
 if __name__ == "__main__":
     unittest.main()

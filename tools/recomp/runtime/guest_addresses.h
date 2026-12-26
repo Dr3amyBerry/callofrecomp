@@ -1,0 +1,31 @@
+/* Original addresses the runtime reads, per game. One native library is built
+ * for each game: CODRECOMP_GAME_UO selects United Offensive 1.51, the default
+ * is CoD 1.5. The UO values are the operands at the same place of the twin
+ * functions (tools/recomp/match_functions.py); see
+ * analysis/united_offensive_findings.md. */
+#ifndef CODRECOMP_GUEST_ADDRESSES_H
+#define CODRECOMP_GUEST_ADDRESSES_H
+#ifdef CODRECOMP_GAME_UO
+#define GAME_VID_WIDTH 0x047be104u        /* glConfig.vidWidth (int) */
+#define GAME_VID_HEIGHT 0x047be108u       /* glConfig.vidHeight (int) */
+#define GAME_KEY_CATCHERS 0x04842104u     /* cls.keyCatchers (Key_GetCatcher) */
+#define GAME_GLYPH_LO 0x004d8da0u         /* per-glyph emitter called by text */
+#define GAME_GLYPH_HI 0x004d8ef0u
+#define GAME_CHEATS_INTEGER 0x202c096cu   /* g_cheats.integer (uo_gamex86) */
+#define GAME_SMC_BASE_PTR 0x047bcbc0u     /* static model cache: runtime/smc_vbo.c */
+#define GAME_SMC_KIND 0x047bcbbcu
+#define GAME_SMC_TABLE 0x026e1940u
+#define GAME_SMC_CALLER_RET 0x004ffa52u
+#else
+#define GAME_VID_WIDTH 0x015347c4u
+#define GAME_VID_HEIGHT 0x015347c8u
+#define GAME_KEY_CATCHERS 0x01439264u
+#define GAME_GLYPH_LO 0x004cdc10u
+#define GAME_GLYPH_HI 0x004cdcc0u
+#define GAME_CHEATS_INTEGER 0x2029762cu
+#define GAME_SMC_BASE_PTR 0x0154955cu
+#define GAME_SMC_KIND 0x01549558u
+#define GAME_SMC_TABLE 0x011bec28u
+#define GAME_SMC_CALLER_RET 0x004fa872u
+#endif
+#endif

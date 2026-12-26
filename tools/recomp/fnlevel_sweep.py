@@ -52,7 +52,8 @@ import fnlevel_diff  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 # Modules translated without --fast-direct-calls (regenerate.py DEFAULT_PCODE2C_ARGS).
-NO_DIRECT_CALLS = {'uix86'}
+NO_DIRECT_CALLS = {'uix86', 'uo_uix86'}
+UO = ('coduosp', 'uo_gamex86', 'uo_cgamex86', 'uo_uix86')  # United Offensive (regenerate.py --game uo)
 STATS = re.compile(r'(\w+)=(\d+)')
 
 _W = {}
@@ -130,7 +131,8 @@ def read_list(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--module', required=True, choices=('codsp', 'gamex86', 'cgamex86', 'uix86'))
+    ap.add_argument('--module', required=True, choices=('codsp', 'gamex86', 'cgamex86', 'uix86',
+                                                              *UO))
     ap.add_argument('--pcode', type=Path, required=True)
     ap.add_argument('--work', type=Path, required=True, help='scratch directory (private, ignored by git)')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
@@ -147,7 +149,7 @@ def main():
     args = ap.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     direct_calls = args.module not in NO_DIRECT_CALLS
-    abi_excluded = read_list(ROOT / 'analysis/fnlevel_abi_exclude.txt')
+    abi_excluded = read_list(ROOT / f"analysis/fnlevel_abi_exclude{'_uo' if args.module in UO else ''}.txt")
     hot = read_list(ROOT / f'analysis/fnlevel_hot_{args.module}.txt')
     for h in args.hot:
         hot |= read_list(h)

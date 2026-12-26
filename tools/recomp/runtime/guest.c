@@ -1,6 +1,7 @@
 // Portable runtime for recompiled 32-bit x86 modules: guest address space,
 // multi-module dispatch, host thunks and a PE section loader.
 #include "recomp_rt.h"
+#include "guest_addresses.h"
 #include "module_lifecycle.h"
 #include "heap_lifecycle.h"
 #include "dispatch_index.h"
@@ -117,12 +118,11 @@ int guest_committed(uint32_t addr) { return committed[addr >> 12]; }
  * 0x2029762c, refreshed from the engine only when the cvar changes, so writing
  * 1 there once per frame lets `give` work for visual checks (scopes, HUD).
  * Never active in normal play. */
-#define GAMEX86_CHEATS_INTEGER 0x2029762cu
 void guest_debug_force_cheats(void) {
     static int enabled = -1;
     if (enabled < 0) { const char *v = getenv("CODRECOMP_FORCE_CHEATS"); enabled = v && v[0] == '1'; }
-    if (!enabled || !MEM || !guest_committed(GAMEX86_CHEATS_INTEGER)) return;
-    if (mem32(GAMEX86_CHEATS_INTEGER) != 1u) wr(G(GAMEX86_CHEATS_INTEGER), 4, 1u);
+    if (!enabled || !MEM || !guest_committed(GAME_CHEATS_INTEGER)) return;
+    if (mem32(GAME_CHEATS_INTEGER) != 1u) wr(G(GAME_CHEATS_INTEGER), 4, 1u);
 }
 
 /* Guest heap. Observable contract (tests/guest_heap_diff_smoke.c replays it
@@ -800,12 +800,7 @@ int module_load(const recomp_module *m, const char *path) {
 // change only X positions/widths of 2D quads in guest memory, before the
 // emitter reads them. CODRECOMP_UI_ASPECT=0 turns the correction off; the
 // launcher's "stretched" setting (mode 2) keeps it for the gameplay HUD only.
-#define CODSP_VID_WIDTH 0x015347c4u   // glConfig.vidWidth (int)
-#define CODSP_VID_HEIGHT 0x015347c8u  // glConfig.vidHeight (int)
 #define REG_EDI 0x1cu
-#define CODSP_KEY_CATCHERS 0x01439264u  // cls.keyCatchers (Key_GetCatcher)
-#define CODSP_GLYPH_LO 0x004cdc10u      // per-glyph emitter called by text (0x004cdcc0)
-#define CODSP_GLYPH_HI 0x004cdcc0u
 static int ui_aspect_enabled = -1;  // 0 off, 1 menus and HUD, 2 HUD only (menus stretched)
 static int ui_aspect_text_zone_now = UI_ZONE_CENTRE;  // zone of the string being drawn
 
@@ -816,10 +811,10 @@ static int ui_aspect_current(ui_aspect *a) {
         const char *v = getenv("CODRECOMP_UI_ASPECT");
         ui_aspect_enabled = !(v && v[0] == '0');
     }
-    if (!ui_aspect_enabled || !MEM || !guest_committed(CODSP_VID_WIDTH)) return 0;
-    *a = ui_aspect_for((int)mem32(CODSP_VID_WIDTH), (int)mem32(CODSP_VID_HEIGHT));
+    if (!ui_aspect_enabled || !MEM || !guest_committed(GAME_VID_WIDTH)) return 0;
+    *a = ui_aspect_for((int)mem32(GAME_VID_WIDTH), (int)mem32(GAME_VID_HEIGHT));
     // HUD anchoring only while playing: no UI menu (bit 2) or console (bit 1).
-    a->hud = guest_committed(CODSP_KEY_CATCHERS) && (mem32(CODSP_KEY_CATCHERS) & 3u) == 0;
+    a->hud = guest_committed(GAME_KEY_CATCHERS) && (mem32(GAME_KEY_CATCHERS) & 3u) == 0;
     if (ui_aspect_enabled == 2 && !a->hud) return 0;  // "stretched" setting: menus full width
     static float logged_width = -1.0f, logged_height = -1.0f;
     if (a->width != logged_width || a->height != logged_height) {
@@ -1042,7 +1037,7 @@ void codsp_ui_aspect_stretch_pic(uint8_t *regs, uint8_t *mem) {
     uint32_t ret = mem32(esp);
     uint8_t *args = mem + esp + 4u;
     int zone = UI_ZONE_AUTO;
-    if (ret >= CODSP_GLYPH_LO && ret < CODSP_GLYPH_HI) {
+    if (ret >= GAME_GLYPH_LO && ret < GAME_GLYPH_HI) {
         zone = ui_aspect_text_zone_now;
     } else {
         float x = ui_aspect_ld(args), w = ui_aspect_ld(args + 8);

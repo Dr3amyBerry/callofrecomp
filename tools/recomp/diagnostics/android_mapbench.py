@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 PACKAGE = 'org.callofrecomp'
-LOG = 'files/profile/codrecomp.log'
+PROFILES = {'cod1': 'files/profile', 'uo': 'files/profile-uo'}  # Game.java
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from android_abab import play_center  # noqa: E402
 
@@ -45,6 +45,11 @@ class Bench:
         self.load = ''
         self.scene_profile: Path | None = None
         self.spin = False
+        self.package, self.game, self.install = PACKAGE, 'cod1', True
+
+    @property
+    def profile(self) -> str:
+        return PROFILES[self.game]
 
     def adb(self, *args: str, check: bool = True) -> str:
         env = dict(os.environ, MSYS_NO_PATHCONV='1')
@@ -55,7 +60,7 @@ class Bench:
         return r.stdout
 
     def log(self) -> str:
-        return self.adb('shell', 'run-as', PACKAGE, 'cat', LOG, check=False)
+        return self.adb('shell', 'run-as', self.package, 'cat', self.profile + '/codrecomp.log', check=False)
 
     def wait(self, pred, timeout: float, what: str) -> None:
         end = time.time() + timeout
@@ -76,8 +81,8 @@ class Bench:
         self.adb('shell', 'input', 'keyevent', '68')
 
     def write(self, rel: str, body: str) -> None:
-        subprocess.run(['adb', '-s', self.serial, 'shell', 'run-as', PACKAGE, 'sh', '-c',
-                        f"'cat > files/profile/{rel}'"], input=body, text=True,
+        subprocess.run(['adb', '-s', self.serial, 'shell', 'run-as', self.package, 'sh', '-c',
+                        f"'cat > {self.profile}/{rel}'"], input=body, text=True,
                        env=dict(os.environ, MSYS_NO_PATHCONV='1'), check=True)
 
     def push_profile(self, root: Path) -> None:
@@ -94,24 +99,25 @@ class Bench:
             folder = rel.rsplit('/', 1)[0] if '/' in rel else '.'
             subprocess.run(['adb', '-s', self.serial, 'push', str(path), '/data/local/tmp/cr-fixture.bin'],
                            env=env, check=True, capture_output=True)
-            self.adb('shell', 'run-as', PACKAGE, 'mkdir', '-p', f'files/profile/{folder}')
-            self.adb('shell', 'run-as', PACKAGE, 'cp', '/data/local/tmp/cr-fixture.bin', f'files/profile/{rel}')
-            size = self.adb('shell', 'run-as', PACKAGE, 'stat', '-c', '%s', f'files/profile/{rel}').strip()
+            self.adb('shell', 'run-as', self.package, 'mkdir', '-p', f'{self.profile}/{folder}')
+            self.adb('shell', 'run-as', self.package, 'cp', '/data/local/tmp/cr-fixture.bin', f'{self.profile}/{rel}')
+            size = self.adb('shell', 'run-as', self.package, 'stat', '-c', '%s', f'{self.profile}/{rel}').strip()
             if size != str(path.stat().st_size):
                 raise RuntimeError(f'fixture copy failed for {rel}: {size} bytes on device')
         self.adb('shell', 'rm', '-f', '/data/local/tmp/cr-fixture.bin', check=False)
 
     def run(self, apk: Path, label: str, game_map: str, skip: float, seconds: float, gl_env: str = '') -> dict:
-        self.adb('shell', 'am', 'force-stop', PACKAGE)
-        self.adb('install', '-r', str(apk))
+        self.adb('shell', 'am', 'force-stop', self.package)
+        if self.install:
+            self.adb('install', '-r', str(apk))
         # Experiment variables for gl4es (apk@KEY=V,KEY=V); none -> file removed.
-        self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', 'files/profile/gl_env', check=False)
+        self.adb('shell', 'run-as', self.package, 'rm', '-f', self.profile + '/gl_env', check=False)
         if gl_env:
             body = '\n'.join(gl_env.split(',')) + '\n'
-            subprocess.run(['adb', '-s', self.serial, 'shell', 'run-as', PACKAGE, 'sh', '-c',
-                            "'cat > files/profile/gl_env'"], input=body, text=True,
+            subprocess.run(['adb', '-s', self.serial, 'shell', 'run-as', self.package, 'sh', '-c',
+                            f"'cat > {self.profile}/gl_env'"], input=body, text=True,
                            env=dict(os.environ, MSYS_NO_PATHCONV='1'), check=True)
-        self.adb('shell', 'run-as', PACKAGE, 'touch', 'files/profile/frame_stats')
+        self.adb('shell', 'run-as', self.package, 'touch', self.profile + '/frame_stats')
         if self.scene_profile:
             self.push_profile(self.scene_profile)
         # Startup tokens (console-free): optional spin binding, then the map or save.
@@ -122,7 +128,8 @@ class Bench:
         # name in this build); a map comes from +devmap.
         self.write('bench_args', ('+exec bench.cfg ' if self.spin else '')
                    + ('' if self.load else f'+devmap {game_map}'))
-        self.adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.LauncherActivity')
+        self.adb('shell', 'am', 'start', '-W', '-n', self.package + '/org.callofrecomp.LauncherActivity',
+                 '--es', 'game', self.game)
         time.sleep(3)
         self.adb('shell', 'uiautomator', 'dump', '/sdcard/callofrecomp-ui.xml', check=False)
         where = play_center(self.adb('shell', 'cat', '/sdcard/callofrecomp-ui.xml', check=False)) or (540, 1140)
@@ -148,7 +155,7 @@ class Bench:
         start = len(FRAME.findall(self.log()))
         if self.simpleperf:
             time.sleep(skip)
-            subprocess.run([sys.executable, str(self.simpleperf / 'app_profiler.py'), '-p', PACKAGE,
+            subprocess.run([sys.executable, str(self.simpleperf / 'app_profiler.py'), '-p', self.package,
                             '-r', f'-e cpu-clock -f 2000 --duration {int(seconds)}', '-nb',
                             '-o', str(self.out / f'{label}-perf.data')],
                            env=dict(os.environ, ANDROID_SERIAL=self.serial, MSYS_NO_PATHCONV='1'),
@@ -161,9 +168,9 @@ class Bench:
         self.adb('pull', '/sdcard/mapbench.png', str(png), check=False)
         rows = [(float(a), float(b)) for a, b in FRAME.findall(text)][start:]
         rows = rows[int(skip):int(skip + seconds)]  # one row per second
-        self.adb('shell', 'am', 'force-stop', PACKAGE)
-        self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', 'files/profile/bench_args', check=False)
-        self.adb('shell', 'run-as', PACKAGE, 'rm', '-f', 'files/profile/main/bench.cfg', check=False)
+        self.adb('shell', 'am', 'force-stop', self.package)
+        self.adb('shell', 'run-as', self.package, 'rm', '-f', self.profile + '/bench_args', check=False)
+        self.adb('shell', 'run-as', self.package, 'rm', '-f', self.profile + '/main/bench.cfg', check=False)
         if self.scene_profile:
             self.push_profile(self.scene_profile)  # the game rewrote config.cfg (bench bind) on exit
         fatal = [l for l in text.splitlines() if 'FATAL' in l][:3]
@@ -178,6 +185,8 @@ def main(argv=None) -> int:
     p.add_argument('--serial', required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--map', default='stalingrad')
+    p.add_argument('--game', choices=sorted(PROFILES), default='cod1')
+    p.add_argument('--package', default=PACKAGE, help='application id (build_android.py --app-id)')
     p.add_argument('--skip', type=float, default=10, help='seconds after start before measuring')
     p.add_argument('--seconds', type=float, default=30)
     p.add_argument('--simpleperf', type=Path, help='NDK simpleperf dir: profile the window')
@@ -190,6 +199,7 @@ def main(argv=None) -> int:
     bench = Bench(a.serial, a.out)
     bench.simpleperf = a.simpleperf
     bench.load, bench.scene_profile, bench.spin = a.load, a.scene_profile, a.spin
+    bench.game, bench.package = a.game, a.package
     results = []
     for i, item in enumerate(a.apks):
         apk, _, gl_env = item.partition('@')
