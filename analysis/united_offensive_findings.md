@@ -16,5 +16,19 @@ Archivos y huellas: [`baselines/uo_sp_pc_1_51.json`](baselines/uo_sp_pc_1_51.jso
 ## Estado (2026-12-25)
 
 - **PC:** menú principal, y las 13 misiones cargan y entran a jugar (unos 25 s cada una, `+devmap`, sin cierres), con la traducción general (`FAST`, sin unidades `fnlevel`, HLE ni ganchos 2D).
+- **TECNO CK6n:** APK de prueba aparte (`org.callofrecomp.uo`, sin publicar), misma traducción que en PC. Las 13 misiones cargan y entran a jugar sin `FATAL`. Una pasada por misión, 30 s al empezar, calidad «Equilibrada», cámara quieta (mediana de FPS / ms de CPU):
+
+  | Misión | FPS | CPU | Misión | FPS | CPU |
+  | --- | --- | --- | --- | --- | --- |
+  | `sicily1` | 25,9 | 37,2 | `noville` | 24,9 | 38,6 |
+  | `sicily2` | 51,8 | 18,6 | `trenches` | 28,8 | 33,5 |
+  | `bomber` | 38,0 | 25,6 | `ponyri` | 30,0 | 32,1 |
+  | `trainbridge` | 57,8 | 16,6 | `kursk` | 58,8 | 16,0 |
+  | `bastogne1` | 51,1 | 19,0 | `kharkov1` | 21,0 | 45,4 |
+  | `bastogne2` | 41,6 | 23,1 | `kharkov2` | 58,5 | 16,4 |
+  | `foy` | 32,8 | 29,3 | | | |
+
+  En `kharkov1` el jugador quieto muere antes de acabar la medida, así que su cifra es orientativa.
+- **Quién recibe las teclas** (`cls.keyCatchers`): 0x4842104 (CoD 1: 0x1439264).
 - **Sin comprobar:** progresión, guardar y cargar, cambios de nivel, y una posible mancha de hojas en `trainbridge`. `foy` avisa de «Cannot precache» en dos modelos.
 - **Falta:** vídeos Bink, 2D sin estirar, redondeo de `floor`/`ceil`, unidades `fnlevel` y HLE, y el soporte en la app (importar `uo/` y elegir juego).
