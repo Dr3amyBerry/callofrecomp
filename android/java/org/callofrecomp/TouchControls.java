@@ -37,7 +37,7 @@ final class TouchControls extends FrameLayout {
             {"menu", UiText.t("MENÚ", "MENU")}, {"prone", UiText.t("TUMBARSE", "PRONE")},
             {"lean_left", UiText.t("INCL. IZQ.", "LEAN LEFT")},
             {"lean_right", UiText.t("INCL. DER.", "LEAN RIGHT")},
-            {"objectives", UiText.t("OBJETIVOS", "OBJECTIVES")}};
+            {"objectives", UiText.t("OBJETIVOS", "OBJECTIVES")}, {"sprint", UiText.t("CORRER", "SPRINT")}};
         for (String[] action : actions) retro.registerAction(action[0], action[1]);
         // Default layout (MW-style, from issue #2; mock-up 2400x1080 in entregas/):
         // left thumb moves and aims, right thumb fires with stance/jump/reload
@@ -60,7 +60,10 @@ final class TouchControls extends FrameLayout {
         layout.add(RetroTouchControl.button("jump_button", "jump", UiText.t("SALTAR", "JUMP"), 0.7667f, 0.7130f, 0.1185f));
         layout.add(RetroTouchControl.button("fire_button", "fire", UiText.t("DISPARO", "FIRE"), 0.8958f, 0.7685f, 0.2315f));
         layout.add(RetroTouchControl.button("crouch_button", "crouch", UiText.t("AGACHAR", "CROUCH"), 0.7854f, 0.9259f, 0.1185f));
-        retro.setGameplayLayout(new RetroTouchLayout("callofrecomp_sp_training_v1", layout));
+        // Only United Offensive can sprint: its own layout, saved apart from CoD 1's.
+        boolean uo = LauncherActivity.game(context) == Game.UO;
+        if (uo) layout.add(RetroTouchControl.button("sprint_button", "sprint", UiText.t("CORRER", "SPRINT"), 0.3021f, 0.6600f, 0.1185f));
+        retro.setGameplayLayout(new RetroTouchLayout(uo ? "callofrecomp_uo_v1" : "callofrecomp_sp_training_v1", layout));
         retro.setLookWhileHoldingAction("fire", true);
         retro.setAutoHideOnController(false);
         retro.setEditButtonVisible(false);  // the in-game gear (GameActivity) opens the editor

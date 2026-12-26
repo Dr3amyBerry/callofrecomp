@@ -7,7 +7,9 @@ load time) measured once on the reference phone.
   measure: load each map on the phone with frame stats on (devmap, no input,
            so the mission never starts and no autosave is written) and keep
            the "loadtrace:" lines of each load.
-  table:   build android/java/org/callofrecomp/LoadProfiles.java's table.
+  table:   put the maps of DIR into android/java/org/callofrecomp/LoadProfiles.java's
+           table (other maps stay). The logs of android_mapbench.py also serve
+           (United Offensive: --game uo).
 
     python tools/recomp/diagnostics/load_profiles.py measure --serial S --out DIR [--maps a,b]
     python tools/recomp/diagnostics/load_profiles.py table DIR
@@ -123,20 +125,24 @@ def curve(text):
 
 
 def table(a):
-    rows = []
+    rows = {}
     for log in sorted(Path(a.dir).glob('*.log')):
         name, pts = curve(log.read_text(encoding='utf-8', errors='replace'))
         if not pts or len(pts) < 2:
             print(f'{log.stem}: no complete load, skipped')
             continue
         flat = ', '.join(f'{kb}, {p}' for kb, p in pts)
-        rows.append(f'        CURVES.put("{name}", new int[]{{{flat}}});')
+        rows[name] = (f'        CURVES.put("{name}", new int[]{{{flat}}});')
     src = JAVA.read_text(encoding='utf-8')
     begin, finish = '        // BEGIN GENERATED TABLE\n', '        // END GENERATED TABLE\n'
     head, rest = src.split(begin)
-    _, tail = rest.split(finish)
+    old, tail = rest.split(finish)
+    added = len(rows)
+    for line in old.splitlines():
+        rows.setdefault(line.split('"')[1], line)
+    rows = [rows[name] for name in sorted(rows)]
     JAVA.write_text(head + begin + ''.join(r + '\n' for r in rows) + finish + tail, encoding='utf-8', newline='\n')
-    print(f'{len(rows)} maps written to {JAVA.relative_to(ROOT)}')
+    print(f'{added} of {len(rows)} maps written to {JAVA.relative_to(ROOT)}')
     return 0
 
 

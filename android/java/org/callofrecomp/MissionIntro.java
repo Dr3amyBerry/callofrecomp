@@ -23,6 +23,7 @@ final class MissionIntro {
     private MissionIntro() { }
 
     private static final Pattern TOKEN = Pattern.compile("(REFERENCE|LANG_[A-Z]+)\\s+(?:\"([^\"]*)\"|(\\S+))");
+    private static final String[] ENTRIES = {"introscreen.str", "gmi_introscreen.str", "gmi_introscreen_foy.str"};
     private static Map<String, String> strings;  // KEY -> text, loaded once per process
 
     /** {place, date} for {@code map}, or null. Blocking (reads the .pk3s): call off the UI thread. */
@@ -47,25 +48,27 @@ final class MissionIntro {
 
     private static Map<String, String> load(File originals, String language) {
         Map<String, String> out = new HashMap<>();
-        File main = new File(originals, "main");
-        File[] files = main.listFiles((dir, name) -> name.startsWith("localized_" + language + "_pak")
-            && name.endsWith(".pk3"));
-        if (files == null) {
-            android.util.Log.w("CallofRecompIntro", "no localized paks for " + language + " in " + main);
+        List<File> paks = new ArrayList<>();
+        for (Game game : Game.values()) {  // map names are unique across the games
+            File[] files = new File(originals, game.packs).listFiles((dir, name) ->
+                name.startsWith("localized_" + language + "_pak") && name.endsWith(".pk3"));
+            if (files == null) continue;
+            java.util.Arrays.sort(files);  // later paks override earlier ones, as in the game's search path
+            Collections.addAll(paks, files);
+        }
+        if (paks.isEmpty()) {
+            android.util.Log.w("CallofRecompIntro", "no localized paks for " + language + " in " + originals);
             return out;
         }
-        List<File> paks = new ArrayList<>();
-        Collections.addAll(paks, files);
-        Collections.sort(paks);  // later paks override earlier ones, as in the game's search path
-        String entryName = "localizedstrings/" + language + "/introscreen.str";
         String langToken = "LANG_" + language.toUpperCase(Locale.ROOT);
         Charset cp1252 = Charset.isSupported("windows-1252") ? Charset.forName("windows-1252")
                                                               : Charset.forName("ISO-8859-1");
         for (File pak : paks) {
             try {
-                byte[] data = readEntry(pak, entryName);
-                if (data == null) continue;
-                parse(new String(data, cp1252), langToken, out);
+                for (String file : ENTRIES) {
+                    byte[] data = readEntry(pak, "localizedstrings/" + language + "/" + file);
+                    if (data != null) parse(new String(data, cp1252), langToken, out);
+                }
             } catch (Exception e) {
                 android.util.Log.w("CallofRecompIntro", "cannot read " + pak + ": " + e);
             }

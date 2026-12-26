@@ -39,7 +39,8 @@ final class ControlSettings {
         {"use", "Usar", "Use"}, {"weapon_next", "Siguiente arma", "Next weapon"},
         {"grenade", "Granada", "Grenade"}, {"melee", "Golpe", "Melee"},
         {"lean_left", "Inclinarse izq.", "Lean left"}, {"lean_right", "Inclinarse der.", "Lean right"},
-        {"objectives", "Objetivos", "Objectives"}, {"menu", "Menú", "Menu"}};
+        {"objectives", "Objetivos", "Objectives"},
+        {"sprint", "Correr (United Offensive)", "Sprint (United Offensive)"}, {"menu", "Menú", "Menu"}};
 
     private static SharedPreferences pad(Context c) { return c.getSharedPreferences("pad", Context.MODE_PRIVATE); }
 
@@ -57,11 +58,13 @@ final class ControlSettings {
         catch (java.io.IOException e) { return true; }
     }
     static void setCentredUi(Context c, boolean centred) {
-        java.io.File dir = LauncherActivity.profile(c);
-        dir.mkdirs();
-        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, "ui_aspect"))) {
-            out.write(centred ? '1' : '0');
-        } catch (java.io.IOException ignored) { }
+        for (org.callofrecomp.Game game : org.callofrecomp.Game.values()) {  // one setting for all the games
+            java.io.File dir = LauncherActivity.profile(c, game);
+            dir.mkdirs();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, "ui_aspect"))) {
+                out.write(centred ? '1' : '0');
+            } catch (java.io.IOException ignored) { }
+        }
     }
 
     static Map<Integer, String> defaultMapping() {

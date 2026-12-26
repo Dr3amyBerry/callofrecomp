@@ -22,6 +22,7 @@ import android.widget.TextView;
 import android.view.View;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 
 public final class LauncherActivity extends Activity {
@@ -31,20 +32,28 @@ public final class LauncherActivity extends Activity {
     private Button play, choose, choosePackage;
     private boolean importing;
     public static File originals(Context c) { return new File(c.getExternalFilesDir(null), "originals"); }
-    public static File profile(Context c) { return new File(c.getFilesDir(), "profile"); }
+    /** Private folder of the selected game: saves, settings and log. */
+    public static File profile(Context c) { return profile(c, game(c)); }
+    static File profile(Context c, Game game) { return new File(c.getFilesDir(), game.profile); }
+    /** The game that Play starts; remembered between runs. */
+    static Game game(Context c) {
+        return Game.of(c.getSharedPreferences("launcher", MODE_PRIVATE).getString("game", Game.COD1.id));
+    }
+    private void select(Game game) {
+        // commit: Play may restart the process right after this
+        getSharedPreferences("launcher", MODE_PRIVATE).edit().putString("game", game.id).commit();
+    }
     static int performanceMode(Context context) {
         ActivityManager manager = (ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
         int fallback = manager != null && manager.isLowRamDevice() ? 1 : 0;
         int mode = context.getSharedPreferences("graphics", MODE_PRIVATE).getInt("mode", fallback);
         return mode >= 0 && mode <= 2 ? mode : fallback;
     }
-    private static boolean valid(File dir) {
-        return Installation.valid(dir);
-    }
 
     private static final int SAND = Color.rgb(232, 217, 168), MUTED = Color.rgb(160, 164, 140),
         ACCENT = Color.rgb(217, 100, 58), PANEL = Color.rgb(58, 67, 46), KOFI = Color.rgb(255, 94, 91);
     private View statusDot, installHeader, installRow;
+    private final Button[] games = new Button[Game.values().length];
     private TextView changeFiles;
     private boolean showInstall;
     /** Never wrap: shrink the text to fit one line instead. */
@@ -147,11 +156,30 @@ public final class LauncherActivity extends Activity {
         TextView title = new TextView(this); title.setText("CallofRecomp");
         title.setTextSize(28); title.setTypeface(Typeface.DEFAULT_BOLD); title.setTextColor(SAND); oneLine(title, 28);
         TextView subtitle = new TextView(this);
-        subtitle.setText("Call of Duty 1.5 · " + UiText.t("versión ", "version ") + appVersion());
+        subtitle.setText(UiText.t("Call of Duty y su expansión · versión ", "Call of Duty and its expansion · version ") + appVersion());
         subtitle.setTextColor(MUTED); subtitle.setTextSize(14); oneLine(subtitle, 14);
         titles.addView(title); titles.addView(subtitle);
         header.addView(titles);
         layout.addView(header);
+
+        // Game selector: both games are always listed; the status card says what is missing.
+        String asked = getIntent().getStringExtra("game");
+        if (asked != null) select(Game.of(asked));
+        layout.addView(section(UiText.t("Juego", "Game")), spaced(-1, -2, 22));
+        for (Game game : Game.values()) {
+            games[game.ordinal()] = button(game.title, PANEL, Color.WHITE, 16, false);
+            games[game.ordinal()].setOnClickListener(v -> {
+                if (importing) return;
+                select(game); showInstall = false; refresh();
+            });
+        }
+        LinearLayout gameRow = new LinearLayout(this); gameRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < games.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(58), 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            gameRow.addView(games[i], lp);
+        }
+        layout.addView(gameRow, spaced(-1, -2, 8));
 
         // Status card.
         LinearLayout card = new LinearLayout(this);
@@ -163,10 +191,10 @@ public final class LauncherActivity extends Activity {
         status = new TextView(this); status.setTextColor(Color.rgb(230, 226, 210)); status.setTextSize(15);
         status.setPadding(dp(12), 0, 0, 0);
         card.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        layout.addView(card, spaced(-1, -2, 22));
+        layout.addView(card, spaced(-1, -2, 14));
 
         play = button(UiText.t("Jugar", "Play"), ACCENT, Color.WHITE, 22, true);
-        play.setOnClickListener(v -> { if (!importing && valid(originals(this))) startActivity(new Intent(this, GameActivity.class)); });
+        play.setOnClickListener(v -> { if (!importing && Installation.valid(originals(this), game(this))) GameActivity.launch(this); });
         layout.addView(play, spaced(-1, dp(68), 18));
 
         // Graphics quality as a segmented control. Stored index: 0 balanced, 1 light, 2 high.
@@ -240,8 +268,8 @@ public final class LauncherActivity extends Activity {
         layout.addView(changeFiles, spaced(-1, -2, 14));
 
         TextView footer = new TextView(this);
-        footer.setText(UiText.t("Necesitas tu copia de CoD 1.5 · sin archivos del juego incluidos",
-                                "Requires your own CoD 1.5 · no game files included"));
+        footer.setText(UiText.t("Necesitas tu copia de cada juego · no se incluyen archivos",
+                                "Requires your own copy of each game · no game files included"));
         footer.setTextColor(MUTED); footer.setTextSize(12); footer.setGravity(Gravity.CENTER); oneLine(footer, 12);
         layout.addView(footer, spaced(-1, -2, 14));
         TextView credits = new TextView(this);
@@ -253,9 +281,18 @@ public final class LauncherActivity extends Activity {
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
     private void refresh() {
-        boolean ready = valid(originals(this)); play.setEnabled(ready && !importing);
+        Game game = game(this);
+        boolean ready = Installation.valid(originals(this), game); play.setEnabled(ready && !importing);
+        for (Game g : Game.values()) {
+            Button b = games[g.ordinal()];
+            styleOption(b, g == game);
+            b.setText(g.present(originals(this)) ? "✓  " + g.title : g.title);
+        }
         choose.setEnabled(!importing); choosePackage.setEnabled(!importing);
         status.setText(ready ? UiText.t("Instalación lista. ¡A jugar!", "Installation ready. Let's play!")
+            : game == Game.UO ? UiText.t(
+                "Importa tu instalación de PC con United Offensive 1.51 (CoDUOSP.exe, sus tres DLL y las carpetas uo y main). Si ya tienes Call of Duty aquí, no se pierde.",
+                "Import your PC installation with United Offensive 1.51 (CoDUOSP.exe, its three DLLs and the uo and main folders). Call of Duty stays if you already have it here.")
             : UiText.t("Importa tu instalación de PC (CoDSP.exe, las tres DLL y main con los PK3) o un paquete .codpack.",
                 "Import your PC installation (CoDSP.exe, the three DLLs and main with the PK3 files) or a .codpack package."));
         if (statusDot != null) statusDot.setBackground(rounded(ready ? Color.rgb(120, 200, 90) : Color.rgb(230, 170, 60), dp(6), 0));
@@ -295,16 +332,33 @@ public final class LauncherActivity extends Activity {
                         GamePackage.unpack(in, stage, name -> runOnUiThread(() -> status.setText(importing(name))));
                     }
                 } else copyTree(tree, DocumentsContract.getTreeDocumentId(tree), stage, false);
-                if (!valid(stage)) throw new IOException(UiText.t(
-                    "Carpeta incompleta o binarios incompatibles: selecciona la instalación 1.5 compatible",
-                    "Incomplete folder or incompatible binaries: choose the compatible 1.5 installation"));
+                File target = originals(this);
+                List<String> kept = Installation.adopt(target, stage);  // the other game, if this import lacks it
+                boolean any = false;
+                for (Game g : Game.values()) {
+                    if (!g.present(stage)) continue;
+                    if (!Installation.valid(stage, g)) {
+                        Installation.giveBack(target, stage, kept);
+                        throw new IOException(UiText.t("Binarios incompatibles de ", "Incompatible binaries of ") + g.title
+                            + (g == Game.UO ? " (1.51)" : " (1.5)"));
+                    }
+                    any = true;
+                }
+                if (!any) {
+                    Installation.giveBack(target, stage, kept);
+                    throw new IOException(UiText.t(
+                        "Carpeta incompleta: selecciona la carpeta de instalación, la que contiene main",
+                        "Incomplete folder: choose the installation folder, the one that contains main"));
+                }
                 File previous = new File(getExternalFilesDir(null), "originals-previous");
                 erase(previous);
-                File target = originals(this);
-                if (target.exists() && !target.renameTo(previous))
+                if (target.exists() && !target.renameTo(previous)) {
+                    Installation.giveBack(target, stage, kept);
                     throw new IOException(UiText.t("No se pudo conservar la instalación anterior", "Could not keep the previous installation"));
+                }
                 if (!stage.renameTo(target)) {
                     previous.renameTo(target);
+                    Installation.giveBack(target, stage, kept);
                     throw new IOException(UiText.t("No se pudo activar la instalación importada", "Could not activate the imported installation"));
                 }
                 erase(previous); message = UiText.t("Importación terminada.", "Import finished.");
@@ -330,13 +384,12 @@ public final class LauncherActivity extends Activity {
             while (cursor.moveToNext()) {
                 String child = cursor.getString(0), name = cursor.getString(1), mime = cursor.getString(2);
                 String lower = name.toLowerCase(Locale.ROOT);
-                if (!main && lower.equals("main") && DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    File folder = new File(out, "main"); folder.mkdirs(); copyTree(tree, child, folder, true);
-                } else if (main ? lower.endsWith(".pk3") : lower.equals("codsp.exe") || lower.equals("gamex86.dll")
-                        || lower.equals("cgamex86.dll") || lower.equals("uix86.dll")) {
+                if (!main && Game.packFolder(lower) && DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    File folder = new File(out, lower); folder.mkdirs(); copyTree(tree, child, folder, true);
+                } else if (main ? lower.endsWith(".pk3") : Game.binary(lower) != null) {
                     if (name.contains("/") || name.contains("\\") || name.equals(".."))
                         throw new IOException(UiText.t("Nombre de archivo inválido", "Invalid file name"));
-                    String canonical = lower.equals("codsp.exe") ? "CoDSP.exe" : lower;
+                    String canonical = main ? lower : Game.binary(lower);
                     runOnUiThread(() -> status.setText(importing(name)));
                     try (InputStream in = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, child));
                          OutputStream dest = new FileOutputStream(new File(out, canonical))) {
@@ -368,6 +421,7 @@ public final class LauncherActivity extends Activity {
             .append(" (").append(Build.HARDWARE).append(")\n")
             .append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT)
             .append("), ABI ").append(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "?").append('\n')
+            .append("Game: ").append(game(this).title).append('\n')
             .append("Graphics mode: ").append(performanceMode(this)).append("\n\n");
         File log = new File(profile(this), "codrecomp.log");
         try (RandomAccessFile in = new RandomAccessFile(log, "r")) {

@@ -172,6 +172,11 @@ def main():
     parser.add_argument("--x87-fcom-fastpath", action="store_true",
                         help="experiment: fuse verified CoDSP p1/p8 x87 compare/status/pop blocks; default OFF")
     parser.add_argument("--package-only", action="store_true")
+    parser.add_argument("--uo", action=argparse.BooleanOptionalAction, default=None,
+                        help="also build the United Offensive engine, libmainuo.so (default for arm64-v8a: needs the "
+                             "output of regenerate.py --game uo in recomp_out too)")
+    parser.add_argument("--app-id", default="",
+                        help="application id of a separate test app (default: org.callofrecomp)")
     parser.add_argument("--keystore", type=Path,
                         help="signing keystore outside the repo (default: $CALLOFRECOMP_KEYSTORE or "
                              "../callofrecomp-backup-key/callofrecomp-debug.keystore)")
@@ -270,6 +275,8 @@ def main():
                      "and build with --no-x87-double-slots")
     if args.wsa_uncap_bench and args.abi != "x86_64":
         parser.error("--wsa-uncap-bench is for --abi x86_64 WSA only")
+    if args.uo is None:
+        args.uo = args.abi == "arm64-v8a"
     if not args.sdk or not args.java:
         parser.error("Set ANDROID_HOME and JAVA_HOME, or pass --sdk and --java")
     root = Path(__file__).resolve().parents[2]
@@ -324,6 +331,7 @@ def main():
             f"-DCMAKE_TOOLCHAIN_FILE={(ndk / 'build/cmake/android.toolchain.cmake').as_posix()}",
             f"-DANDROID_ABI={args.abi}", "-DANDROID_PLATFORM=android-26", "-DCMAKE_BUILD_TYPE=Release",
             f"-DRECOMP_OPTIMIZATION={args.recomp_opt}",
+            f"-DCODRECOMP_UO={'ON' if args.uo else 'OFF'}",
             f"-DCODRECOMP_CPU_PROFILING={'ON' if args.cpu_profile else 'OFF'}",
             f"-DCODRECOMP_GL_PROFILING={'ON' if args.gl_profile else 'OFF'}",
             f"-DCODRECOMP_GL_TIMING={'ON' if args.gl_time_profile else 'OFF'}",
@@ -402,6 +410,7 @@ def main():
     compiled_res = package / "res.zip"
     run(build_tools / f"aapt2{exe}", "compile", "--dir", root / "android/res", "-o", compiled_res)
     run(build_tools / f"aapt2{exe}", "link", "-I", android_jar, "--manifest", root / "android/AndroidManifest.xml",
+        *(["--rename-manifest-package", args.app_id] if args.app_id else []),
         "-R", compiled_res, "--auto-add-overlay", "-o", unsigned)
     with zipfile.ZipFile(unsigned, "a") as apk:
         apk.write(dex / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
@@ -412,7 +421,7 @@ def main():
         strip = ndk / f"toolchains/llvm/prebuilt/{ndk_host}/bin/llvm-strip{exe}"
         stripped = package / "native"
         stripped.mkdir(exist_ok=True)
-        for name in ("SDL2", "GL", "main"):
+        for name in ("SDL2", "GL", "main", *(["mainuo"] if args.uo else [])):
             library = stripped / f"lib{name}.so"
             shutil.copy2(native / f"lib/lib{name}.so", library)
             run(strip, "--strip-unneeded", library)

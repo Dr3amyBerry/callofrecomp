@@ -27,9 +27,8 @@ final class GamePackage {
             if (nameLength < 1 || nameLength > 200) throw new IOException("Nombre demasiado largo");
             byte[] nameBytes = new byte[nameLength]; in.readFully(nameBytes);
             String name = new String(nameBytes, StandardCharsets.US_ASCII);
-            boolean pack = name.matches("main/[a-z0-9_.-]+\\.pk3") && !name.contains("..");
-            boolean binary = name.equals("CoDSP.exe") || name.equals("gamex86.dll")
-                || name.equals("cgamex86.dll") || name.equals("uix86.dll");
+            boolean pack = name.matches("(main|uo)/[a-z0-9_.-]+\\.pk3") && !name.contains("..");
+            boolean binary = name.equals(Game.binary(name));
             if ((!pack && !binary) || !names.add(name)) throw new IOException("Archivo no permitido o duplicado: " + name);
             long size = in.readLong();
             if (size <= 0 || size > MAX_FILE || total > MAX_TOTAL - size) throw new IOException(UiText.t("Tamaño inválido: ", "Invalid size: ") + name);
@@ -39,7 +38,7 @@ final class GamePackage {
             if (!output.getCanonicalPath().startsWith(stage.getCanonicalPath() + File.separator))
                 throw new IOException("Ruta no permitida");
             File parent = output.getParentFile();
-            if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException(UiText.t("No se pudo crear main", "Could not create main"));
+            if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException(UiText.t("No se pudo crear la carpeta de ", "Could not create the folder of ") + name);
             progress.file(name); CRC32 crc = new CRC32();
             try (OutputStream dest = new BufferedOutputStream(new FileOutputStream(output), 65536)) {
                 long remaining = size;
@@ -53,7 +52,13 @@ final class GamePackage {
             if (Integer.toUnsignedLong(in.readInt()) != crc.getValue()) throw new IOException(UiText.t("Archivo dañado: ", "Damaged file: ") + name);
             hasPack |= pack;
         }
-        if (!hasPack || !names.containsAll(Arrays.asList("CoDSP.exe", "gamex86.dll", "cgamex86.dll", "uix86.dll")))
+        boolean complete = false;  // the binaries of at least one game, with its packs
+        for (Game game : Game.values()) {
+            boolean all = Installation.hasPacks(new File(stage, game.packs));
+            for (String[] b : game.binaries) all &= names.contains(b[0]);
+            complete |= all;
+        }
+        if (!hasPack || !complete)
             throw new IOException(UiText.t("Faltan archivos de la instalación", "Installation files are missing"));
         if (in.read() != -1) throw new IOException("Contenido inesperado al final del paquete");
     }

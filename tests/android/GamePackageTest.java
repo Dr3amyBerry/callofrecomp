@@ -18,6 +18,7 @@ public final class GamePackageTest {
         return bytes.toByteArray();
     }
     static final String[] GOOD = {"CoDSP.exe", "gamex86.dll", "cgamex86.dll", "uix86.dll", "main/pak0.pk3"};
+    static final String[] UO = {"CoDUOSP.exe", "uo_gamex86.dll", "uo_cgamex86.dll", "uo_uix86.dll", "uo/pakuo00.pk3"};
     static void reject(byte[] data) throws Exception {
         Path dir = Files.createTempDirectory("codpack-reject");
         try {
@@ -38,6 +39,12 @@ public final class GamePackageTest {
             GamePackage.unpack(new ByteArrayInputStream(data), dir.toFile(), n -> {});
             for (String name : GOOD) if (!Files.isRegularFile(dir.resolve(name))) throw new AssertionError(name);
         } finally { clean(dir); }
+        Path both = Files.createTempDirectory("codpack-uo");
+        try {
+            GamePackage.unpack(new ByteArrayInputStream(pack(UO, false)), both.toFile(), n -> {});
+            for (String name : UO) if (!Files.isRegularFile(both.resolve(name))) throw new AssertionError(name);
+        } finally { clean(both); }
+        reject(pack(new String[]{"CoDUOSP.exe", "uo_gamex86.dll", "uo_cgamex86.dll", "uo_uix86.dll", "main/pak0.pk3"}, false));
         reject(pack(GOOD, true));
         byte[] good = pack(GOOD, false);
         reject(java.util.Arrays.copyOf(good, good.length - 1));

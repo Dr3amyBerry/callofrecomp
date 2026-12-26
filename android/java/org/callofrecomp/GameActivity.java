@@ -113,7 +113,26 @@ public final class GameActivity extends SDLActivity {
         }, "mission-intro").start();
     }
     public static native int nativeInput(int kind, int control, int x, int y);
-    @Override protected String[] getLibraries() { return new String[]{"SDL2", "GL", "main"}; }
+    private static Game loaded;  // game whose native library this process holds
+    /**
+     * Starts the selected game. The engine keeps its state in static memory and the
+     * native methods bind to the first library loaded, so another game needs a new
+     * process: the pending start brings it up after this one ends.
+     */
+    static void launch(android.app.Activity from) {
+        android.content.Intent start = new android.content.Intent(from, GameActivity.class);
+        if (loaded != null && loaded != LauncherActivity.game(from)) {
+            start.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            from.startActivity(start);
+            from.finishAffinity();
+            Runtime.getRuntime().exit(0);
+        }
+        from.startActivity(start);
+    }
+    @Override protected String[] getLibraries() {
+        if (loaded == null) loaded = LauncherActivity.game(this);
+        return new String[]{"SDL2", "GL", loaded.library};
+    }
     @Override protected SDLSurface createSDLSurface(Context context) {
         return new PerformanceSurface(context, LauncherActivity.performanceMode(context));
     }
@@ -134,6 +153,10 @@ public final class GameActivity extends SDLActivity {
             "+set", "r_customwidth", Integer.toString(buffer.width()),
             "+set", "r_customheight", Integer.toString(buffer.height()),
             "+exec", "android_touch.cfg"));
+        // The expansion's default of 128 MB leaves too little to save in its big
+        // maps (sicily1: "Hunk_AllocateTempMemory: failed" when quick saving).
+        if (LauncherActivity.game(this) == Game.UO)
+            java.util.Collections.addAll(arguments, "+set", "com_hunkMegs", "160");
         java.util.Collections.addAll(arguments, RenderProfile.graphicsArguments(LauncherActivity.performanceMode(this)));
         // Benchmarks only: optional profile/bench_args (whitespace-separated startup
         // tokens such as +exec bench.cfg +loadgame stalingrad). Absent in normal play.

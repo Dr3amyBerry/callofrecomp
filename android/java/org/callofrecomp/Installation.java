@@ -1,7 +1,10 @@
 package org.callofrecomp;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 final class Installation {
@@ -18,14 +21,14 @@ final class Installation {
             if (new File(main, "localized_" + entry[1] + "_pak0.pk3").isFile()) return entry[2];
         return "0";
     }
-    static boolean valid(File dir) {
-        String[][] baseline = {
-            {"CoDSP.exe", "c755c7da411c87039ade462a2299402c3c4ca5c4fc4f1ae5cea6e25b05c69f47"},
-            {"gamex86.dll", "27930aa3f663d0af39a90e6956c980be1e599e0f0c98191a9fb7eaba61481577"},
-            {"cgamex86.dll", "6e51c61f3780654cbaecdef149810ccf3ab665aaeafa5ae75a13f714abc0f29b"},
-            {"uix86.dll", "dd0738043c287a923357afe53bf2084fda8dd121ece20fcd57828bf5d8c68a4e"}
-        };
-        for (String[] entry : baseline) {
+    static boolean hasPacks(File dir) {
+        File[] packs = dir.listFiles((f, n) -> n.toLowerCase(Locale.ROOT).endsWith(".pk3"));
+        return packs != null && packs.length > 0;
+    }
+    /** The exact supported binaries of {@code game} and its .pk3 folders are in {@code dir}. */
+    static boolean valid(File dir, Game game) {
+        if (!game.present(dir)) return false;
+        for (String[] entry : game.binaries) {
             try (FileInputStream in = new FileInputStream(new File(dir, entry[0]))) {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 byte[] buffer = new byte[65536]; int count;
@@ -35,7 +38,36 @@ final class Installation {
                 if (!hash.toString().equals(entry[1])) return false;
             } catch (Exception e) { return false; }
         }
-        File[] packs = new File(dir, "main").listFiles((f, n) -> n.toLowerCase(Locale.ROOT).endsWith(".pk3"));
-        return packs != null && packs.length > 0;
+        return true;
+    }
+    /**
+     * Completes an import with what it does not bring: the binaries or .pk3
+     * folder of a game that {@code stage} lacks move there from the current
+     * installation, so importing only the expansion keeps CoD 1 and the other way
+     * round. A folder that the import brings replaces the old one whole (packs of
+     * another language never mix). Returns what was moved, for {@link #giveBack}.
+     */
+    static List<String> adopt(File current, File stage) throws IOException {
+        List<String> moved = new ArrayList<>();
+        for (Game game : Game.values()) {
+            boolean own = false;
+            for (String[] b : game.binaries) own |= new File(stage, b[0]).exists();
+            if (!own) for (String[] b : game.binaries) move(current, stage, b[0], moved);
+            if (!hasPacks(new File(stage, game.packs))) move(current, stage, game.packs, moved);
+        }
+        return moved;
+    }
+    static void giveBack(File current, File stage, List<String> moved) {
+        for (String name : moved) new File(stage, name).renameTo(new File(current, name));
+    }
+    private static void move(File from, File to, String name, List<String> moved) throws IOException {
+        File source = new File(from, name), target = new File(to, name);
+        if (!source.exists()) return;
+        if (target.isDirectory()) target.delete();  // empty folder of the import
+        if (!source.renameTo(target)) {
+            giveBack(from, to, moved);
+            throw new IOException(name);
+        }
+        moved.add(name);
     }
 }

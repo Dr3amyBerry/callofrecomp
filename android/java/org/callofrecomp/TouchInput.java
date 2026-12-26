@@ -41,6 +41,7 @@ final class TouchInput {
             case "weapon_next": key(17, pressed); break; // N, bound to weapnext
             case "melee": key(25, pressed); break; // V, bound to +melee
             case "grenade": key(33, pressed); break; // 4, original grenade slot
+            case "sprint": key(226, pressed); break; // left Alt, United Offensive +sprint
             case "menu": key(41, pressed); break;
             default: break;
         }

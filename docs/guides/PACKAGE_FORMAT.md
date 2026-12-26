@@ -9,13 +9,21 @@ y un entero unsigned de 32 bits con la cantidad de archivos. Cada entrada contie
 la longitud del nombre (unsigned 16 bits), el nombre ASCII, la longitud del contenido
 (unsigned 64 bits), el contenido y su CRC32 (unsigned 32 bits).
 
-Se permiten exclusivamente `CoDSP.exe`, `gamex86.dll`, `cgamex86.dll`, `uix86.dll`
-y `main/<nombre>.pk3`. Se requieren los cuatro binarios y al menos un PK3.
+Se permiten exclusivamente:
+
+- Call of Duty: `CoDSP.exe`, `gamex86.dll`, `cgamex86.dll`, `uix86.dll`;
+- United Offensive: `CoDUOSP.exe`, `uo_gamex86.dll`, `uo_cgamex86.dll`, `uo_uix86.dll`
+  y `uo/<nombre>.pk3`;
+- los dos: `main/<nombre>.pk3`.
+
+El paquete debe traer completo al menos uno de los dos juegos: sus cuatro binarios,
+un PK3 en `main/` y, para la expansión, otro en `uo/`. La 0.2.8 y anteriores solo
+aceptan Call of Duty y rechazan un paquete con archivos de la expansión.
 Los nombres PK3 usan letras ASCII, números, guion, punto y guion bajo; sin `..`.
 No se permiten duplicados ni contenido después de la última entrada.
 Límites: 1.024 entradas, nombres de 200 bytes, 2 GiB por archivo, 8 GiB en total.
 
-La web comprueba el SHA-256 de los cuatro binarios contra la misma versión que
+La web comprueba el SHA-256 de los binarios contra la misma versión que
 acepta Android. Android vuelve a comprobar esos hashes antes de activar la
 instalación. CRC32 detecta daños de transferencia; no es autenticación.
 La extracción utiliza una carpeta temporal, mantiene la instalación anterior
