@@ -417,6 +417,9 @@ def main():
         apk.write(deps / "SDL/LICENSE.txt", "assets/licenses/SDL2.txt", compress_type=zipfile.ZIP_DEFLATED)
         apk.write(deps / "gl4es/LICENSE", "assets/licenses/GL4ES.txt", compress_type=zipfile.ZIP_DEFLATED)
         apk.write(deps / "RetroTouch/LICENSE", "assets/licenses/RetroTouch.txt", compress_type=zipfile.ZIP_DEFLATED)
+        third_party = Path(__file__).resolve().parent / "third_party"
+        apk.write(third_party / "minimp3/LICENSE", "assets/licenses/minimp3.txt", compress_type=zipfile.ZIP_DEFLATED)
+        apk.write(third_party / "bink/COPYING.LGPLv2.1", "assets/licenses/FFmpeg-Bink.txt", compress_type=zipfile.ZIP_DEFLATED)
         ndk_host = "windows-x86_64" if os.name == "nt" else ("darwin-x86_64" if os.sys.platform == "darwin" else "linux-x86_64")
         strip = ndk / f"toolchains/llvm/prebuilt/{ndk_host}/bin/llvm-strip{exe}"
         stripped = package / "native"

@@ -1051,6 +1051,62 @@ void codsp_ui_aspect_stretch_pic(uint8_t *regs, uint8_t *mem) {
     ui_aspect_rewrite_stretch_args_z(&a, args, zone);
 }
 
+#ifdef CODRECOMP_GAME_UO
+// 0x408120 CIN_DrawCinematic(handle): the picture goes to RE_StretchRaw (0x4d7e90),
+// which draws at once. On screens wider than 4:3 the engine queues a black
+// full-screen quad first (0x41168c); the original runs the queue in StretchRaw
+// but leaves that quad in the back end's batch, so it lands on top of the video.
+// Run the queue and flush the batch before the picture, and give the picture
+// the centred 4:3 area. A video inside a menu (end of campaign) keeps the
+// original order: its "skip" button is that last batch and shows on top.
+void codsp_ui_aspect_video(uint8_t *regs, uint8_t *mem) {
+    enum { RUN_COMMANDS = 0x4d9c80, END_SURFACE = 0x4fce40, RENDERER_READY = 0x47a9080, FRAME_DATA = 0x47a73c4,
+           SKIP_BACK_END = 0x47bdea8, BATCH_INDICES = 0x4699844, COMMANDS = 0x28d700, COMMANDS_USED = 0x2cd700,
+           MOVIES = 0x877558, MOVIE_SIZE = 0x1d8, MOVIE_RECT = 0x108, MOVIE_STATUS = 0x13c, MOVIE_PICTURE = 0x1c4,
+           FINISHED = 2, CLIENT_STATE = 0x4842100, CINEMATIC = 3 };
+    uint32_t esp;
+    memcpy(&esp, regs + REG_ESP, sizeof esp);
+    if (!ui_aspect_guest_span(esp, 8u) || !guest_committed(RENDERER_READY) || !mem32(RENDERER_READY)) return;
+    const uint32_t handle = mem32(esp + 4u);
+    if (handle >= 16u) return;
+    const uint32_t movie = MOVIES + handle * MOVIE_SIZE;
+    if (mem32(movie + MOVIE_STATUS) == FINISHED || !mem32(movie + MOVIE_PICTURE)) return;
+    uint8_t saved[32];
+    memcpy(saved, regs, sizeof saved);  // EAX..EDI
+    const uint32_t frame = mem32(FRAME_DATA), used = mem32(frame + COMMANDS_USED);
+    if (used) {
+        memset(mem + frame + COMMANDS + used, 0, 4);  // end of list
+        memset(mem + frame + COMMANDS_USED, 0, 4);
+        if (!mem32(mem32(SKIP_BACK_END) + 0x20)) {
+            set_reg32(REG_EAX, frame + COMMANDS);
+            guest_call(RUN_COMMANDS, 0, NULL);
+        }
+    }
+    if (mem32(BATCH_INDICES) && mem32(CLIENT_STATE) == CINEMATIC) guest_call(END_SURFACE, 0, NULL);
+    memcpy(regs, saved, sizeof saved);
+    // The rectangle is in virtual 640x480 units and stays in the movie until the
+    // menu sets it again: map each new one once.
+    static int32_t mapped[16][4];
+    int32_t box[4];
+    memcpy(box, mem + movie + MOVIE_RECT, sizeof box);
+    ui_aspect a;
+    if (ui_aspect_enabled == 2 || !ui_aspect_current(&a)) return;
+    if (memcmp(box, mapped[handle], sizeof box)) {
+        const float s = a.scale;
+        const int32_t x0 = (int32_t)lrintf(320.0f + ((float)box[0] - 320.0f) * s);
+        const int32_t x1 = (int32_t)lrintf(320.0f + ((float)(box[0] + box[2]) - 320.0f) * s);
+        box[0] = x0;
+        box[2] = x1 - x0;
+        memcpy(mapped[handle], box, sizeof box);
+        memcpy(mem + movie + MOVIE_RECT, box, sizeof box);
+    }
+#ifdef __ANDROID__
+    ui_aspect_clear_side_bars(&a);
+    ui_aspect_fill_pending.scale = 0.0f;  // black bars beside a video, not mirrored art
+#endif
+}
+#endif
+
 // 0x004cdcc0 (x, y, font, scale, ...): text command; x at ESP+4.
 void codsp_ui_aspect_text(uint8_t *regs, uint8_t *mem) {
     ui_aspect a;

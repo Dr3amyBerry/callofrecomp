@@ -251,6 +251,7 @@ UO_HOOKS = ['--entry-hook=0x4d8490=codsp_ui_aspect_stretch_pic',  # the runtime 
             '--entry-hook=0x4d88d0=codsp_ui_aspect_rotated_pic',
             '--entry-hook=0x4d8ba0=codsp_ui_aspect_quad',
             '--entry-hook=0x4d8ef0=codsp_ui_aspect_text',
+            '--entry-hook=0x408120=codsp_ui_aspect_video',
             '--entry-hook=0x4e62e0=codsp_smc_init', '--entry-hook=0x4e5c10=codsp_smc_fill']
 UO = SimpleNamespace(
     title='United Offensive 1.51', baseline=ROOT / 'analysis/baselines/uo_sp_pc_1_51.json',

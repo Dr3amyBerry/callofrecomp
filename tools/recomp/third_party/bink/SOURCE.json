@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/FFmpeg/FFmpeg",
+  "tag": "n7.1",
+  "license": "LGPL-2.1-or-later",
+  "note": "bink_decode.c is a reduced, standalone adaptation (see its header); binkdata.h is the original without the tables of revision b.",
+  "derived_from_sha256": {
+    "libavcodec/bink.c": "e132ee588345c9f7675c3fa0f58b3b40eb1a355839734188ab2be49e9f63b2d0",
+    "libavcodec/binkdata.h": "e549d4f3df3debd0de047593db32ce9d671de210475c76aefd1a741b815b4080",
+    "libavcodec/binkdsp.c": "2e23cb9d22c5353aa8a1d37dbaf5844cb4a2bac9bee2d42a321ed31db7c3b604",
+    "libavcodec/binkaudio.c": "031808c16afec24009a5b47f74d2ff00eb52406b0bb4e85544b0ad44354258e6",
+    "libavcodec/wma_freqs.c": "c8992e806736dd708015c2121bf1773e4c4bbf3201840cbdf7f6c5f3754ee46c",
+    "libavformat/bink.c": "f2117be132947f65ffc71fcb5d8f44f4548012574b8f7833d15b2dda2983341a"
+  }
+}

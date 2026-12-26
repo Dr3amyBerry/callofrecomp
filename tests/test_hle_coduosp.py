@@ -8,14 +8,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/recomp"))
 import hle  # noqa: E402
-from hle import codsp, coduosp  # noqa: E402
+from hle import codsp, coduosp, cull  # noqa: E402
 
 
 class MovedBodies(unittest.TestCase):
     def test_no_cod1_address_is_left(self):
         """Every constant inside the image is a kept literal or lies in the unit's code or in UO's data."""
+        culls = {u.lo for u in cull.UNITS_UO}  # written for UO: checked by VisibilityBodies
         for lo, unit in hle.registry("coduosp").items():
-            for f in unit.functions:
+            for f in () if lo in culls else unit.functions:
                 lo = lo if f.entry - lo < 0x400 else 0x50d150  # the weighted loop, also inside 0x50c670
                 self.assertTrue(lo <= f.entry < lo + 0x400, hex(f.entry))
                 for a in re.findall(r"\b0x([0-9a-fA-F]+)u?\b", f.body + f.support + f.test_setup):
@@ -44,6 +45,29 @@ class MovedBodies(unittest.TestCase):
         for lo in hle.registry("coduosp"):
             self.assertIn(f"{lo:x}", listed)
         self.assertTrue(dataclasses.is_dataclass(coduosp.XFORM_POINT_NORMAL))
+
+
+class VisibilityBodies(unittest.TestCase):
+    """cull.py: one body for both games, written with United Offensive's code addresses."""
+    CODE = re.compile(r"\b0x([0-9a-f]{6})(?=u?\b)")
+
+    def named(self, units):
+        return [int(a, 16) for u in units for f in u.functions for a in self.CODE.findall(f.body)]
+
+    def test_each_game_names_only_its_own_code(self):
+        uo, sp = self.named(cull.UNITS_UO), self.named(cull.UNITS_SP)
+        self.assertEqual([cull._SP_CODE[a] for a in uo], sp)
+        self.assertFalse(set(uo) & set(sp))
+        self.assertEqual(len(set(cull._SP_CODE.values())), len(cull._SP_CODE))
+        self.assertEqual({u.lo for u in cull.UNITS_SP}, {0x4d8420, 0x4d8280, 0x4d94c0})
+        self.assertEqual({u.lo for u in cull.UNITS_UO}, {0x4e3670, 0x4e34d0, 0x4e4720})
+
+    def test_each_game_names_only_its_own_variables(self):
+        for units, own, other in (cull.UNITS_UO, cull._UO, cull._SP), (cull.UNITS_SP, cull._SP, cull._UO):
+            text = "".join(f.body + f.test_setup for u in units for f in u.functions)
+            for name in own:
+                self.assertNotIn(other[name], text)
+            self.assertNotIn("@", text)
 
 
 if __name__ == "__main__":

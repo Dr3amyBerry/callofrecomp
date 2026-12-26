@@ -256,11 +256,12 @@ class RegenerateTests(unittest.TestCase):
         self.assertNotIn('--fast-direct-calls', uo.pcode2c_args['uo_uix86'])
         # an `out` instruction: fnlevel.py cannot build it
         self.assertNotIn('49fcf0', regenerate.read_hex_list(uo.functions['coduosp']))
-        # hooks name the runtime functions of CoD 1.5, never its addresses
+        # hooks name the runtime functions of CoD 1.5 (its videos need none), never its addresses
         hooks = [a.partition('=')[2].split('=') for a in regenerate.UO_HOOKS]
         cod1 = ' '.join(regenerate.DEFAULT_PCODE2C_ARGS['codsp'])
         for address, function in hooks:
-            self.assertIn(f'={function}', cod1)
+            if function != 'codsp_ui_aspect_video':
+                self.assertIn(f'={function}', cod1)
             self.assertNotIn(address, cod1)
 
     def test_drop_code_from_removes_functions_and_instructions(self):

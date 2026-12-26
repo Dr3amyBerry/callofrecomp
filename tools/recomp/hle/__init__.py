@@ -51,7 +51,7 @@ code) and is committed; the translated units it wraps are not.
 from __future__ import annotations
 
 import importlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Ghidra x86 register space offsets.
 REG = {'eax': 0x0, 'ecx': 0x4, 'edx': 0x8, 'ebx': 0xc, 'esp': 0x10, 'ebp': 0x14, 'esi': 0x18, 'edi': 0x1c}
@@ -223,7 +223,31 @@ def callsite_copy(ident, unit, f):
                   '#endif']
 
 
-def apply(unit_lines, unit_entries, ident, unit):
+def _calls(ident, body, calls, stubs):
+    """HLE_CALL(target, ret) of a body: CALL target with the return address `ret` already pushed and
+    every register in guest_regs. The unit of `target` when units call each other (calls holds it), and
+    the body goes on only if it came back to `ret`; otherwise PC = target and the function returns: the
+    dispatcher runs the callee and resumes the translation at `ret`, as for a call that is too deep.
+    HLE_LEAVE(target): always the second way. stubs: fnlevel_diff's {call target: stub} (the test
+    module has no other callees)."""
+    import re
+
+    def leave(m):
+        t = int(m[1], 16)
+        return f'{{ PC = 0x{stubs.get(t, t):x}u; return; }}'
+
+    def one(m):
+        t, ret = int(m[1], 16), int(m[2], 16)
+        if t not in calls:
+            return leave(m)
+        name = f'{ident}_fnl_{t:x}'
+        return (f'{{ extern FNL_UNIT void {name}(uint8_t *restrict, uint8_t *restrict); PC = 0x{t:x}u; '
+                f'if (!(fnl_ucall({name}, guest_regs, guest_mem) && PC == 0x{ret:x}u)) return; }}')
+    body = re.sub(r'HLE_LEAVE\(0x([0-9a-f]+)\)', leave, body)
+    return re.sub(r'HLE_CALL\(0x([0-9a-f]+), 0x([0-9a-f]+)\)', one, body)
+
+
+def apply(unit_lines, unit_entries, ident, unit, calls=(), stubs=None):
     """(lines, HLE entries wired): the fnlevel unit text with its body behind an HLE dispatcher.
 
     unit_lines: fnlevel.build_unit's text (`#include`, then the function).
@@ -237,6 +261,9 @@ def apply(unit_lines, unit_entries, ident, unit):
     every register is in guest_regs (the unit flushes before a direct call),
     so the translated code after the call is replaced by the HLE and a
     return. Other jumps to that address stay translated.
+
+    calls: starts of the units a body may call directly (HLE_CALL, see _calls);
+    stubs: fnlevel_diff only.
     """
     import re
     name = f'{ident}_fnl_{unit.lo:x}'
@@ -253,7 +280,8 @@ def apply(unit_lines, unit_entries, ident, unit):
     for f in wired:
         fn = f'{name}_hle_{f.entry:x}'
         fns += _support(ident, f)
-        fns += _function(fn, f, 'static inline __attribute__((always_inline)) void', (),
+        g = f if f.callsite else replace(f, body=_calls(ident, f.body, calls, stubs or {}))
+        fns += _function(fn, g, 'static inline __attribute__((always_inline)) void', (),
                          f'HLE_TRANSLATED(0x{f.entry:x}u); return;')
         pat = re.compile(RESUME.format(e=f.entry))
         mark = f'PC == 0x{f.entry:x}u)'

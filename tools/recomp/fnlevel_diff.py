@@ -350,7 +350,7 @@ FNL_MAIN_ATTR int main(void) {
 def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=False, values=True,
             direct_calls=True, hle_unit=None, ref_optnone=False, units=None, unit_calls=False,
             hle_units=None, rep_fast=False, unit_abi=None, indirect_calls=False, thunk_calls=False,
-            pe=None, switch_dispatch=True, chunk_calls=False, entry_hooks=None, self_calls=False):
+            pe=None, switch_dispatch=True, chunk_calls=False, entry_hooks=None, self_calls=False, stubs=None):
     """(reference C, candidate C, unit info) for function chunk 0 of a module.
 
     hle_unit (hle.HleUnit): the candidate's unit goes through hle.apply, as in
@@ -425,7 +425,7 @@ def sources(insns, lo, chunk_size, function_entries, *, userops=None, abi_flags=
                 jump_tables=tables if switch_dispatch else None, entry_hooks=entry_hooks, self_calls=self_calls,
                 hle_resume=frozenset(hle_units[ulo].entries()) if ulo in hle_units and calls is not None else ())
             if ulo in hle_units:
-                unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo])
+                unit, wired = hle.apply(unit, ue, 'can', hle_units[ulo], calls or (), stubs)
                 uinfo['hle_entries'] = [f'{e:x}' for e in wired]
             by_chunk.setdefault(chunk_of[ulo], []).append((unit, ue, ulo, None))
             infos[ulo] = uinfo
@@ -537,6 +537,14 @@ STUB_BASE = 0x7f000000
 THUNK_BASE, NTHUNKS = 0x3ff00000, 5
 
 
+def call_stubs(fns):
+    """{direct call target outside the functions `fns`: address of its stub (real_module)}."""
+    merged = {x[0]: x for f in fns for x in f}
+    return {t: STUB_BASE + 16 * i for i, t in enumerate(sorted(
+        {ins[0][1] for _, _, ops in merged.values() for mn, _, ins in ops
+         if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] not in merged}))}
+
+
 def real_module(insns, funcs, lo, fn, *, abi_flags, callees=None):
     """The guest function `fn` (fnlevel.function_insns) plus one stub per direct call target.
 
@@ -551,9 +559,8 @@ def real_module(insns, funcs, lo, fn, *, abi_flags, callees=None):
     fns = [fn] + [callees[t] for t in sorted(callees or {})]
     merged = sorted({x[0]: x for f in fns for x in f}.values())
     inside = {x[0] for x in merged}
-    targets = sorted({ins[0][1] for _, _, ops in merged for mn, _, ins in ops
-                      if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] not in inside})
-    stub = {t: STUB_BASE + 16 * i for i, t in enumerate(targets)}
+    stub = call_stubs(fns)
+    targets = list(stub)
     out = [(a, n, [(mn, o, [('m', stub[ins[0][1]], ins[0][2])] + list(ins[1:])
                     if mn == 'CALL' and ins[0][0] != 'c' and ins[0][1] in stub else ins)
                    for mn, o, ins in ops]) for a, n, ops in merged]
@@ -648,7 +655,7 @@ def verify_one(fn, funcs, lo, userops, *, trials=300, seed=1, abi_flags=False, c
                                           rep_fast=rep_fast, indirect_calls=indirect_calls,
                                           thunk_calls=thunk_calls, pe=pe, switch_dispatch=switch_dispatch,
                                           unit_abi=unit_abi, chunk_calls=chunk_calls, entry_hooks=entry_hooks,
-                                          self_calls=self_calls)
+                                          self_calls=self_calls, stubs=call_stubs(fns.values()))
     if units is None and not chunk_size:
         rets = return_sites(mod[:size])
     else:

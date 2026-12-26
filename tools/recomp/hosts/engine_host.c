@@ -62,21 +62,11 @@ K(GetModuleHandleA) {
     return m ? m->image_base : host_dll_handle((const char *)G(A(0)));
 }
 K(One) { (void)esp; return 1; }
-// No Bink player yet: with no handle the engine skips the video.
-K(BinkOpen) { printf("bink: skipped %s\n", (const char *)G(A(0))); return 0; }
-K(BinkZero) { (void)esp; return 0; }
+extern const thunk_def bink_thunks[];  // runtime/bink_movie.c
 static const thunk_def uo_thunks[] = {
     {"KERNEL32.dll", "InterlockedExchange", k_InterlockedExchange, 8},
     {"KERNEL32.dll", "GetModuleHandleA", k_GetModuleHandleA, 4},
     {"USER32.dll", "EnumThreadWindows", k_One, 12},
-    {"binkw32.dll", "_BinkOpen@8", k_BinkOpen, 8},
-    {"binkw32.dll", "_BinkClose@4", k_BinkZero, 4},
-    {"binkw32.dll", "_BinkCopyToBuffer@28", k_BinkZero, 28},
-    {"binkw32.dll", "_BinkDoFrame@4", k_BinkZero, 4},
-    {"binkw32.dll", "_BinkNextFrame@4", k_BinkZero, 4},
-    {"binkw32.dll", "_BinkOpenMiles@4", k_BinkZero, 4},
-    {"binkw32.dll", "_BinkSetSoundOnOff@8", k_BinkZero, 8},
-    {"binkw32.dll", "_BinkSetSoundSystem@8", k_One, 8},
     {0, 0, 0, 0}};
 #undef A
 #undef K
@@ -120,6 +110,7 @@ int main(int argc, char **argv) {
     guest_init();
 #ifdef CODRECOMP_GAME_UO
     shims_register(uo_thunks);  // first: its GetModuleHandleA replaces kernel32's
+    shims_register(bink_thunks);
 #endif
     shims_register(files_thunks);
     shims_register(kernel32_thunks);

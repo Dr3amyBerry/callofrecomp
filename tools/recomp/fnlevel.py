@@ -1656,9 +1656,10 @@ def load_module(pcode, pe_path, rounding=()):
     return insns, userops, funcs, entries, chunk_of
 
 
-def with_hle(units, ident, registry):
+def with_hle(units, ident, registry, calls=()):
     """units_for(...) with the units of `registry` ({lo: hle.HleUnit}) passed through hle.apply.
 
+    calls: units a hand-written body may call directly (--unit-calls).
     A unit that holds an HLE entry registered only for another unit would run the
     plain translation there without a word (0x507b80, when it became a unit of its
     own next to 0x5070e0), so it is refused."""
@@ -1669,7 +1670,7 @@ def with_hle(units, ident, registry):
             raise SystemExit(f'{lo:x}: holds HLE entries registered for other units only: '
                              f'{", ".join(f"{e:x}" for e in sorted(lost))} (add a HleUnit to tools/recomp/hle/{ident}.py)')
         if lo in registry:
-            unit, wired = hle.apply(unit, unit_entries, ident, registry[lo])
+            unit, wired = hle.apply(unit, unit_entries, ident, registry[lo], calls)
             info = dict(info, hle_entries=[f'{e:x}' for e in wired])
         yield lo, (unit, unit_entries, info)
 
@@ -1873,7 +1874,7 @@ def main():
         if table:
             out += table
         for lo, (unit, _, info) in with_hle(units_for(insns, userops, funcs, entries, chunk_of, ident, los,
-                                                     bodies, static=False, **kw), ident, registry):
+                                                     bodies, static=False, **kw), ident, registry, kw.get('unit_calls') or ()):
             out += unit
             print(info)
         args.out.write_text('\n'.join(out) + '\n')
@@ -1897,7 +1898,8 @@ def main():
                     present.add(int(m[1], 16))
     by_chunk, infos = {}, {}
     for lo, (unit, unit_entries, info) in with_hle(units_for(insns, userops, funcs, entries, chunk_of, ident,
-                                                            los, bodies, jobs=args.jobs, **kw), ident, registry):
+                                                            los, bodies, jobs=args.jobs, **kw), ident, registry,
+                                             kw.get('unit_calls') or ()):
         ci = chunk_of[lo]
         if ci not in part_of:
             raise SystemExit(f'{lo:x}: chunk {ci} has no fast translation; regenerate with '

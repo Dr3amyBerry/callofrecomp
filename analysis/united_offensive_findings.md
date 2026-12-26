@@ -9,11 +9,31 @@ Archivos y huellas: [`baselines/uo_sp_pc_1_51.json`](baselines/uo_sp_pc_1_51.jso
 - **CRT 7.1:** `GetModuleHandleA("kernel32.dll")` tiene que devolver un módulo. Si devuelve 0, el arranque salta por punteros nulos (0x52BC4D). `FlsAlloc` y compañía pueden faltar: el CRT cae a `Tls*`.
 - **Funciones que solo se alcanzan por puntero:** `code_entries` del baseline (Ghidra no las declara).
 - **Cursor del menú:** 0x401E6D90/94, limitado a 640×480 por 0x4000CA60 (en CoD 1, 0x401C0470/74).
-- **Vídeos:** `_BinkOpen@8` se llama en 0x407DEA. Con resultado 0, el motor escribe «ROQSize<=0» y sigue sin vídeo.
+- **Vídeos:** `_BinkOpen@8(mem, 0x04080000)` se llama en 0x407DEA con el `.bik` entero ya en memoria. El motor lee de la estructura BINK `Width` (+0), `Height` (+4), `Frames` (+8) y `FrameNum` (+0xC, desde 1), y cierra cuando `FrameNum == Frames`. `_BinkCopyToBuffer@28(bink, 0x57e740, 0x800, 0x200, 0, 0, 6)` pide RGBA. Los 7 archivos son BIKi de 512×512, 29,97 fps, audio DCT estéreo.
+- **Dibujo del vídeo (0x408120):** en pantallas más anchas que 4:3 el motor deja en cola un cuadro negro (0x41168C) que acabaría encima del vídeo. `codsp_ui_aspect_video` vacía antes la cola y centra el vídeo en 4:3. En el vídeo de fin de campaña el último lote es el botón «Ir al informe» y debe quedar encima.
+- **Archivos sueltos:** no sustituyen a los de los `.pk3`; un `zz_*.pk3` en `uo/` del perfil, sí.
 - **Cielo (0x4E6E20):** el `switch` de 0x4E6F33 (tabla 0x4E7354, 4 casos) no lo resuelve Ghidra; sus casos van en `code_entries`. Los vértices del cielo viven en un búfer (0x26B88C0: tipo en +4, puntero en +8).
 - Todo lo que falta por exportar lo encuentra `tools/recomp/code_gaps.py` (casos de `switch` y funciones a las que solo se llega por puntero).
 
-## Estado (2026-12-25)
+## Estado (2026-12-26)
+
+- **Vídeos (PC):** `runtime/bink_movie.c` con el decodificador reducido de FFmpeg (`third_party/bink`). 11.396 fotogramas de los 7 vídeos idénticos a FFmpeg y audio con error ≤ 1,2e-6; 800 archivos dañados sin errores de memoria (`tests/bink_decode_fuzz.c`). Se ven el de arranque, los de `+cinematic` y los de fin de campaña, con su botón para saltar. Sin comprobar en el teléfono.
+- **Paso de una misión a la siguiente (PC):** campaña encadenada entera, de `bastogne1` a los créditos, con las 13 misiones y los 3 mapas de vídeo, sin `FATAL`. Cada misión se dio por cumplida a los 12 s con un script de prueba, así que no comprueba los objetivos. Sin comprobar en el teléfono.
+- **Visibilidad:** nodos, superficies y modelos estáticos (0x4E3670, 0x4E34D0, 0x4E4720) con HLE (`hle/cull.py`). 60 de 60 imágenes idénticas en cada una de las 13 misiones. Sin medir en el teléfono.
+- **Unidades:** barrido de todo `CoDUOSP.exe`: 3.534 de 3.563 funciones aceptadas, 0 discrepancias (`fnlevel_all_coduosp*.txt`).
+- **TECNO, cámara girando y modo dios** (antes del HLE de visibilidad; una pasada por misión, mediana / p10 de FPS):
+
+  | Misión | FPS | p10 | Misión | FPS | p10 |
+  | --- | --- | --- | --- | --- | --- |
+  | `sicily1` | 45,5 | 31,8 | `noville` | 53,7 | 44,5 |
+  | `sicily2` | 60 | 58 | `trenches` | 59,3 | 54,5 |
+  | `bomber` | 60 | 58,8 | `ponyri` | 57,3 | 50,9 |
+  | `trainbridge` | 60 | 59,9 | `kursk` | 60 | 58,8 |
+  | `bastogne1` | 59,9 | 58,8 | `kharkov1` | 48,6 | 39,5 |
+  | `bastogne2` | 52,0 | 42,9 | `kharkov2` | 60 | 59,6 |
+  | `foy` | 52,5 | 43,2 | | | |
+
+## Primer estado (2026-12-25, sin optimizar)
 
 - **PC:** menú principal, y las 13 misiones cargan y entran a jugar (unos 25 s cada una, `+devmap`, sin cierres), con la traducción general (`FAST`, sin unidades `fnlevel`, HLE ni ganchos 2D).
 - **TECNO CK6n:** APK de prueba aparte (`org.callofrecomp.uo`, sin publicar), misma traducción que en PC. Las 13 misiones cargan y entran a jugar sin `FATAL`. Una pasada por misión, 30 s al empezar, calidad «Equilibrada», cámara quieta (mediana de FPS / ms de CPU):
@@ -30,5 +50,5 @@ Archivos y huellas: [`baselines/uo_sp_pc_1_51.json`](baselines/uo_sp_pc_1_51.jso
 
   En `kharkov1` el jugador quieto muere antes de acabar la medida, así que su cifra es orientativa.
 - **Quién recibe las teclas** (`cls.keyCatchers`): 0x4842104 (CoD 1: 0x1439264).
-- **Sin comprobar:** progresión, guardar y cargar, cambios de nivel, y una posible mancha de hojas en `trainbridge`. `foy` avisa de «Cannot precache» en dos modelos.
-- **Falta:** vídeos Bink, 2D sin estirar, redondeo de `floor`/`ceil`, unidades `fnlevel` y HLE, y el soporte en la app (importar `uo/` y elegir juego).
+- **Sin comprobar:** progresión real (cumplir los objetivos), guardar y cargar, y una posible mancha de hojas en `trainbridge`. `foy` avisa de «Cannot precache» en dos modelos.
+- **Falta:** vídeos y paso de misión en el teléfono, y subir `sicily1`, `kharkov1`, `bastogne2`, `foy` y `noville` a 60 FPS.

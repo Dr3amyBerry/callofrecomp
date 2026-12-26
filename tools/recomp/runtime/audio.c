@@ -216,6 +216,58 @@ static __attribute__((unused)) void mix_voice_span(sample *s, float *output, uin
 #define mix_voice mix_voice_scalar
 #endif
 
+// Soundtrack of the video being played: float stereo ring written by the engine
+// thread, read here with linear interpolation. An underrun is silence and does
+// not move the clock.
+#define MOVIE_RING (1u << 18)
+static struct { const void *owner; float *ring; uint32_t rate, channels; uint64_t written; double read; } movie;
+static void mix_movie(float *output, uint32_t frames, uint32_t rate) {
+    if (!movie.ring) return;
+    const double step = (double)movie.rate / rate;
+    for (uint32_t f = 0; f < frames; f++) {
+        const uint64_t at = (uint64_t)movie.read;
+        if (at + 1 >= movie.written) return;
+        const float t = (float)(movie.read - (double)at);
+        const float *a = movie.ring + 2 * (at % MOVIE_RING), *b = movie.ring + 2 * ((at + 1) % MOVIE_RING);
+        output[2 * f] += a[0] + (b[0] - a[0]) * t;
+        output[2 * f + 1] += a[1] + (b[1] - a[1]) * t;
+        movie.read += step;
+    }
+}
+void audio_movie_open(const void *owner, uint32_t rate, uint32_t channels) {
+    float *ring = calloc(MOVIE_RING, 2 * sizeof(float)), *old;
+    lock();
+    old = movie.ring;
+    memset(&movie, 0, sizeof movie);
+    if (ring) { movie.owner = owner; movie.ring = ring; movie.rate = rate; movie.channels = channels; }
+    unlock();
+    free(old);
+}
+void audio_movie_push(const void *owner, const float *samples, uint32_t frames) {
+    if (movie.owner != owner || !movie.ring) return;
+    lock();
+    for (uint32_t i = 0; i < frames && movie.written - (uint64_t)movie.read < MOVIE_RING - 2; i++) {
+        float *to = movie.ring + 2 * (movie.written++ % MOVIE_RING);
+        to[0] = samples[i * movie.channels]; to[1] = samples[i * movie.channels + movie.channels - 1];
+    }
+    unlock();
+}
+void audio_movie_close(const void *owner) {
+    if (movie.owner != owner) return;
+    lock();
+    float *old = movie.ring;
+    memset(&movie, 0, sizeof movie);
+    unlock();
+    free(old);
+}
+double audio_movie_seconds(const void *owner) {
+    if (movie.owner != owner || !movie.rate || !device) return 0;
+    lock();
+    const double seconds = movie.read / movie.rate;
+    unlock();
+    return seconds;
+}
+
 void audio_mix(float *output, uint32_t frames, uint32_t rate) {
     memset(output, 0, (size_t)frames * 2 * sizeof(float));
     if (!rate) return;
@@ -224,6 +276,7 @@ void audio_mix(float *output, uint32_t frames, uint32_t rate) {
         if (!s->allocated || s->playing != 4) continue;
         mix_voice(s, output, frames, rate);
     }
+    mix_movie(output, frames, rate);
     for (uint32_t i = 0; i < frames * 2; i++) {
         if (output[i] > 1) output[i] = 1;
         if (output[i] < -1) output[i] = -1;

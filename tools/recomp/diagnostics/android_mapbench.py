@@ -45,6 +45,7 @@ class Bench:
         self.load = ''
         self.scene_profile: Path | None = None
         self.spin = False
+        self.god = False
         self.package, self.game, self.install = PACKAGE, 'cod1', True
 
     @property
@@ -123,10 +124,12 @@ class Bench:
         # Startup tokens (console-free): optional spin binding, then the map or save.
         # A binding that does not start with '+' sends nothing on key-up, so
         # "vstr spin" leaves +right active (CoD 1 has no alias).
-        self.write('main/bench.cfg', 'set spin "+right"'+chr(10)+'bind F5 "vstr spin"'+chr(10) if self.spin else '')
+        binds = (['set spin "+right"', 'bind F5 "vstr spin"'] if self.spin else []) \
+            + (['bind F7 "god"'] if self.god else [])
+        self.write('main/bench.cfg', ''.join(line + '\n' for line in binds))
         # A save is loaded through the menu (the loadgame command misreads the map
         # name in this build); a map comes from +devmap.
-        self.write('bench_args', ('+exec bench.cfg ' if self.spin else '')
+        self.write('bench_args', ('+exec bench.cfg ' if binds else '')
                    + ('' if self.load else f'+devmap {game_map}'))
         self.adb('shell', 'am', 'start', '-W', '-n', self.package + '/org.callofrecomp.LauncherActivity',
                  '--es', 'game', self.game)
@@ -150,6 +153,9 @@ class Bench:
         time.sleep(15)
         self.adb('shell', 'input', 'tap', '1190', '1010')
         time.sleep(3)
+        if self.god:
+            self.adb('shell', 'input', 'keyevent', 'KEYCODE_F7')  # +devmap allows cheats
+            time.sleep(1)
         if self.spin:
             self.adb('shell', 'input', 'keyevent', 'KEYCODE_F5')  # turn continuously while measuring
         start = len(FRAME.findall(self.log()))
@@ -193,12 +199,14 @@ def main(argv=None) -> int:
     p.add_argument('--load', default='', help='load this save (console loadgame) instead of devmap')
     p.add_argument('--scene-profile', type=Path, help='fixture dir whose profile/ is pushed before each run')
     p.add_argument('--spin', action='store_true', help='turn the camera continuously while measuring')
+    p.add_argument('--god', action='store_true', help='the player cannot die (cheat, map runs only)')
     p.add_argument('apks', nargs='+', help='APK, or APK@LIBGL_KEY=V,LIBGL_KEY=V for a gl4es variant')
     a = p.parse_args(argv)
     a.out.mkdir(parents=True, exist_ok=True)
     bench = Bench(a.serial, a.out)
     bench.simpleperf = a.simpleperf
     bench.load, bench.scene_profile, bench.spin = a.load, a.scene_profile, a.spin
+    bench.god = a.god
     bench.game, bench.package = a.game, a.package
     results = []
     for i, item in enumerate(a.apks):

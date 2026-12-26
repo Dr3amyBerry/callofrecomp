@@ -12,6 +12,7 @@ import dataclasses
 import re
 
 from . import HleUnit
+from . import cull
 from . import codsp, codsp_anim
 
 IMAGE = range(0x400000, 0x1c00000)  # CoDSP.exe in memory: constants here are addresses unless kept
@@ -129,6 +130,7 @@ HLE_RET(0u);""")),
                          ('0x2250', '0x2254'), ('esp + 0x28u', 'esp + 0x24u'), ('s + 0x1cu', 's + 0x18u')))
 
 UNITS = [
+    *cull.UNITS_UO,
     unit(0x50b790, XFORM_POINT_NORMAL),
     unit(0x50c580, RIGID_VERTICES_TAIL),
     unit(0x50d150, WEIGHTED_VERTICES_TAIL),
