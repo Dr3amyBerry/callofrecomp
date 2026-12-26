@@ -10,3 +10,11 @@ Archivos y huellas: [`baselines/uo_sp_pc_1_51.json`](baselines/uo_sp_pc_1_51.jso
 - **Funciones que solo se alcanzan por puntero:** `code_entries` del baseline (Ghidra no las declara).
 - **Cursor del menú:** 0x401E6D90/94, limitado a 640×480 por 0x4000CA60 (en CoD 1, 0x401C0470/74).
 - **Vídeos:** `_BinkOpen@8` se llama en 0x407DEA. Con resultado 0, el motor escribe «ROQSize<=0» y sigue sin vídeo.
+- **Cielo (0x4E6E20):** el `switch` de 0x4E6F33 (tabla 0x4E7354, 4 casos) no lo resuelve Ghidra; sus casos van en `code_entries`. Los vértices del cielo viven en un búfer (0x26B88C0: tipo en +4, puntero en +8).
+- Todo lo que falta por exportar lo encuentra `tools/recomp/code_gaps.py` (casos de `switch` y funciones a las que solo se llega por puntero).
+
+## Estado (2026-12-25)
+
+- **PC:** menú principal, y las 13 misiones cargan y entran a jugar (unos 25 s cada una, `+devmap`, sin cierres), con la traducción general (`FAST`, sin unidades `fnlevel`, HLE ni ganchos 2D).
+- **Sin comprobar:** progresión, guardar y cargar, cambios de nivel, y una posible mancha de hojas en `trainbridge`. `foy` avisa de «Cannot precache» en dos modelos.
+- **Falta:** vídeos Bink, 2D sin estirar, redondeo de `floor`/`ceil`, unidades `fnlevel` y HLE, y el soporte en la app (importar `uo/` y elegir juego).
