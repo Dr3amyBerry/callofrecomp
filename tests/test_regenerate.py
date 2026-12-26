@@ -13,12 +13,13 @@ class RegenerateTests(unittest.TestCase):
     def test_modules_match_published_part_layout(self):
         self.assertEqual({k: v[1] for k, v in regenerate.MODULES.items()},
                          {"codsp": 12, "gamex86": 8, "cgamex86": 4, "uix86": 1})
-        self.assertEqual(regenerate.MODULES["codsp"][3], 333209)
+        self.assertEqual(regenerate.MODULES["codsp"][3], 333220)
 
     def test_export_arguments_come_from_verified_entries(self):
         codsp = regenerate.export_arguments("analysis/recomp_verified_code_entries.json")
         self.assertIn("--discover-data-code-pointers", codsp)
         self.assertEqual(codsp[codsp.index("0x004DC14B") - 1], "--code-entry")
+        self.assertIn("0x0040DDD0", codsp)  # snd_restart
         game = regenerate.export_arguments("analysis/recomp_verified_game_entries.json")
         self.assertEqual(game, ["--discover-data-code-pointers", "--code-entry", "0x20035480"])
         self.assertEqual(regenerate.export_arguments(None), ["--discover-data-code-pointers"])

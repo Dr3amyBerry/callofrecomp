@@ -1,0 +1,27 @@
+{
+  "binary": "cgamex86.dll",
+  "sha256": "6e51c61f3780654cbaecdef149810ccf3ab665aaeafa5ae75a13f714abc0f29b",
+  "entries": [
+    {
+      "address": "0x3001A860",
+      "instruction": "RET",
+      "callback_assignment": "0x3001ACE3",
+      "confidence": "observed",
+      "reason": "Original instruction stores this return-only callback in a static table. Found by tools/recomp/code_gaps.py."
+    },
+    {
+      "address": "0x3001E450",
+      "instruction": "RET",
+      "callback_assignment": "0x3001AC75",
+      "confidence": "observed",
+      "reason": "Original instruction stores this return-only callback in a static table. Found by tools/recomp/code_gaps.py."
+    }
+  ],
+  "export_arguments": [
+    "--discover-data-code-pointers",
+    "--code-entry",
+    "0x3001A860",
+    "--code-entry",
+    "0x3001E450"
+  ]
+}

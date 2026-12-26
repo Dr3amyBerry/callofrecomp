@@ -28,10 +28,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # name, PE file, generated-C parts, verified entries (export arguments), instructions in the last build
 MODULES = {
-    'codsp': ('CoDSP.exe', 12, 'analysis/recomp_verified_code_entries.json', 333209),
+    'codsp': ('CoDSP.exe', 12, 'analysis/recomp_verified_code_entries.json', 333220),
     'gamex86': ('gamex86.dll', 8, 'analysis/recomp_verified_game_entries.json', 144114),
-    'cgamex86': ('cgamex86.dll', 4, None, 81941),
-    'uix86': ('uix86.dll', 1, None, 40507),
+    'cgamex86': ('cgamex86.dll', 4, 'analysis/recomp_verified_cgame_entries.json', 81943),
+    'uix86': ('uix86.dll', 1, 'analysis/recomp_verified_ui_entries.json', 40508),
 }
 DEFAULT_EXPORT_ARGS = ['--discover-data-code-pointers']
 

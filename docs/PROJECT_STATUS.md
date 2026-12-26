@@ -22,6 +22,11 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
+## En `main`, después de la 0.2.8
+
+- **Cierre al reiniciar el sonido** (presente en la 0.2.8 y anteriores): `snd_restart`, que el menú de opciones de sonido lanza al aplicar, terminaba en `FATAL pc=0040ddd0: no recompiled code at this address`. Faltaban por exportar 6 funciones a las que solo se llega por puntero (3 en `CoDSP.exe`, 2 en `cgamex86`, 1 en `uix86`); las encontró `tools/recomp/code_gaps.py`. El p-code gana 14 instrucciones y ninguna de las anteriores cambia.
+- Comprobado en PC: `+snd_restart` reinicia el sonido y el juego sigue; entrenamiento, zona pesada y Stalingrado dan imagen y audio idénticos a la 0.2.8 (2.500 frames deterministas por escena). En el teléfono todavía no se ha probado.
+
 ## Versión 0.2.8 (2026-12-25)
 
 - Actualización comprobada en el TECNO: 0.2.7 oficial → 0.2.8 encima, `files/profile/main` idéntico (SHA) tras instalar; misma clave.

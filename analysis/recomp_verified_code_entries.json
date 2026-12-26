@@ -103,6 +103,27 @@
       "callback_assignment": "0x00514C8B",
       "confidence": "observed",
       "reason": "Original instruction at 0x00514C8B stores this return-only callback (MOV dword [EBX], 0x514450); it runs right after G_SaveGame. Missing translation aborted a manual save on the TECNO (FATAL pc=00514450, 2026-12-20). Bytes verified: C3 followed by NOP padding up to 0x00514460."
+    },
+    {
+      "address": "0x0040DDD0",
+      "instruction": "MOV EAX, [0x014E441C]",
+      "callback_assignment": "PUSH at 0x0040F0F8",
+      "confidence": "observed",
+      "reason": "Handler of the console command snd_restart (Cmd_AddCommand at 0x0040F0F3..). Run by the sound options; without it the engine stops with \"no recompiled code at this address\". Found by tools/recomp/code_gaps.py."
+    },
+    {
+      "address": "0x0040E620",
+      "instruction": "RET",
+      "callback_assignment": "PUSH at 0x0040F194",
+      "confidence": "observed",
+      "reason": "Return-only handler of the console command registered at 0x0040F19E. Found by tools/recomp/code_gaps.py."
+    },
+    {
+      "address": "0x00511910",
+      "instruction": "RET",
+      "callback_assignment": "0x00511934",
+      "confidence": "observed",
+      "reason": "Return-only callback stored by the original instruction in a table allocated at run time. Found by tools/recomp/code_gaps.py."
     }
   ],
   "export_arguments": [
@@ -134,6 +155,12 @@
     "--code-entry",
     "0x004DC14B",
     "--code-entry",
-    "0x00514450"
+    "0x00514450",
+    "--code-entry",
+    "0x0040DDD0",
+    "--code-entry",
+    "0x0040E620",
+    "--code-entry",
+    "0x00511910"
   ]
 }

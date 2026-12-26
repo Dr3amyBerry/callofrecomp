@@ -1,0 +1,18 @@
+{
+  "binary": "uix86.dll",
+  "sha256": "dd0738043c287a923357afe53bf2084fda8dd121ece20fcd57828bf5d8c68a4e",
+  "entries": [
+    {
+      "address": "0x4000B9D0",
+      "instruction": "RET",
+      "callback_assignment": "0x4000C3F8",
+      "confidence": "observed",
+      "reason": "Original instruction stores this return-only callback in a static table. Found by tools/recomp/code_gaps.py."
+    }
+  ],
+  "export_arguments": [
+    "--discover-data-code-pointers",
+    "--code-entry",
+    "0x4000B9D0"
+  ]
+}
