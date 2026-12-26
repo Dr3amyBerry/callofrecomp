@@ -40,6 +40,8 @@ FASTPATH_PATCHES = {
     # of making the driver copy the client vertices again. Without the runtime
     # half nothing is declared and every draw takes the original path.
     'static-cache-vbo': ('src/gl/buffers.c', 'src/gl/buffers.h', 'src/gl/fpe.c'),
+    # last: appended to fpe.c after every other change
+    'warm-programs': 'src/gl/fpe.c',
 }
 
 

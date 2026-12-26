@@ -1,3 +1,4 @@
 # Patches are applied with git apply and must keep LF on Windows checkouts.
 *.patch text eol=lf
 *.diff text eol=lf
+*.bin binary

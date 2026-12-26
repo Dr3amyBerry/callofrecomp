@@ -35,9 +35,38 @@ extern void gl4es_cr_flushPSA(void) __attribute__((weak));
 void smc_vbo_frame(uint64_t now_ms);
 static void shader_archive_write(void *unused) { (void)unused; if (gl4es_cr_flushPSA) gl4es_cr_flushPSA(); }
 static void shader_archive_flush(void) { gl_mt_run(shader_archive_write, NULL); }
+/* Programs of every effect seen so far on the test phones (archive keys, 351
+ * bytes each: no game data and the same on every GPU), built when a map starts
+ * loading instead of in the first frames that need them. */
+extern int gl4es_cr_warm_program(const void *key, int size) __attribute__((weak));
+static const unsigned char shader_states[] = {
+#embed "shader_states.bin"
+};
+enum { SHADER_STATE_SIZE = 351, SHADER_STATES = sizeof shader_states / SHADER_STATE_SIZE };
+static _Atomic int shader_permille = -1;  // -1: not preparing
+int window_shader_permille(void) { return atomic_load(&shader_permille); }
+static void shader_warm_one(void *arg) {
+    int *i = arg;
+    *i = gl4es_cr_warm_program(shader_states + *i * SHADER_STATE_SIZE, SHADER_STATE_SIZE);
+}
+static void shader_warm(void) {
+    if (!gl4es_cr_warm_program) return;
+    uint64_t start = SDL_GetTicks64();
+    int made = 0;
+    for (int i = 0; i < SHADER_STATES; i++) {
+        int r = i;
+        gl_mt_run(shader_warm_one, &r);
+        if (r < 0) break;
+        if (r) made++;
+        if (made) atomic_store(&shader_permille, (i + 1) * 1000 / SHADER_STATES);
+    }
+    atomic_store(&shader_permille, -1);
+    if (made) { printf("shaders: %d of %d prepared in %llu ms\n", made, SHADER_STATES, (unsigned long long)(SDL_GetTicks64() - start)); shader_archive_flush(); }
+}
 static unsigned shader_new(void) { return &gl4es_cr_fpe_new ? gl4es_cr_fpe_new : 0; }
 static unsigned shader_psa_hits(void) { return &gl4es_cr_psa_hits ? gl4es_cr_psa_hits : 0; }
 #else
+static void shader_warm(void) {}
 static void shader_archive_flush(void) {}
 static unsigned shader_new(void) { return 0; }
 static unsigned shader_psa_hits(void) { return 0; }
@@ -120,6 +149,7 @@ static void load_progress_update(void) {
         load_start_ms = load_trace_last_ms = SDL_GetTicks64();
         load_tracing = getenv("CODRECOMP_FRAME_STATS") != NULL;
         if (load_tracing) printf("loadtrace: start map=%s\n", load_status.map);
+        shader_warm();
     }
     if (load_tracing && atomic_load_explicit(&load_status.map_done, memory_order_acquire)) {
         printf("loadtrace: end map=%s ms=%llu kb=%llu\n", load_status.map,

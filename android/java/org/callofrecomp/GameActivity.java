@@ -46,6 +46,9 @@ public final class GameActivity extends SDLActivity {
     private int loadingPhase = -1;
     public static native int nativeLoadState();
     public static native int nativeLoadKb();
+    public static native int nativeShaderPermille();
+    /** This load began by preparing effects: they take the first 30 % of the bar. */
+    private boolean shadersInBar;
     public static native String nativeLoadMap();
     private ProgressBar loadingBar;
     public static native int nativeFps();
@@ -66,7 +69,7 @@ public final class GameActivity extends SDLActivity {
             // A loading screen counts as a menu: no touch controls behind it.
             if (controls != null) controls.menuState(phase != 0 || menuActive());
             if (phase != loadingPhase) {
-                loadingPhase = phase;
+                loadingPhase = phase; shadersInBar = false;
                 loading.setVisibility(phase == 0 ? View.GONE : View.VISIBLE);
                 String[] messages = {"", UiText.t("Preparando el motor…", "Starting the engine…"),
                     UiText.t("Leyendo archivos del juego…", "Reading game files…"),
@@ -88,6 +91,15 @@ public final class GameActivity extends SDLActivity {
         if (phase == 5) {
             int kb = nativeLoadKb();
             if (kb >= 0) { map = nativeLoadMap(); permille = LoadProfiles.permille(map, kb); showMissionIntro(map); }
+            int shaders = nativeShaderPermille();
+            if (shaders >= 0) {
+                if (!shadersInBar) loadingText.setText(UiText.t("Preparando los efectos…", "Preparing the effects…"));
+                shadersInBar = true;
+                permille = shaders * 3 / 10;
+            } else if (shadersInBar) {
+                loadingText.setText(UiText.t("Cargando la misión…", "Loading the mission…"));
+                if (permille >= 0) permille = 300 + permille * 7 / 10;
+            }
         }
         if (permille < 0) {
             if (!loadingBar.isIndeterminate()) loadingBar.setIndeterminate(true);

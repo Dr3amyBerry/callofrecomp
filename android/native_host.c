@@ -47,6 +47,11 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadState(
 /* Loading bar: KB read by the current map load (-1 when no map is loading)
  * and the map's name, both from runtime/window.c. */
 extern int window_load_kb(void);
+extern int window_shader_permille(void);
+JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeShaderPermille(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return window_shader_permille();
+}
 extern const char *window_load_map(void);
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadKb(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;

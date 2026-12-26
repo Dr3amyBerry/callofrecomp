@@ -1,0 +1,26 @@
+diff --git a/src/gl/fpe.c b/src/gl/fpe.c
+--- a/src/gl/fpe.c
++++ b/src/gl/fpe.c
+@@ -2401,4 +2401,22 @@
+         return 1;
+     }
+     return 0;
+ }
++
++// CallofRecomp: build the program of a known fixed-pipeline state ahead of its
++// first draw (host loading screen). The state is an archive key (fpe_state_t).
++// Returns 1 if it was missing, 0 if already there, -1 if the format changed.
++__attribute__((visibility("default"))) int gl4es_cr_warm_program(const void *key, int size)
++{
++    if(size!=(int)sizeof(fpe_state_t) || !glstate || !glstate->fpe_state) return -1;
++    fpe_state_t raw, state;
++    memcpy(&state, key, sizeof(state));
++    fpe_fpe_t *fpe = glstate->fpe;
++    if(fpe_GetCache(glstate->fpe_cache, &state, 1)->glprogram) return 0;
++    memcpy(&raw, glstate->fpe_state, sizeof(raw));
++    memcpy(glstate->fpe_state, &state, sizeof(state));
++    fpe_program(state.point);
++    memcpy(glstate->fpe_state, &raw, sizeof(raw));
++    glstate->fpe = fpe;
++    return 1;
++}
