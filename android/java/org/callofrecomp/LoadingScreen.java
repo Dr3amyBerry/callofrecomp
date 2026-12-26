@@ -22,6 +22,8 @@ import android.widget.TextView;
  * centre. GameActivity sets the phase text, the bar and the percentage.
  */
 final class LoadingScreen extends FrameLayout {
+    /** Package of the resource table: stays the same when the APK is built with another app id. */
+    static final String RESOURCES = "org.callofrecomp";
     static final int ACCENT = Color.rgb(201, 180, 110);      // khaki
     private static final int TEXT = Color.rgb(232, 226, 204);
     private static final int MUTED = Color.rgb(184, 176, 138);
@@ -47,7 +49,7 @@ final class LoadingScreen extends FrameLayout {
         column.setOrientation(LinearLayout.VERTICAL);
         column.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        int markId = getResources().getIdentifier("ic_launcher_foreground", "drawable", context.getPackageName());
+        int markId = getResources().getIdentifier("ic_launcher_foreground", "drawable", RESOURCES);
         if (markId != 0) {
             ImageView mark = new ImageView(context);
             mark.setImageResource(markId);

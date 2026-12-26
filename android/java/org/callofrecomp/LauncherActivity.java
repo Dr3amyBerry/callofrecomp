@@ -139,9 +139,9 @@ public final class LauncherActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL); header.setGravity(Gravity.CENTER_VERTICAL);
         ImageView mark = new ImageView(this);
-        int markId = getResources().getIdentifier("ic_launcher_foreground", "drawable", getPackageName());
+        int markId = getResources().getIdentifier("ic_launcher_foreground", "drawable", LoadingScreen.RESOURCES);
         if (markId != 0) mark.setImageResource(markId);
-        int markBgId = getResources().getIdentifier("ic_launcher_background", "drawable", getPackageName());
+        int markBgId = getResources().getIdentifier("ic_launcher_background", "drawable", LoadingScreen.RESOURCES);
         if (markBgId != 0) mark.setBackgroundResource(markBgId);
         else mark.setBackground(rounded(Color.rgb(46, 53, 36), dp(18), 0));
         mark.setOutlineProvider(new android.view.ViewOutlineProvider() {
