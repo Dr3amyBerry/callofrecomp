@@ -7,6 +7,7 @@
 #include "dispatch_index.h"
 #include "pe_loader_bounds.h"
 #include "commit_runs.h"
+#include "gl_mt.h"
 #ifdef CODRECOMP_NATIVE_X87_REGION
 #include "native_x87_bridge.h"
 #include <signal.h>
@@ -531,13 +532,18 @@ static int shim_table_count;
 void shims_register(const thunk_def *table) { shim_tables[shim_table_count++] = table; }
 
 uint32_t thunk_address(const char *dll, const char *name, thunk_fn fn, int pop) {
+    const thunk_fn direct = fn;
+    if (!strncmp(name, "gl", 2) && !strcasecmp(dll, "opengl32.dll") && gl_mt_wanted()) fn = gl_mt_call;
     for (int i = 0; i < thunk_count; i++)
         if (thunks[i].fn == fn && !strcasecmp(thunks[i].dll, dll) && !strcmp(thunks[i].name, name))
             return THUNK_BASE + 16 * i;
     if (thunk_count == THUNK_MAX) guest_fatal("too many thunks");
     thunks[thunk_count] = (thunk_slot){dll, name, fn, pop};
+    if (fn == gl_mt_call) gl_mt_bind(thunk_count, name, direct, pop);
     return THUNK_BASE + 16 * thunk_count++;
 }
+
+int gl_mt_slot_now(void) { return (int)((PC - THUNK_BASE) / 16); }
 
 static uint32_t missing_import(uint32_t esp) {
     thunk_slot *t = &thunks[(PC - THUNK_BASE) / 16];
@@ -847,7 +853,8 @@ extern void glScissor(int x, int y, int width, int height);
 extern void glClearColor(float r, float g, float b, float a);
 extern void glClear(unsigned int mask);
 static ui_aspect ui_aspect_fill_pending;  // scale > 0: this frame drew a menu backdrop
-static void ui_aspect_clear_side_bars(const ui_aspect *a) {
+static void ui_aspect_clear_bars_gl(void *arg) {
+    const ui_aspect *a = arg;
     const int bar = (int)floorf(0.5f * a->width * (1.0f - a->scale));
     if (bar <= 0) return;
     int box[4];
@@ -866,6 +873,10 @@ static void ui_aspect_clear_side_bars(const ui_aspect *a) {
     if (!scissor) glDisable(GL_SCISSOR_TEST);
     ui_aspect_fill_pending = *a;  // fill the bars with mirrored art before the swap
 }
+static void ui_aspect_clear_side_bars(const ui_aspect *a) { ui_aspect copy = *a; gl_mt_run(ui_aspect_clear_bars_gl, &copy); }
+#ifdef CODRECOMP_GAME_UO
+static void ui_aspect_no_fill(void *arg) { (void)arg; ui_aspect_fill_pending.scale = 0.0f; }
+#endif
 
 // Before the swap of a frame that drew a menu backdrop: copy the strip of the
 // 4:3 picture next to each bar and draw it mirrored into the bar, fading to
@@ -1102,7 +1113,7 @@ void codsp_ui_aspect_video(uint8_t *regs, uint8_t *mem) {
     }
 #ifdef __ANDROID__
     ui_aspect_clear_side_bars(&a);
-    ui_aspect_fill_pending.scale = 0.0f;  // black bars beside a video, not mirrored art
+    gl_mt_run(ui_aspect_no_fill, NULL);  // black bars beside a video, not mirrored art
 #endif
 }
 #endif

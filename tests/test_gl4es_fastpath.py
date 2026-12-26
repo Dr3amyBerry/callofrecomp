@@ -733,7 +733,7 @@ class FastPathAngle(unittest.TestCase):
 
     def test_static_model_cache_check_catches_missed_writes(self):
         source = self.SMC_VBO.read_text()
-        written = 'gl4es_cr_cache_written(G(smc_base + first * SMC_STRIDE), count * SMC_STRIDE);'
+        written = 'smc_written(first * SMC_STRIDE, count * SMC_STRIDE);'
         bugs = {
             'fill not reported': (written, ''),
             'half of the entry': (written, written.replace('count * SMC_STRIDE', 'count * SMC_STRIDE / 2')),

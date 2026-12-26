@@ -17,6 +17,7 @@ Empieza por aquí, en este orden:
 | [RECOMP_MEMORY](guides/RECOMP_MEMORY.md), [RECOMP_CLOCKS](guides/RECOMP_CLOCKS.md) | Memoria y relojes del runtime |
 | [AUDIO_BRIDGE](guides/AUDIO_BRIDGE.md), [LEGACY_FS_BRIDGE](guides/LEGACY_FS_BRIDGE.md), [FRAME_PACING](guides/FRAME_PACING.md) | Puentes del runtime |
 | [SYMBOL_LEDGER](guides/SYMBOL_LEDGER.md), [REFERENCE_SOURCES](guides/REFERENCE_SOURCES.md) | Símbolos identificados y fuentes de referencia |
+| [MULTITHREADING](guides/MULTITHREADING.md) | Hilo de OpenGL, opt-in: diseño, medidas y qué probar en el teléfono |
 | [MANUAL_PLAYTEST](guides/MANUAL_PLAYTEST.md) | Comprobación manual en el juego |
 
 `analysis/` guarda los hechos verificados del binario original: VM, syscalls, sistema de archivos y localización.

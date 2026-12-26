@@ -14,6 +14,7 @@
 #include "gl_thunks.h"
 #include "gl_lookup.h"
 #include "native_gl.h"
+#include "gl_mt.h"
 #include "frame_pacing.h"
 #include "loading_status.h"
 #include "memcpy_stats.h"  /* opt-in --memcpy-stats; no-op otherwise */
@@ -32,7 +33,8 @@ extern unsigned gl_frame_tex_uploads;
 extern unsigned gl4es_cr_fpe_new __attribute__((weak)), gl4es_cr_psa_hits __attribute__((weak));
 extern void gl4es_cr_flushPSA(void) __attribute__((weak));
 void smc_vbo_frame(uint64_t now_ms);
-static void shader_archive_flush(void) { if (gl4es_cr_flushPSA) gl4es_cr_flushPSA(); }
+static void shader_archive_write(void *unused) { (void)unused; if (gl4es_cr_flushPSA) gl4es_cr_flushPSA(); }
+static void shader_archive_flush(void) { gl_mt_run(shader_archive_write, NULL); }
 static unsigned shader_new(void) { return &gl4es_cr_fpe_new ? gl4es_cr_fpe_new : 0; }
 static unsigned shader_psa_hits(void) { return &gl4es_cr_psa_hits ? gl4es_cr_psa_hits : 0; }
 #else
@@ -577,6 +579,13 @@ K(GetDeviceGammaRamp) {
     return 1;
 }
 
+static void present_frame(void *unused) {  // where the context is current (gl_mt.h)
+    (void)unused;
+    native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
+    guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
+    SDL_GL_SwapWindow(win);
+}
+
 static double limiter_want_ms, limiter_over_ms;  // frame stats: host cap sleep asked / overslept
 K(SwapBuffers) {
     (void)esp;
@@ -647,16 +656,14 @@ K(SwapBuffers) {
          * frame is made up for (at most one period: frame_schedule_stamp). */
         if (limited && now > deadline) limiter_over_ms += (double)(now - deadline) * 1000 / frequency;
         previous = use_vsync ? now : frame_schedule_stamp(previous, now, frequency, (unsigned)target_limit);
-        native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
-        guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
-        SDL_GL_SwapWindow(win);
+        if (gl_mt_on) gl_mt_swap(present_frame, NULL);
+        else present_frame(NULL);
         if (stats) end_tick = SDL_GetPerformanceCounter();
     } else if (win) {
-        native_gl_frame(SDL_GetTicks64());  /* opt-in native GLES3 path: hand GL4ES its bindings back */
-        guest_ui_aspect_fill_bars();  /* menus: mirrored art in the 4:3 side bars */
         if (stats) swap_tick = SDL_GetPerformanceCounter();
-        SDL_GL_SwapWindow(win);
+        if (gl_mt_on) gl_mt_swap(present_frame, NULL);
+        else present_frame(NULL);
         if (stats) end_tick = SDL_GetPerformanceCounter();
     }
     if (win) loading_status_frame(&load_status);
@@ -776,6 +783,13 @@ K(SwapBuffers) {
                     frames * 1000 / sum, sum / frames, minimum, maximum,
                     cpu_sum / frames, swap_sum / frames, pace_sum / frames, hitch_count, hitch_worst,
                     limiter_want_ms / frames, limiter_over_ms / frames);
+                if (gl_mt_on) {
+                    gl_mt_stats g;
+                    gl_mt_take_stats(&g);
+                    printf("gl thread: cpu=%.2f wait=%.2f calls/f=%.0f draws/f=%.0f waits/f=%.1f copied_KB/f=%.0f queue_KB=%.0f\n",
+                        (double)g.cpu_ns / 1e6 / frames, (double)g.wait_ns / 1e6 / frames, (double)g.calls / frames,
+                        (double)g.draws / frames, (double)g.syncs / frames, (double)g.bytes / 1024 / frames, (double)g.max_queue / 1024);
+                }
                 limiter_want_ms = limiter_over_ms = 0;
                 hitch_count = 0; hitch_worst = 0;
                 fflush(stdout);
@@ -813,18 +827,20 @@ K(wglCreateContext) {
         printf("codrecomp: GL %s / %s\n", (const char *)((const unsigned char *(*)(unsigned))getproc("glGetString"))(0x1F01),
                (const char *)((const unsigned char *(*)(unsigned))getproc("glGetString"))(0x1F02));
         fflush(stdout);
+        gl_mt_start(win, ctx);
     }
     return HGLRC_MAIN;
 }
 
 K(wglMakeCurrent) {
-    if (A(1) && ctx) SDL_GL_MakeCurrent(win, ctx);
+    if (A(1) && ctx && !gl_mt_owns_context()) SDL_GL_MakeCurrent(win, ctx);
     return 1;
 }
 K(wglDeleteContext) { (void)esp; return 1; }
 K(wglGetCurrentContext) { (void)esp; return ctx ? HGLRC_MAIN : 0; }
 K(wglGetCurrentDC) { (void)esp; return ctx ? HDC_MAIN : 0; }
-K(wglSwapIntervalEXT) { (void)esp; disable_driver_vsync(); return 1; }
+static void swap_interval_off(void *unused) { (void)unused; disable_driver_vsync(); }
+K(wglSwapIntervalEXT) { (void)esp; gl_mt_run(swap_interval_off, NULL); return 1; }
 
 static uint32_t gl_proc(const char *name) {
     // gen_gl.py sorts names: repeated wglGetProcAddress probes should be O(log N).

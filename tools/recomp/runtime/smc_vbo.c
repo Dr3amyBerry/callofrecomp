@@ -19,6 +19,16 @@
 // whole cache with the mirror at every draw (diagnostic, slow).
 #include "recomp_rt.h"
 #include "guest_addresses.h"
+#ifdef SMC_VBO_TEST
+#define gl_mt_on 0
+#define gl_mt_smc_set(base, settle) ((void)0)
+#define gl_mt_smc_written(offset, size, note) ((void)0)
+#define gl_mt_smc_copy() ((void *)0)
+#define gl_mt_run(fn, arg) fn(arg)
+#define gl_mt_post(fn, arg) fn(arg)
+#else
+#include "gl_mt.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,19 +57,33 @@ void gl4es_cr_cache_frame(void);
 extern unsigned long long gl4es_cr_cache_stats[6];
 extern int gl4es_cr_cache_verify;
 #define SMC_HAVE_GL4ES() 1
+#else  // host builds without GL4ES: only the GL thread (gl_mt.c) wants the cache
+static int gl4es_cr_cache_declare(const void *a, size_t b, const void *c, int d, int (*e)(void)) { (void)a; (void)b; (void)c; (void)d; (void)e; return 0; }
+static void gl4es_cr_cache_written(const void *a, size_t b) { (void)a; (void)b; }
+static void gl4es_cr_cache_frame(void) {}
+static unsigned long long gl4es_cr_cache_stats[6];
+static int gl4es_cr_cache_verify;
+#define SMC_HAVE_GL4ES() 0
 #endif
 
-#ifdef SMC_HAVE_GL4ES
 enum { FILL_NONE, FILL_ENTRY, FILL_UNKNOWN };
 static uint32_t smc_base;           // declared cache, 0 = none
 static int smc_fill;                // a fill whose range has not been reported
 static uint32_t smc_fill_slot, smc_fill_surface;
 static int smc_mode = -1;
+static int smc_mirrored;            // GL4ES accepted the cache: report the bytes written
 
 static uint32_t smc_reg(const uint8_t *regs, unsigned off) {
     uint32_t v;
     memcpy(&v, regs + off, sizeof v);
     return v;
+}
+
+// With the GL thread, draws read a private copy of the cache (same offsets) and
+// GL4ES mirrors that copy: both are updated in the order of the recorded calls.
+static void smc_written(uint32_t offset, uint32_t size) {
+    if (gl_mt_on) gl_mt_smc_written(offset, size, smc_mirrored ? gl4es_cr_cache_written : NULL);
+    else gl4es_cr_cache_written(G(smc_base + offset), size);
 }
 
 static void smc_settle(void) {
@@ -72,16 +96,17 @@ static void smc_settle(void) {
         if (entry - SMC_TABLE < SMC_TABLE_BYTES && mem32(entry + 4) == smc_fill_surface) {
             const uint32_t first = mem32(entry + 8), count = mem32(smc_fill_surface + 0x10) >> 16;
             if (first < SMC_BYTES / SMC_STRIDE && count <= SMC_BYTES / SMC_STRIDE - first) {
-                gl4es_cr_cache_written(G(smc_base + first * SMC_STRIDE), count * SMC_STRIDE);
+                smc_written(first * SMC_STRIDE, count * SMC_STRIDE);
                 return;
             }
         }
     }
-    gl4es_cr_cache_written(G(smc_base), SMC_BYTES);
+    smc_written(0, SMC_BYTES);
 }
 
 // GL4ES, before using the mirror for a draw.
 static int smc_sync(void) {
+    if (gl_mt_on) return 1;         // the copy is exact at every recorded draw
     smc_settle();
     return smc_base && mem32(SMC_BASE_PTR) == smc_base && mem32(SMC_KIND) == SMC_KIND_CLIENT;
 }
@@ -90,7 +115,14 @@ void codsp_smc_init(uint8_t *regs, uint8_t *mem) {
     (void)regs; (void)mem;
     smc_base = 0;
     smc_fill = FILL_NONE;
+    if (gl_mt_on) gl_mt_smc_set(0, NULL);
 }
+
+static void smc_declare_copy(void *ok) {
+    const uint8_t *copy = gl_mt_smc_copy();
+    *(int *)ok = gl4es_cr_cache_declare(copy, SMC_BYTES, copy + SMC_XYZ, SMC_STRIDE, smc_sync);
+}
+static void smc_frame_gl(void *unused) { (void)unused; gl4es_cr_cache_frame(); }
 
 void codsp_smc_fill(uint8_t *regs, uint8_t *mem) {
     (void)mem;
@@ -105,10 +137,18 @@ void codsp_smc_fill(uint8_t *regs, uint8_t *mem) {
             printf("smc vbo: %s\n", smc_mode == 2 ? "on, verifying" : smc_mode ? "on" : "off");
         }
     }
-    if (!smc_mode || !SMC_HAVE_GL4ES()) return;
+    if (!smc_mode || !(SMC_HAVE_GL4ES() || gl_mt_on)) return;
     smc_settle();
     const uint32_t base = mem32(SMC_KIND) == SMC_KIND_CLIENT ? mem32(SMC_BASE_PTR) : 0;
-    if (base != smc_base)
+    if (gl_mt_on) {
+        if (base != smc_base) {
+            smc_base = base;
+            smc_mirrored = 0;
+            if (base && SMC_HAVE_GL4ES()) gl_mt_run(smc_declare_copy, &smc_mirrored);
+            gl_mt_smc_set(base, smc_settle);
+            if (base) smc_written(0, SMC_BYTES);
+        }
+    } else if (base != smc_base)
         smc_base = base && gl4es_cr_cache_declare(G(base), SMC_BYTES, G(base + SMC_XYZ), SMC_STRIDE, smc_sync)
             ? base : 0;
     if (!smc_base) return;
@@ -124,7 +164,7 @@ void codsp_smc_fill(uint8_t *regs, uint8_t *mem) {
 void smc_vbo_frame(uint64_t now_ms) {
     if (!SMC_HAVE_GL4ES() || !smc_base) return;
     smc_settle();
-    gl4es_cr_cache_frame();
+    gl_mt_post(smc_frame_gl, NULL);
     static int stats = -1;
     static uint64_t start;
     static unsigned frames;
@@ -143,7 +183,3 @@ void smc_vbo_frame(uint64_t now_ms) {
     frames = 0;
     start = now_ms;
 }
-#else  // host builds without GL4ES: the hooks have nothing to report
-void codsp_smc_init(uint8_t *regs, uint8_t *mem) { (void)regs; (void)mem; }
-void codsp_smc_fill(uint8_t *regs, uint8_t *mem) { (void)regs; (void)mem; }
-#endif
