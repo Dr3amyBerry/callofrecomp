@@ -263,6 +263,11 @@ class RegenerateTests(unittest.TestCase):
             if function != 'codsp_ui_aspect_video':
                 self.assertIn(f'={function}', cod1)
             self.assertNotIn(address, cod1)
+        # the crosshair of both cgames uses the same runtime functions at its own addresses
+        crosshair = [[a.partition('=')[2].split('=') for a in args if a.startswith('--entry-hook=')]
+                     for args in (regenerate.DEFAULT_PCODE2C_ARGS['cgamex86'], uo.pcode2c_args['uo_cgamex86'])]
+        self.assertEqual(*[[function for _, function in hooks] for hooks in crosshair])
+        self.assertEqual(len({address for hooks in crosshair for address, _ in hooks}), 6)
 
     def test_drop_code_from_removes_functions_and_instructions(self):
         with tempfile.TemporaryDirectory() as tmp:

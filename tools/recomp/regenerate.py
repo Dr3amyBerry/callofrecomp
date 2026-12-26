@@ -217,6 +217,10 @@ UI_ASPECT_HOOKS = ['--entry-hook=0x4cd300=codsp_ui_aspect_stretch_pic',
                    '--entry-hook=0x4cd740=codsp_ui_aspect_rotated_pic',
                    '--entry-hook=0x4cda10=codsp_ui_aspect_quad',
                    '--entry-hook=0x4cdcc0=codsp_ui_aspect_text']  # zone per whole string
+# cgame crosshair: field of view of the 4:3 area where it is drawn, square bars.
+CROSSHAIR_HOOKS = ['--entry-hook=0x3000f500=codsp_ui_aspect_crosshair',
+                   '--entry-hook=0x3000ff00=codsp_ui_aspect_crosshair',
+                   '--entry-hook=0x30022ee0=codsp_ui_aspect_crosshair_bar']
 # Static model cache (r_smc): start and only writer of its vertices, reported to
 # GL4ES so it can draw them from a VBO mirror (runtime/smc_vbo.c).
 SMC_HOOKS = ['--entry-hook=0x4db0f0=codsp_smc_init', '--entry-hook=0x4da9f0=codsp_smc_fill']
@@ -230,7 +234,7 @@ DEFAULT_PCODE2C_ARGS = {
     # centred 4:3 area (runtime guest.c codsp_ui_aspect_*; switch: profile/ui_aspect).
     'codsp': FAST + ['--fast-direct-calls', REP_STRING_FAST] + UI_ASPECT_HOOKS + SMC_HOOKS,
     'gamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST],
-    'cgamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST],
+    'cgamex86': FAST + ['--fast-direct-calls', REP_STRING_FAST] + CROSSHAIR_HOOKS,
     'uix86': FAST + [REP_STRING_FAST],
 }
 
@@ -253,12 +257,15 @@ UO_HOOKS = ['--entry-hook=0x4d8490=codsp_ui_aspect_stretch_pic',  # the runtime 
             '--entry-hook=0x4d8ef0=codsp_ui_aspect_text',
             '--entry-hook=0x408120=codsp_ui_aspect_video',
             '--entry-hook=0x4e62e0=codsp_smc_init', '--entry-hook=0x4e5c10=codsp_smc_fill']
+UO_CROSSHAIR_HOOKS = ['--entry-hook=0x30010e40=codsp_ui_aspect_crosshair',
+                      '--entry-hook=0x300117d0=codsp_ui_aspect_crosshair',
+                      '--entry-hook=0x3002a880=codsp_ui_aspect_crosshair_bar']
 UO = SimpleNamespace(
     title='United Offensive 1.51', baseline=ROOT / 'analysis/baselines/uo_sp_pc_1_51.json',
     modules={'coduosp': ('CoDUOSP.exe', 12, None, 353734), 'uo_gamex86': ('uo_gamex86.dll', 8, None, 154326),
              'uo_cgamex86': ('uo_cgamex86.dll', 4, None, 94367), 'uo_uix86': ('uo_uix86.dll', 1, None, 45119)},
     pcode2c_args={m: FAST + (['--fast-direct-calls'] if m in UO_UNITS else []) + [REP_STRING_FAST]
-                  + (UO_HOOKS if m == 'coduosp' else []) for m in UO_MODULES},
+                  + {'coduosp': UO_HOOKS, 'uo_cgamex86': UO_CROSSHAIR_HOOKS}.get(m, []) for m in UO_MODULES},
     crt_rounding={'coduosp': '0x5319ad', 'uo_gamex86': '0x2007fe4b', 'uo_cgamex86': '0x30051930',
                   'uo_uix86': '0x4001d90e'},
     abi_exclude=ROOT / 'analysis/fnlevel_abi_exclude_uo.txt',

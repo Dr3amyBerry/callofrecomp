@@ -10,6 +10,9 @@
 #define GAME_VID_HEIGHT 0x047be108u       /* glConfig.vidHeight (int) */
 #define GAME_KEY_CATCHERS 0x04842104u     /* cls.keyCatchers (Key_GetCatcher) */
 #define GAME_CLIENT_STATE 0x04842100u     /* cls.state; 3 = full-screen video */
+#define GAME_REFDEF_FOV_X 0x30275ec0u     /* cg.refdef.fov_x, fov_y (float, degrees; cgame) */
+#define GAME_CG_WEAPON 0x30275df0u        /* weapon definition in use (pointer; cgame) */
+#define GAME_RETICLE_SIDE 0x2c0u          /* its float: crosshair bar shift, in bar sizes */
 #define GAME_GLYPH_LO 0x004d8da0u         /* per-glyph emitter called by text */
 #define GAME_GLYPH_HI 0x004d8ef0u
 #define GAME_CHEATS_INTEGER 0x202c096cu   /* g_cheats.integer (uo_gamex86) */
@@ -21,6 +24,9 @@
 #define GAME_VID_WIDTH 0x015347c4u
 #define GAME_VID_HEIGHT 0x015347c8u
 #define GAME_KEY_CATCHERS 0x01439264u
+#define GAME_REFDEF_FOV_X 0x30125734u
+#define GAME_CG_WEAPON 0x30125668u
+#define GAME_RETICLE_SIDE 0x264u
 #define GAME_GLYPH_LO 0x004cdc10u
 #define GAME_GLYPH_HI 0x004cdcc0u
 #define GAME_CHEATS_INTEGER 0x2029762cu

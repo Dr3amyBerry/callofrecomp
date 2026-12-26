@@ -51,6 +51,23 @@ static inline float ui_aspect_map(const ui_aspect *a, float x) {
     return a->centre + (x - a->centre) * a->scale;
 }
 
+// Horizontal field of view (degrees) of the centred 4:3 area for a vertical one.
+static inline float ui_aspect_fov_x(float fov_y) {
+    const double half = (double)fov_y * (3.14159265358979323846 / 360.0);
+    return (float)(atan(tan(half) * (4.0 / 3.0)) * (360.0 / 3.14159265358979323846));
+}
+
+// Crosshair bar (square, centre x + w/2). Its distance to the middle is a part
+// in 640-unit coordinates, which has to be compressed, plus raw pixels (the bar
+// itself: offset, + right / - left), which do not. Undo the compression that
+// the back end will apply to the bar and to those pixels.
+static inline void ui_aspect_crosshair_bar(const ui_aspect *a, float *x, float *w, float offset) {
+    if (!ui_aspect_active(a) || !isfinite(*x) || !isfinite(*w) || !isfinite(offset)) return;
+    const float c = *x + 0.5f * *w + offset * (1.0f / a->scale - 1.0f);
+    *w /= a->scale;
+    *x = c - 0.5f * *w;
+}
+
 static inline int ui_aspect_full_width(const ui_aspect *a, float lo, float hi) {
     return lo <= 1.0f && hi >= a->width - 1.0f;
 }

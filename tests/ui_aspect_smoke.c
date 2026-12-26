@@ -37,12 +37,25 @@ static void transform(void) {
     CHECK(!ui_aspect_active(&four3));
     ui_aspect portrait = ui_aspect_for(480, 640);
     CHECK(!ui_aspect_active(&portrait));
+    CHECK(near(ui_aspect_fov_x(64.3664f), 80.0f));  // the original 80-degree 4:3 camera
     ui_aspect zero = ui_aspect_for(0, 576);
     CHECK(!ui_aspect_active(&zero));
     float x = 100, w = 200;
     CHECK(!ui_aspect_span(&four3, &x, &w) && x == 100 && w == 200);
 
     ui_aspect a = ui_aspect_for(1280, 576);        // 20:9, s = 0.6
+
+    // Crosshair: right and left bars of 16 px, 30 virtual units from the middle
+    // (x2 stretched, x1.2 vertical) end as far from it as the up/down ones.
+    for (int dir = -1; dir <= 1; dir += 2) {
+        float bx = 640.0f + dir * 60.0f + (dir > 0 ? 0.0f : -16.0f), bw = 16.0f;
+        ui_aspect_crosshair_bar(&a, &bx, &bw, dir * 8.0f);
+        CHECK(ui_aspect_rotated(&a, &bx, &bw) && near(bw, 16.0f));
+        CHECK(near(bx + 8.0f, 640.0f + dir * (36.0f + 8.0f)));
+    }
+    float same = 100, sw = 16;
+    ui_aspect_crosshair_bar(&four3, &same, &sw, 8.0f);
+    CHECK(same == 100 && sw == 16);
     CHECK(ui_aspect_active(&a) && near(a.scale, 0.6f) && near(a.centre, 640));
     ui_aspect hd = ui_aspect_for(1920, 1080);      // 16:9, s = 0.75
     CHECK(near(hd.scale, 0.75f));

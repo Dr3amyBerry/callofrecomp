@@ -35,6 +35,24 @@ bloqueado («No se permiten los trucos») incluso con `+set sv_cheats 1 +devmap`
 y `+binoculars` no existe como comando. Pathfinder no tiene subtítulos de
 diálogo al empezar; los textos centrales que aparecieron están bien.
 
+## Mirilla (2026-12-26)
+
+En 20:9 la mirilla salía más estrecha que alta. Dos causas, las dos de nuestra
+corrección:
+
+1. El cgame calcula el hueco horizontal con el campo de visión de la pantalla
+   ancha, y luego se comprimía otra vez al 4:3. `codsp_ui_aspect_crosshair` le da
+   el campo de visión del área 4:3. La escena ya está dibujada en ese momento.
+2. El tamaño y el desplazamiento de cada barra van en píxeles puros y también se
+   comprimían. `codsp_ui_aspect_crosshair_bar` lo compensa.
+
+En 4:3 no cambia nada. Hueco entre barras opuestas en el TECNO (2400x1080):
+
+| Escena | Vertical | Horizontal antes | Horizontal ahora |
+|---|---|---|---|
+| United Offensive, `foy` | 41 px | 26 px | 43 px |
+| Call of Duty, `dawnville` | 35 px (33 antes) | 22 px | 36 px |
+
 ## Estado del teléfono al terminar
 
 `next6` instalada (SHA de la APK igual al del archivo), calidad Balanced,

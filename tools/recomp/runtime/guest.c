@@ -1129,6 +1129,42 @@ void codsp_ui_aspect_text(uint8_t *regs, uint8_t *mem) {
     ui_aspect_text_zone_now = ui_aspect_text_zone(&a, ui_aspect_ld(mem + esp + 4u));
 }
 
+// cgame: the crosshair (0x3000ff00) and the point where a direction meets the
+// screen (0x3000f500) turn degrees into 640-unit positions with refdef.fov_x,
+// the field of view of the whole wide screen. Those positions end in the 4:3
+// area, so the horizontal gap came out narrower than the vertical one. Give
+// them the field of view of that area. The scene is already drawn, nothing
+// else reads fov_x afterwards and the next frame computes it again.
+void codsp_ui_aspect_crosshair(uint8_t *regs, uint8_t *mem) {
+    (void)regs;
+    ui_aspect a;
+    if (!ui_aspect_current(&a) || !guest_committed(GAME_REFDEF_FOV_X)) return;
+    const float fov_y = ui_aspect_ld(mem + GAME_REFDEF_FOV_X + 4u);
+    if (!(fov_y > 0.0f && fov_y < 170.0f)) return;
+    ui_aspect_st(mem + GAME_REFDEF_FOV_X, ui_aspect_fov_x(fov_y));
+}
+
+// cgame 0x30022ee0 (x, y, w, h, 0, t1, 1, t2, angle, shader): only draws the
+// four crosshair bars. Up/down have angle 0; right/left 90, with t1 0 or 1.
+void codsp_ui_aspect_crosshair_bar(uint8_t *regs, uint8_t *mem) {
+    ui_aspect a;
+    if (!ui_aspect_current(&a) || !guest_committed(GAME_CG_WEAPON)) return;
+    uint32_t esp, weapon;
+    memcpy(&esp, regs + REG_ESP, sizeof esp);
+    if (esp > UINT32_MAX - 44u || !ui_aspect_guest_span(esp + 4u, 40u)) return;
+    uint8_t *arg = mem + esp + 4u;
+    float x = ui_aspect_ld(arg), w = ui_aspect_ld(arg + 8), offset = 0.0f;
+    if (ui_aspect_ld(arg + 32) != 0.0f) {
+        weapon = mem32(GAME_CG_WEAPON);
+        if (weapon > UINT32_MAX - GAME_RETICLE_SIDE - 4u || !ui_aspect_guest_span(weapon + GAME_RETICLE_SIDE, 4u)) return;
+        offset = w * (0.5f - ui_aspect_ld(mem + weapon + GAME_RETICLE_SIDE));
+        if (ui_aspect_ld(arg + 20) != 0.0f) offset = -offset;
+    }
+    ui_aspect_crosshair_bar(&a, &x, &w, offset);
+    ui_aspect_st(arg, x);
+    ui_aspect_st(arg + 8, w);
+}
+
 // 0x004cd540 / 0x004cd740 / 0x004cda10 read their command through EDI.
 static void ui_aspect_command(uint8_t *regs, uint8_t *mem, uint32_t id, uint32_t size) {
     ui_aspect a;
