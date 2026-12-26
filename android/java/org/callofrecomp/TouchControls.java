@@ -28,6 +28,8 @@ final class TouchControls extends FrameLayout {
         menu = new MenuPointer(context);
         addView(menu, new LayoutParams(-1, -1));
         retro = new RetroTouchView(context);
+        // Fade each draw instead of a full-screen layer: cheaper for the GPU.
+        if (android.os.Build.VERSION.SDK_INT >= 24) retro.forceHasOverlappingRendering(false);
         addView(retro, new LayoutParams(-1, -1));
         String[][] actions = {{"fire", UiText.t("DISPARO", "FIRE")}, {"aim", UiText.t("APUNTAR", "AIM")},
             {"reload", UiText.t("RECARGA", "RELOAD")}, {"use", UiText.t("USAR", "USE")},
@@ -80,8 +82,10 @@ final class TouchControls extends FrameLayout {
             @Override public void onLook(float x, float y) { input.look(x, y); }
             @Override public void onEditorStateChanged(boolean editing) {
                 if (editing) input.releaseAll();
+                applyOpacity();
             }
         });
+        applyOpacity();
         showControls(false);
         // Main menu first; the controls appear as soon as it closes when the
         // player wants them: their last explicit choice wins, otherwise they
@@ -127,10 +131,13 @@ final class TouchControls extends FrameLayout {
         getContext().getSharedPreferences("display", Context.MODE_PRIVATE).edit().putBoolean("touch", show).apply();
     }
     void setTouchVisible(boolean show) { hiddenForMenu = false; showControls(show); rememberChoice(show); }
+    /** The player's opacity; alpha 0 still receives touches. Always solid while editing. */
+    void applyOpacity() { retro.setAlpha(retro.isEditing() ? 1f : ControlSettings.touchOpacity(getContext())); }
     boolean editing() { return retro.isEditing(); }
     void editLayout(boolean edit) {
         if (edit) { showControls(true); retro.setEditing(true); }
         else { retro.setEditing(false); retro.saveLayout(); }
+        applyOpacity();
     }
     void resetLayout() { retro.resetToDefault(); retro.saveLayout(); }
     void releaseAll() {

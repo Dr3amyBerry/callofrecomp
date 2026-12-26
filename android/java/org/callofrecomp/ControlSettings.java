@@ -29,6 +29,7 @@ final class ControlSettings {
         boolean editingTouchLayout();
         void editTouchLayout(boolean edit);
         void resetTouchLayout();
+        void touchOpacityChanged();
         void setFpsVisible(boolean visible);
         void gamepadChanged();
     }
@@ -47,6 +48,10 @@ final class ControlSettings {
     static float sensitivity(Context c) { return pad(c).getFloat("sensitivity", 1f); }
     static boolean invertX(Context c) { return pad(c).getBoolean("invert_x", false); }
     static boolean invertY(Context c) { return pad(c).getBoolean("invert_y", false); }
+    /** Touch controls: 1 = normal, 0 = invisible but still working. */
+    static float touchOpacity(Context c) {
+        return c.getSharedPreferences("display", Context.MODE_PRIVATE).getInt("touch_opacity", 100) / 100f;
+    }
     static boolean showFps(Context c) {
         return c.getSharedPreferences("display", Context.MODE_PRIVATE).getBoolean("fps", false);
     }
@@ -138,8 +143,27 @@ final class ControlSettings {
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(UiText.t("Ajustes", "Settings"))
             .setView(scroll).setPositiveButton(UiText.t("Cerrar", "Close"), null).create();
 
+        header(box, UiText.t("Controles táctiles", "Touch controls"));
+        TextView opacityLabel = new TextView(activity);
+        box.addView(opacityLabel);
+        SeekBar opacity = new SeekBar(activity);
+        opacity.setMax(100);
+        opacity.setProgress(Math.round(touchOpacity(activity) * 100));
+        Runnable opacityText = () -> opacityLabel.setText(UiText.t("Visibilidad de los botones", "Button visibility") + ": "
+            + (opacity.getProgress() == 0 ? UiText.t("invisibles (siguen funcionando)", "invisible (still working)")
+                                          : opacity.getProgress() + " %"));
+        opacityText.run();
+        opacity.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                opacityText.run();
+                activity.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putInt("touch_opacity", p).apply();
+                if (game != null) game.touchOpacityChanged();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        box.addView(opacity);
         if (game != null) {
-            header(box, UiText.t("Controles táctiles", "Touch controls"));
             Button touch = new Button(activity);
             touch.setText(game.touchVisible() ? UiText.t("Ocultar controles táctiles", "Hide touch controls")
                                               : UiText.t("Mostrar controles táctiles", "Show touch controls"));

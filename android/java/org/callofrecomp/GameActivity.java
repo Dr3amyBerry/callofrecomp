@@ -35,6 +35,7 @@ public final class GameActivity extends SDLActivity {
         @Override public boolean editingTouchLayout() { return controls != null && controls.editing(); }
         @Override public void editTouchLayout(boolean edit) { if (controls != null) controls.editLayout(edit); }
         @Override public void resetTouchLayout() { if (controls != null) controls.resetLayout(); }
+        @Override public void touchOpacityChanged() { if (controls != null) controls.applyOpacity(); }
         @Override public void setFpsVisible(boolean visible) { GameActivity.this.setFpsVisible(visible); }
         @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
     };
