@@ -9,6 +9,7 @@
 #define GAME_VID_WIDTH 0x047be104u        /* glConfig.vidWidth (int) */
 #define GAME_VID_HEIGHT 0x047be108u       /* glConfig.vidHeight (int) */
 #define GAME_KEY_CATCHERS 0x04842104u     /* cls.keyCatchers (Key_GetCatcher) */
+#define GAME_CLIENT_STATE 0x04842100u     /* cls.state; 3 = full-screen video */
 #define GAME_GLYPH_LO 0x004d8da0u         /* per-glyph emitter called by text */
 #define GAME_GLYPH_HI 0x004d8ef0u
 #define GAME_CHEATS_INTEGER 0x202c096cu   /* g_cheats.integer (uo_gamex86) */

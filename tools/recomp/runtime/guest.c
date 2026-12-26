@@ -1074,7 +1074,7 @@ void codsp_ui_aspect_video(uint8_t *regs, uint8_t *mem) {
     enum { RUN_COMMANDS = 0x4d9c80, END_SURFACE = 0x4fce40, RENDERER_READY = 0x47a9080, FRAME_DATA = 0x47a73c4,
            SKIP_BACK_END = 0x47bdea8, BATCH_INDICES = 0x4699844, COMMANDS = 0x28d700, COMMANDS_USED = 0x2cd700,
            MOVIES = 0x877558, MOVIE_SIZE = 0x1d8, MOVIE_RECT = 0x108, MOVIE_STATUS = 0x13c, MOVIE_PICTURE = 0x1c4,
-           FINISHED = 2, CLIENT_STATE = 0x4842100, CINEMATIC = 3 };
+           FINISHED = 2, CINEMATIC = 3 };
     uint32_t esp;
     memcpy(&esp, regs + REG_ESP, sizeof esp);
     if (!ui_aspect_guest_span(esp, 8u) || !guest_committed(RENDERER_READY) || !mem32(RENDERER_READY)) return;
@@ -1093,7 +1093,7 @@ void codsp_ui_aspect_video(uint8_t *regs, uint8_t *mem) {
             guest_call(RUN_COMMANDS, 0, NULL);
         }
     }
-    if (mem32(BATCH_INDICES) && mem32(CLIENT_STATE) == CINEMATIC) guest_call(END_SURFACE, 0, NULL);
+    if (mem32(BATCH_INDICES) && mem32(GAME_CLIENT_STATE) == CINEMATIC) guest_call(END_SURFACE, 0, NULL);
     memcpy(regs, saved, sizeof saved);
     // The rectangle is in virtual 640x480 units and stays in the movie until the
     // menu sets it again: map each new one once.

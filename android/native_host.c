@@ -26,6 +26,11 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeKeyCatchers(JNIE
     if (!MEM) return 0;
     uint32_t value;
     memcpy(&value, MEM + GAME_KEY_CATCHERS, sizeof value);
+#ifdef GAME_CLIENT_STATE
+    uint32_t state;
+    memcpy(&state, MEM + GAME_CLIENT_STATE, sizeof state);
+    if (state == 3) value |= 2;  // full-screen video: no touch controls over it, a tap skips it
+#endif
     return (jint)value;
 }
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeFps(JNIEnv *env, jclass cls) {

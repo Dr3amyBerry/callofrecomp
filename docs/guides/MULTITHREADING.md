@@ -1,6 +1,6 @@
 # Multihilo: hilo de OpenGL (`LIBGL_CR_THREAD`)
 
-Estado (2026-12-26): **opt-in, OFF por defecto; verificado en PC y pendiente de medir en el TECNO.** Sirve a los dos juegos (CoD 1.5 y United Offensive 1.51) sin direcciones propias de ninguno.
+Estado (2026-12-26): **opt-in, OFF por defecto; gana en el TECNO en las cinco misiones medidas** (tabla en «Medidas en el TECNO»); falta sesión larga, tacto y pantalla apagada. Sirve a los dos juegos (CoD 1.5 y United Offensive 1.51) sin direcciones propias de ninguno.
 
 El hilo del juego graba sus llamadas a OpenGL y copia los datos que usan. Otro hilo, dueño del contexto, las ejecuta en el mismo orden. **Ningún código del juego corre en paralelo**, así que no hay registros, pila ni memoria del juego compartidos entre dos hilos en marcha.
 
@@ -62,6 +62,22 @@ Una función que no esté en la tabla espera: es siempre correcto, solo más len
 - Caché de modelos estáticos: los dibujos leen una copia privada que se actualiza en el orden de la cola. El espejo VBO de gl4es sigue esa copia.
 - Segundo plano en Android: SDL guarda y restaura el contexto en el hilo del juego. Al salir, el contexto vuelve a ese hilo; en el primer frame tras regresar, pasa otra vez al hilo de OpenGL.
 - Si el segundo hilo no puede tomar el contexto, el juego sigue en un solo hilo.
+
+## Medidas en el TECNO
+
+2026-12-26, A/B/A/B con el mismo APK (solo cambia `gl_env`), modo dios, cámara girando, 30 s por pasada. Dos pasadas de cada estado.
+
+| Misión | FPS, apagado | FPS, encendido | p10, apagado | p10, encendido | CPU del hilo del juego | CPU del hilo GL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UO `kharkov1` | 47,0 / 47,5 | 56,5 / 56,4 | 38,9 / 42,9 | 46,6 / 49,5 | 20,0 → 16,8 ms | 6,5 ms |
+| UO `sicily1` | 46,9 / 45,9 | 51,7 / 51,5 | 32,5 / 30,5 | 32,5 / 35,9 | 19,9 → 17,5 ms | 12,6 ms |
+| UO `noville` | 54,2 / 54,3 | 58,2 / 58,6 | 43,8 / 44,6 | 55,6 / 55,6 | 17,1 → 15,1 ms | 8,2 ms |
+| CoD 1 Stalingrado | 60,0 / 59,8 | 60,0 / 60,0 | 59,4 / 59,0 | 59,3 / 59,8 | 15,8 → 14,7 ms | 7,9 ms |
+| CoD 1 Plaza Roja (inicio) | 60,0 / 59,8 | 60,0 / 60,0 | 57,1 / 57,1 | 57,9 / 58,0 | 14,9 → 13,7 ms | 7,3 ms |
+
+El juego espera al hilo de OpenGL menos de 0,7 ms por frame: el límite sigue en el hilo del juego.
+
+Salir con el botón de inicio y volver funciona en partida y durante la carga: el registro da «context back on the game thread» y luego «on again».
 
 ## Medidas en PC
 

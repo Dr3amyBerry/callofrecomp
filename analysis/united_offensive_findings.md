@@ -17,9 +17,9 @@ Archivos y huellas: [`baselines/uo_sp_pc_1_51.json`](baselines/uo_sp_pc_1_51.jso
 
 ## Estado (2026-12-26)
 
-- **Vídeos (PC):** `runtime/bink_movie.c` con el decodificador reducido de FFmpeg (`third_party/bink`). 11.396 fotogramas de los 7 vídeos idénticos a FFmpeg y audio con error ≤ 1,2e-6; 800 archivos dañados sin errores de memoria (`tests/bink_decode_fuzz.c`). Se ven el de arranque, los de `+cinematic` y los de fin de campaña, con su botón para saltar. Sin comprobar en el teléfono.
-- **Paso de una misión a la siguiente (PC):** campaña encadenada entera, de `bastogne1` a los créditos, con las 13 misiones y los 3 mapas de vídeo, sin `FATAL`. Cada misión se dio por cumplida a los 12 s con un script de prueba, así que no comprueba los objetivos. Sin comprobar en el teléfono.
-- **Visibilidad:** nodos, superficies y modelos estáticos (0x4E3670, 0x4E34D0, 0x4E4720) con HLE (`hle/cull.py`). 60 de 60 imágenes idénticas en cada una de las 13 misiones. Sin medir en el teléfono.
+- **Vídeos (PC):** `runtime/bink_movie.c` con el decodificador reducido de FFmpeg (`third_party/bink`). 11.396 fotogramas de los 7 vídeos idénticos a FFmpeg y audio con error ≤ 1,2e-6; 800 archivos dañados sin errores de memoria (`tests/bink_decode_fuzz.c`). Se ven el de arranque, los de `+cinematic` y los de fin de campaña, con su botón para saltar. **TECNO:** los mismos, en 4:3 con bandas negras (decisión del 2026-12-26) y sin cierres. Los controles táctiles se ocultan mientras `cls.state` (0x4842100) vale 3 y un toque salta el vídeo. Sonido sin escuchar en el teléfono.
+- **Paso de una misión a la siguiente (PC y TECNO):** campaña encadenada entera, de `bastogne1` a los créditos, con las 13 misiones y los 3 mapas de vídeo, sin `FATAL`. Cada misión se dio por cumplida a los 12 s con un script de prueba, así que no comprueba los objetivos. En el TECNO llega al mapa de créditos; las presentaciones (`gmi_*`) esperan «Haz clic para iniciar la misión» y se saltan con FUEGO.
+- **Visibilidad:** nodos, superficies y modelos estáticos (0x4E3670, 0x4E34D0, 0x4E4720) con HLE (`hle/cull.py`). 60 de 60 imágenes idénticas en cada una de las 13 misiones. Casi neutro en el TECNO: −0,18 ms por frame en `noville`, nada en `sicily1`.
 - **Unidades:** barrido de todo `CoDUOSP.exe`: 3.534 de 3.563 funciones aceptadas, 0 discrepancias (`fnlevel_all_coduosp*.txt`).
 - **TECNO, cámara girando y modo dios** (antes del HLE de visibilidad; una pasada por misión, mediana / p10 de FPS):
 
@@ -51,4 +51,4 @@ Archivos y huellas: [`baselines/uo_sp_pc_1_51.json`](baselines/uo_sp_pc_1_51.jso
   En `kharkov1` el jugador quieto muere antes de acabar la medida, así que su cifra es orientativa.
 - **Quién recibe las teclas** (`cls.keyCatchers`): 0x4842104 (CoD 1: 0x1439264).
 - **Sin comprobar:** progresión real (cumplir los objetivos), guardar y cargar, y una posible mancha de hojas en `trainbridge`. `foy` avisa de «Cannot precache» en dos modelos.
-- **Falta:** vídeos y paso de misión en el teléfono, y subir `sicily1`, `kharkov1`, `bastogne2`, `foy` y `noville` a 60 FPS.
+- **Falta:** cumplir las misiones de verdad, sonido de los vídeos en el teléfono, y subir `sicily1`, `kharkov1`, `bastogne2`, `foy` y `noville` a 60 FPS.

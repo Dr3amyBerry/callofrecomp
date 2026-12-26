@@ -26,8 +26,8 @@ Actualizado: 2026-12-25.
 
 - **Cierre al reiniciar el sonido** (presente en la 0.2.8 y anteriores): `snd_restart`, que el menú de opciones de sonido lanza al aplicar, terminaba en `FATAL pc=0040ddd0: no recompiled code at this address`. Faltaban por exportar 6 funciones a las que solo se llega por puntero (3 en `CoDSP.exe`, 2 en `cgamex86`, 1 en `uix86`); las encontró `tools/recomp/code_gaps.py`. El p-code gana 14 instrucciones y ninguna de las anteriores cambia.
 - Comprobado en PC: `+snd_restart` reinicia el sonido y el juego sigue; entrenamiento, zona pesada y Stalingrado dan imagen y audio idénticos a la 0.2.8 (2.500 frames deterministas por escena). En el teléfono todavía no se ha probado.
-- **United Offensive** en la misma app, con selector de juego: vídeos, campaña encadenada en PC y FPS por misión en [united_offensive_findings.md](../analysis/united_offensive_findings.md). Falta la comprobación en el teléfono de los vídeos y del paso de misión.
-- **Visibilidad en los dos juegos** (`tools/recomp/hle/cull.py`): decide qué nodos, superficies y modelos se dibujan. Sin medir en el teléfono.
+- **United Offensive** en la misma app, con selector de juego: vídeos, campaña encadenada en PC y FPS por misión en [united_offensive_findings.md](../analysis/united_offensive_findings.md). Vídeos y campaña encadenada comprobados también en el TECNO (falta escuchar el sonido de los vídeos).
+- **Visibilidad en los dos juegos** (`tools/recomp/hle/cull.py`): decide qué nodos, superficies y modelos se dibujan. Imagen idéntica; en el TECNO es casi neutro (≈ 1 % en `noville`).
 
 ## Versión 0.2.8 (2026-12-25)
 
