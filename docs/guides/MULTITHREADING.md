@@ -1,6 +1,6 @@
 # Multihilo: hilo de OpenGL (`LIBGL_CR_THREAD`)
 
-Estado (2026-12-26): **opt-in, OFF por defecto; gana en el TECNO en las cinco misiones medidas** (tabla en «Medidas en el TECNO»); falta sesión larga, tacto y pantalla apagada. Sirve a los dos juegos (CoD 1.5 y United Offensive 1.51) sin direcciones propias de ninguno.
+Estado (2026-12-26): **encendido por defecto en Android desde la 0.3.0; gana en el TECNO en las cinco misiones medidas** (tabla en «Medidas en el TECNO»); falta sesión larga, tacto y pantalla apagada. Sirve a los dos juegos (CoD 1.5 y United Offensive 1.51) sin direcciones propias de ninguno.
 
 El hilo del juego graba sus llamadas a OpenGL y copia los datos que usan. Otro hilo, dueño del contexto, las ejecuta en el mismo orden. **Ningún código del juego corre en paralelo**, así que no hay registros, pila ni memoria del juego compartidos entre dos hilos en marcha.
 
@@ -8,7 +8,7 @@ El hilo del juego graba sus llamadas a OpenGL y copia los datos que usan. Otro h
 
 | Dónde | Cómo |
 | --- | --- |
-| Teléfono | línea `LIBGL_CR_THREAD=1` en `profile/gl_env`, o `android_mapbench.py APK@LIBGL_CR_THREAD=1` |
+| Teléfono | encendido por defecto desde la 0.3.0; se apaga con la línea `LIBGL_CR_THREAD=0` en `profile/gl_env`, o `android_mapbench.py APK@LIBGL_CR_THREAD=1` |
 | PC | variable de entorno `LIBGL_CR_THREAD=1` |
 
 | Valor | Efecto |
@@ -144,4 +144,4 @@ Hace falta una APK compilada con este código. La misma APK sirve para A y B: so
 6. **Tacto.** Girar la cámara y comprobar si se nota el posible frame extra de retraso.
 7. **Una pasada con el valor `3`** en una misión por juego: `bad` debe ser 0.
 
-Hasta tener el punto 2 no hay cifra de FPS que dar, y no debe activarse por defecto.
+Se activó por defecto en la 0.3.0 por decisión del usuario; sigue sin probarse apagar y encender la pantalla.

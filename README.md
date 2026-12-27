@@ -55,17 +55,16 @@ CallofRecomp is an independent, open-source project focused on bringing the sing
 | **v0.2.5** | `40.3–44.6 FPS` | `17.7–24.8 FPS` | Virtual x87 stack + value cache + entry pruning |
 | **v0.2.6** | `51.0 FPS` (`18.0 ms`) | `35.9 FPS` (`27.1 ms`) | `double` x87 slots + 37 function-level hot CoDSP functions |
 | **v0.2.7** | `51 FPS` (`17.1 ms`) | `40.1 FPS` (`24.2 ms`) | Nearly all of CoDSP translated function by function |
-| **v0.2.8** (current) | **`60.0 FPS`** (`14.2 ms`) | **`60.0 FPS`** (`15.7 ms`) | All modules function by function, direct calls, native hot loops, exact frame pacing |
+| **v0.2.8** | **`60.0 FPS`** (`14.2 ms`) | **`60.0 FPS`** (`15.7 ms`) | All modules function by function, direct calls, native hot loops, exact frame pacing |
+| **v0.3.0** (current) | **`60 FPS`** | **`60 FPS`** (`14.6 ms`) | *United Offensive*, OpenGL on its own thread, shaders prepared on the loading screen |
 | **Target** | **`60 FPS`** (`≤ 16.7 ms`) | **`60 FPS`** (`≤ 16.7 ms`) | Next: hold it in the heaviest fights too |
 
 </details>
 
-### What's Next: *United Offensive*
+### *United Offensive* and What's Next
 
-With v0.2.8 reaching 60 FPS in our reference scenes, the order of work is:
-
-1. ***Call of Duty: United Offensive*** (single-player). **Just started: not playable yet.** The expansion has its own executable and DLLs, so it needs its own recompilation, but it reuses the tools, runtime, app, and controls built here.
-2. **Multithreading**, to hold 60 FPS in the heaviest fights of both games.
+1. ***Call of Duty: United Offensive*** (single-player). **Playable since v0.3.0** (PC version 1.51), in the same app. All 13 missions open and chain to the credits; on the Helio G85 they start at 51–60 FPS. A full playthrough is still pending.
+2. **Multithreading**: first step on by default since v0.3.0 (OpenGL on its own thread). Next: hold 60 FPS in the heaviest fights.
 
 Meanwhile, *Call of Duty 1.5* keeps getting fixes and campaign testing. No dates are promised. Other classic *Call of Duty* titles may follow later.
 
@@ -91,7 +90,7 @@ Call of Duty/
     └── *.pk3
 ```
 
-Include all `.pk3` files from your installation (language packs and patches included). All four binaries must match the supported 1.5 revision; both the web packager and Android verify their SHA-256 checksums. Other revisions, modified executables, *United Offensive*, and *Call of Duty 2* are not supported by this build.
+Include all `.pk3` files from your installation (language packs and patches included). All four binaries must match the supported 1.5 revision; both the web packager and Android verify their SHA-256 checksums. For *United Offensive* 1.51, also include `CoDUOSP.exe`, `uo_gamex86.dll`, `uo_cgamex86.dll`, `uo_uix86.dll` and the `uo/` folder. Other revisions, modified executables, and *Call of Duty 2* are not supported.
 
 #### Compatible Edition & Checksums
 
@@ -222,17 +221,16 @@ Proyecto independiente y de código abierto centrado en llevar la campaña de un
 | **v0.2.5** | `40,3–44,6 FPS` | `17,7–24,8 FPS` | Pila x87 virtual + caché de valores + poda de entradas |
 | **v0.2.6** | `51,0 FPS` (`18,0 ms`) | `35,9 FPS` (`27,1 ms`) | Slots x87 en `double` + 37 funciones calientes de CoDSP a nivel de función |
 | **v0.2.7** | `51 FPS` (`17,1 ms`) | `40,1 FPS` (`24,2 ms`) | Casi todo CoDSP traducido función por función |
-| **v0.2.8** (actual) | **`60,0 FPS`** (`14,2 ms`) | **`60,0 FPS`** (`15,7 ms`) | Todos los módulos función por función, llamadas directas, bucles calientes nativos y ritmo de fotogramas exacto |
+| **v0.2.8** | **`60,0 FPS`** (`14,2 ms`) | **`60,0 FPS`** (`15,7 ms`) | Todos los módulos función por función, llamadas directas, bucles calientes nativos y ritmo de fotogramas exacto |
+| **v0.3.0** (actual) | **`60 FPS`** | **`60 FPS`** (`14,6 ms`) | *United Offensive*, OpenGL en su propio hilo, shaders preparados en la pantalla de carga |
 | **Meta** | **`60 FPS`** (`≤ 16,7 ms`) | **`60 FPS`** (`≤ 16,7 ms`) | Siguiente: mantenerlos también en los combates más cargados |
 
 </details>
 
-### Próximamente: *United Offensive*
+### *United Offensive* y lo siguiente
 
-Con la v0.2.8 a 60 FPS en nuestras escenas de referencia, el orden de trabajo es:
-
-1. ***Call of Duty: United Offensive*** (un jugador). **Recién empezado: todavía no se puede jugar.** La expansión tiene su propio ejecutable y sus DLL, así que necesita su propia recompilación, pero reutiliza las herramientas, el runtime, la app y los controles hechos aquí.
-2. **Multihilo**, para mantener los 60 FPS en los combates más cargados de los dos juegos.
+1. ***Call of Duty: United Offensive*** (un jugador). **Se puede jugar desde la v0.3.0** (versión 1.51 de PC), en la misma app. Las 13 misiones se abren y se encadenan hasta los créditos; en el Helio G85 empiezan entre 51 y 60 FPS. Falta jugar la campaña entera.
+2. **Multihilo**: primer paso activado desde la v0.3.0 (OpenGL en su propio hilo). Siguiente: mantener los 60 FPS en los combates más cargados.
 
 Mientras tanto, *Call of Duty 1.5* sigue recibiendo correcciones y pruebas de campaña. No se prometen fechas. Más adelante podrían venir otros *Call of Duty* clásicos.
 
@@ -258,7 +256,7 @@ Call of Duty/
     └── *.pk3
 ```
 
-Importa todos los `.pk3` de tu instalación, incluidos los de idioma y parches. Los cuatro binarios deben coincidir con la revisión 1.5 compatible; el empaquetador y Android comprueban sus SHA-256. Otras revisiones, ejecutables modificados, *United Offensive* y *Call of Duty 2* no son compatibles con esta build.
+Importa todos los `.pk3` de tu instalación, incluidos los de idioma y parches. Los cuatro binarios deben coincidir con la revisión 1.5 compatible; el empaquetador y Android comprueban sus SHA-256. Para *United Offensive* 1.51, incluye también `CoDUOSP.exe`, `uo_gamex86.dll`, `uo_cgamex86.dll`, `uo_uix86.dll` y la carpeta `uo/`. Otras revisiones, los ejecutables modificados y *Call of Duty 2* no son compatibles.
 
 #### Edición compatible y sumas SHA-256
 

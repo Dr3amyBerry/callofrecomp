@@ -15,6 +15,11 @@ assert.throws(() => collectFiles(names.filter(n => n !== 'uix86.dll').map(fake))
 assert.throws(() => collectFiles([...names.map(fake), fake('main/PAK0.pk3')]), /duplicado/);
 assert.throws(() => collectFiles([...names.map(fake), fake('main/../escape.pk3')]), /Nombre/);
 assert.throws(() => collectFiles([...names.map(fake), fake('other/main/pak1.pk3')]), /instalación/);
+const uo = ['CoDUOSP.exe', 'uo_gamex86.dll', 'uo_cgamex86.dll', 'uo_uix86.dll', 'uo/pakuo00.pk3'];
+assert.equal(collectFiles([...names, ...uo].map(fake)).length, 10);
+assert.equal(collectFiles([...names, ...uo.slice(1)].map(fake)).length, 5);  // incomplete expansion: CoD 1 only
+assert.equal(collectFiles([...uo, 'main/pak0.pk3'].map(fake)).length, 6);
+assert.throws(() => collectFiles(uo.map(fake)), /main/);
 const parts = [];
 await writePackage(files, {write: async b => parts.push(b.slice())}, () => {});
 const data = new Uint8Array(await new Blob(parts).arrayBuffer());

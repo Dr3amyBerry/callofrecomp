@@ -1,4 +1,4 @@
-// Opt-in GL thread (LIBGL_CR_THREAD, profile/gl_env; OFF by default): the game
+// GL thread (LIBGL_CR_THREAD, profile/gl_env; ON by default on Android, 0 = off): the game
 // thread records its OpenGL calls and another thread, owner of the context, runs
 // them in the same order. No guest code runs there. docs/guides/MULTITHREADING.md
 #pragma once

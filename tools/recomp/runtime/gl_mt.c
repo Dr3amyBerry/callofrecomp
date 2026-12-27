@@ -86,7 +86,11 @@ int gl_mt_wanted(void) {
     static int wanted = -1;
     if (wanted < 0) {
         const char *v = getenv("LIBGL_CR_THREAD");
+#ifdef __ANDROID__
+        wanted = v && *v ? atoi(v) : 1;  // on by default since 0.3.0
+#else
         wanted = v && *v ? atoi(v) : 0;
+#endif
 #ifdef CODRECOMP_NATIVE_GL
         wanted = 0;  // that path reads the client arrays itself
 #endif

@@ -1,4 +1,4 @@
-import {collectFiles, validateBinaries, writePackage} from './package.mjs';
+import {collectFiles, gamesIn, validateBinaries, writePackage} from './package.mjs';
 const $ = id => document.getElementById(id);
 let entries = [], busy = false, selectionGeneration = 0, controller;
 const describe = size => (size / 1024 ** 3).toFixed(2) + ' GiB';
@@ -9,11 +9,11 @@ $('folder').addEventListener('change', async event => {
   entries=[];$('prepare').disabled=true;$('selection').hidden=true;
   try {
     const candidate=collectFiles(event.target.files);
-    status('Comprobando los cuatro binarios compatibles…');
+    status('Comprobando los binarios compatibles…');
     await validateBinaries(candidate);
     if (generation !== selectionGeneration) return;
     entries=candidate;const size=entries.reduce((n,e)=>n+e.file.size,0);
-    $('selection').textContent=entries.length+' archivos · '+describe(size)+' · Call of Duty 1.5 compatible';
+    $('selection').textContent=entries.length+' archivos · '+describe(size)+' · '+gamesIn(entries).map(g=>g.title).join(' + ');
     $('selection').hidden=false;
     if (!window.showSaveFilePicker && size > 512 * 1024 ** 2)
       throw new Error('Esta instalación necesita escritura directa en disco. Abre esta web en Chrome o Edge en PC para crear el paquete sin cargarlo en memoria.');
