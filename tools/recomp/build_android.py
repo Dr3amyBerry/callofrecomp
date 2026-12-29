@@ -7,6 +7,7 @@ Dependency sources and all build/signing artifacts stay in ignored directories.
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import struct
@@ -25,6 +26,17 @@ def run(*args, **kwargs):
 
 
 KEYSTORE_ENV = "CALLOFRECOMP_KEYSTORE"
+
+
+def official_certificate(root):
+    """SHA-256 of the signing certificate that the app itself accepts as official."""
+    source = (root / "android/java/org/callofrecomp/Authenticity.java").read_text(encoding="utf-8")
+    return re.search(r'CERTIFICATE = "([0-9a-f]{64})"', source).group(1)
+
+
+def signer_digest(output):
+    """SHA-256 of the certificate from `apksigner verify --print-certs` output."""
+    return re.search(r"certificate SHA-256 digest: ([0-9a-f]{64})", output).group(1)
 
 
 def default_keystore(root):
@@ -461,6 +473,11 @@ def main():
     run(build_tools / f"apksigner{batch}", "sign", "--ks", key, "--ks-pass", "pass:android",
         "--key-pass", "pass:android", "--out", output, aligned, env=env)
     run(build_tools / f"apksigner{batch}", "verify", "--verbose", output, env=env)
+    certs = subprocess.run([str(build_tools / f"apksigner{batch}"), "verify", "--print-certs", str(output)],
+                           check=True, capture_output=True, text=True, env=env).stdout
+    if signer_digest(certs) != official_certificate(root):
+        print("WARNING: signed with another key: the app will say on every start that this copy was altered. "
+              "For your own build, put its certificate digest in Authenticity.java.")
     run(build_tools / f"zipalign{exe}", "-c", "-P", "16", "4", output)
     print(output)
 

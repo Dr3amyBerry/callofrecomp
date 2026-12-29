@@ -22,6 +22,13 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
+## Sin publicar (para la próxima versión)
+
+- **Aviso al abrir por primera vez:** la app es gratis, solo se distribuye en GitHub y no respaldamos paquetes con archivos del juego. Sale una vez, también a quien actualice.
+- **Aviso de copia alterada** (`Authenticity.java`): compara el SHA-256 del certificado de firma con el oficial; si no coincide, avisa en cada arranque, sin bloquear. El registro de errores añade la línea `Signature`. El builder avisa si se firma con otra clave. Límite: quien modifique la APK también puede quitar esta comprobación.
+- **Botón de Ko-fi:** «Cómprame un café en Ko-fi».
+- Compila y pasa las pruebas; dos APK de prueba, una con la firma oficial y otra con otra clave, se distinguen bien en el PC. **Falta verlo en un teléfono.**
+
 ## Versión 0.3.1 (2026-12-29)
 
 - **#14:** restablecer los botones con los controles ocultos lanzaba una excepción de RetroTouch (sin disposición activa). Arreglado; comprobado en el TECNO desde el menú principal.

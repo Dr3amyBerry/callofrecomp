@@ -34,6 +34,11 @@ class KeystoreTest(unittest.TestCase):
             self.assertFalse(key.exists())
             self.assertIn('cannot update installed copies', str(stop.exception))
 
+    def test_app_knows_the_official_certificate(self):
+        digest = build_android.official_certificate(ROOT)
+        line = 'V3.0 Signer: certificate SHA-256 digest: ' + digest + '\n'
+        self.assertEqual(build_android.signer_digest('Verifies\n' + line), digest)
+
     def test_key_inside_repository_is_refused(self):
         with self.assertRaises(SystemExit) as stop:
             build_android.ensure_keystore(ROOT / 'build-android-package/debug.keystore', ROOT, create=False)

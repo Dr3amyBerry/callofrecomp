@@ -59,7 +59,8 @@ Los microajustes no marcan la agenda.
 ## Versiones publicadas
 
 - Las notas de **cada** release llevan el enlace de apoyo: [Ko-fi](https://ko-fi.com/yosoydreamy) (donación voluntaria; no desbloquea nada).
-- La app tiene un botón «Apoyar en Ko-fi» en el lanzador; no quitarlo.
+- La app tiene un botón «Cómprame un café en Ko-fi» en el lanzador; no quitarlo.
+- Al abrirse avisa una vez de que es gratis y solo está en GitHub, y siempre que la firma no sea la nuestra (`Authenticity.java`). Si algún día cambia la clave, hay que actualizar ahí la huella.
 
 ## Archivos privados (`.local/`, ignorado por git)
 

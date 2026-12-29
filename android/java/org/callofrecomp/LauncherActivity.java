@@ -29,6 +29,9 @@ public final class LauncherActivity extends Activity {
     private TextView status;
     /** Voluntary donation page; nothing in the app is unlocked by it. */
     static final String DONATE_URL = "https://ko-fi.com/yosoydreamy";
+    /** The only official source of the app. */
+    static final String PROJECT_URL = "https://github.com/Dr3amyBerry/callofrecomp";
+    private static boolean alteredShown;  // once per app start
     private Button play, choose, choosePackage;
     private boolean importing;
     public static File originals(Context c) { return new File(c.getExternalFilesDir(null), "originals"); }
@@ -251,11 +254,8 @@ public final class LauncherActivity extends Activity {
         settings.setOnClickListener(v -> ControlSettings.show(this, null));
         layout.addView(settings, spaced(-1, dp(48), 8));
 
-        Button donate = button("♥  " + UiText.t("Apoyar en Ko-fi", "Support on Ko-fi"), KOFI, Color.WHITE, 15, true);
-        donate.setOnClickListener(v -> {
-            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL))); }
-            catch (android.content.ActivityNotFoundException e) { status.setText(DONATE_URL); }
-        });
+        Button donate = button("☕  " + UiText.t("Cómprame un café en Ko-fi", "Buy me a coffee on Ko-fi"), KOFI, Color.WHITE, 15, true);
+        donate.setOnClickListener(v -> open(DONATE_URL));
         layout.addView(donate, spaced(-1, dp(52), 26));
 
         // Installed: the import buttons hide behind this link so they do not confuse.
@@ -278,6 +278,36 @@ public final class LauncherActivity extends Activity {
         credits.setTypeface(Typeface.DEFAULT_BOLD); oneLine(credits, 13);
         layout.addView(credits, spaced(-1, -2, 6));
         setContentView(scroll); refresh();
+        if (Authenticity.altered(this) && !alteredShown) showAltered(); else showWelcome();
+    }
+    private void open(String url) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+        catch (android.content.ActivityNotFoundException e) { status.setText(url); }
+    }
+    /** Somebody changed this APK and signed it with another key: say so on every start, but do not block. */
+    private void showAltered() {
+        alteredShown = true;
+        new AlertDialog.Builder(this).setCancelable(false)
+            .setTitle(UiText.t("⚠ Esta copia fue alterada", "⚠ This copy was altered"))
+            .setMessage(UiText.t(
+                "Esta app no lleva la firma original de CallofRecomp: alguien la modificó y la volvió a publicar. Podría incluir anuncios o código que no es nuestro.\n\nCallofRecomp es gratis. Desinstala esta copia y descarga la original en GitHub:\n",
+                "This app does not carry the original CallofRecomp signature: someone modified it and published it again. It may include ads or code that is not ours.\n\nCallofRecomp is free. Uninstall this copy and download the original from GitHub:\n")
+                + PROJECT_URL)
+            .setPositiveButton(UiText.t("Descargar la original", "Get the original"), (d, w) -> open(PROJECT_URL + "/releases/latest"))
+            .setNegativeButton(UiText.t("Continuar", "Continue"), (d, w) -> showWelcome()).show();
+    }
+    /** Shown until it is accepted once. */
+    private void showWelcome() {
+        android.content.SharedPreferences seen = getSharedPreferences("launcher", MODE_PRIVATE);
+        if (seen.getBoolean("welcome", false)) return;
+        new AlertDialog.Builder(this).setCancelable(false)
+            .setTitle(UiText.t("CallofRecomp es gratis", "CallofRecomp is free"))
+            .setMessage(UiText.t(
+                "Solo se distribuye en GitHub:\n" + PROJECT_URL + "\n\nNo respaldamos paquetes que ya traigan los archivos del juego: usa los de tu propia copia.",
+                "It is only distributed on GitHub:\n" + PROJECT_URL + "\n\nWe do not endorse packages that already include the game files: use the ones from your own copy."))
+            .setPositiveButton(UiText.t("Entendido", "Got it"), (d, w) -> seen.edit().putBoolean("welcome", true).apply())
+            .setNeutralButton(UiText.t("Ver GitHub", "Open GitHub"), (d, w) -> { seen.edit().putBoolean("welcome", true).apply(); open(PROJECT_URL); })
+            .show();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
     private void refresh() {
@@ -422,7 +452,8 @@ public final class LauncherActivity extends Activity {
             .append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT)
             .append("), ABI ").append(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "?").append('\n')
             .append("Game: ").append(game(this).title).append('\n')
-            .append("Graphics mode: ").append(performanceMode(this)).append("\n\n");
+            .append("Graphics mode: ").append(performanceMode(this)).append('\n')
+            .append("Signature: ").append(Authenticity.altered(this) ? "not official" : "ok").append("\n\n");
         File log = new File(profile(this), "codrecomp.log");
         try (RandomAccessFile in = new RandomAccessFile(log, "r")) {
             long offset = Math.max(0, in.length() - limit); in.seek(offset);
