@@ -1,0 +1,66 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Call of Duty",
+  "wikidata": "Q211096",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "project": "CallofRecomp",
+  "status": "released",
+  "targets": [
+    "Android"
+  ],
+  "approach": "Static recompilation of the original x86 executable and DLLs to C, built natively for ARM64",
+  "original": [
+    {
+      "revision": "1.5, Spanish Deluxe Edition (sha1: CoDSP.exe)",
+      "sha1": "3f552cb459a64498b23dd9b44c67e97d9de675a6",
+      "size": 1716224,
+      "files": [
+        {
+          "name": "gamex86.dll",
+          "sha1": "dc3bfd7fbde6286be89d405aa18645de772e630b",
+          "size": 737280
+        },
+        {
+          "name": "cgamex86.dll",
+          "sha1": "8fefe9206a2b7cb07de248d398aa9107ca6247a3",
+          "size": 462848
+        },
+        {
+          "name": "uix86.dll",
+          "sha1": "e9ade4f0e914cbfa425264f9be241c410164081e",
+          "size": 253952
+        }
+      ]
+    },
+    {
+      "revision": "United Offensive 1.51, Spanish Deluxe Edition (sha1: CoDUOSP.exe)",
+      "sha1": "4060e10034fe1ab855e2ff97b84da6e128b2db39",
+      "size": 1806336,
+      "files": [
+        {
+          "name": "uo_gamex86.dll",
+          "sha1": "944c5871b9f7d2d472f4260be998f21549527ca1",
+          "size": 774144
+        },
+        {
+          "name": "uo_cgamex86.dll",
+          "sha1": "b9aca9a051895151b5c766c7ba9df057df053a49",
+          "size": 520192
+        },
+        {
+          "name": "uo_uix86.dll",
+          "sha1": "679bdc09752fe39965fcecf51b0631ce7bf594ec",
+          "size": 258048
+        }
+      ]
+    }
+  ],
+  "maintainers": [
+    {
+      "name": "Dr3amyBerry",
+      "link": "https://github.com/Dr3amyBerry"
+    }
+  ],
+  "notes": "Single-player only: Call of Duty 1.5 and its expansion, United Offensive. Test version: every mission opens, but the campaigns have not been played from start to finish yet. You need your own copy of each game."
+}
