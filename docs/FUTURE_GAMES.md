@@ -6,13 +6,26 @@ Escrita el 2026-12-29. La columna «¿Portable?» es una estimación, no un estu
 
 ## Orden previsto
 
-1. Campañas de *Call of Duty* 1.5 y *United Offensive*, bien en más teléfonos.
-2. Multijugador de *Call of Duty* 1, si todo va bien ([#11](https://github.com/Dr3amyBerry/callofrecomp/issues/11)).
-3. *Call of Duty 2*: un solo juego para PC, sin expansiones y con la campaña en un programa aparte.
+1. *Call of Duty* 1.5 y *United Offensive*: seguir arreglando lo que salga en más teléfonos.
+2. ***Call of Duty 2*: el siguiente.** Un solo juego para PC, sin expansiones y con la campaña en un programa aparte.
+3. *Big Red One* y *Finest Hour*, desde sus versiones para PC (ver «Proyectos en los que apoyarse»).
 4. *World at War*.
 5. *Call of Duty 4*, *Modern Warfare 2* y *Modern Warfare 3*.
 
-Los puntos 2 y 3 pueden cambiar de orden.
+Sin hueco fijo: el multijugador de *Call of Duty* 1 ([#11](https://github.com/Dr3amyBerry/callofrecomp/issues/11)).
+
+## Proyectos en los que apoyarse
+
+Este proyecto es GPL-3.0. Licencias vistas el 2026-12-29; hay que volver a mirarlas antes de usar nada, y avisar a los autores.
+
+| Proyecto | Licencia | Uso |
+| --- | --- | --- |
+| [Big Red One, motor propio](https://github.com/SmokeDoggy044/CoD2-BRO-Native-Loader) | GPL-2.0 o posterior | Compatible. Motor reescrito en C++; los scripts de las misiones siguen siendo x86 de Xbox y en ARM habría que traducirlos. Pide Vulkan 1.3. |
+| [Big Red One, recompilado](https://github.com/jbond2003/COD2-BRO-XBERecomp) | GPL-3.0 | Compatible |
+| [Call of Duty 3, de TGP482](https://github.com/TGP482/CallofDuty3-XEXRecomp) | MIT | Compatible, conservando su aviso |
+| [Call of Duty 3, de zenit2893-cmyk](https://github.com/zenit2893-cmyk/Call-of-Duty-3-PC-Editon) | BSD-3-Clause | Compatible, conservando su aviso |
+| [Finest Hour Remastered](https://github.com/crazyriddler/FinestHourRemastered) | Sin licencia | Solo con permiso del autor |
+| [Call of Duty 3, de FrankHUN88453](https://github.com/FrankHUN88453/CoD3Recomp) | Sin licencia | Solo con permiso del autor |
 
 ## Lista
 
