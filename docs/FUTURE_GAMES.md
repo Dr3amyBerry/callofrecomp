@@ -23,11 +23,11 @@ Los puntos 2 y 3 pueden cambiar de orden.
 | 2003 | **Call of Duty** | PC | ✅ campaña (versión de prueba); 🟢 multijugador |
 | 2004 | **United Offensive** (expansión) | PC | ✅ campaña (versión de prueba) |
 | 2004 | Call of Duty (versión reducida) | N-Gage | ⚪ |
-| 2004 | Finest Hour | PS2, Xbox, GameCube | ⚪ |
+| 2004 | Finest Hour | PS2, Xbox, GameCube | 🔵 en PC: [Finest Hour Remastered](https://github.com/crazyriddler/FinestHourRemastered), recompilado desde la versión de Xbox |
 | 2005 | **Call of Duty 2** | PC, Xbox 360 | 🟢 |
-| 2005 | Big Red One | PS2, Xbox, GameCube | ⚪ |
-| 2006 | Call of Duty 3 | PS2, PS3, Xbox, Xbox 360, Wii | ⚪ |
-| 2007 | Roads to Victory | PSP | ⚪ |
+| 2005 | Big Red One | PS2, Xbox, GameCube | 🔵 en PC: [motor propio](https://github.com/SmokeDoggy044/CoD2-BRO-Native-Loader) para la versión de Xbox |
+| 2006 | Call of Duty 3 | PS2, PS3, Xbox, Xbox 360, Wii | 🔵 en PC: [varios](https://github.com/FrankHUN88453/CoD3Recomp) recompilados desde Xbox 360 |
+| 2007 | Roads to Victory | PSP | ⚪ (hay una [descompilación](https://github.com/ThatFrostyy/cod-rtv-pc) para PC empezada) |
 | 2007 | **Call of Duty 4: Modern Warfare** | PC, PS3, Xbox 360 | 🟡 |
 | 2007 | Call of Duty 4 (DS) | DS | ⚪ |
 | 2008 | **World at War** | PC, PS3, Xbox 360, Wii | 🟡 |
@@ -66,7 +66,7 @@ Los puntos 2 y 3 pueden cambiar de orden.
 
 ## Por qué estos límites
 
-- **Solo juegos con versión de PC de 32 bits.** El traductor de este proyecto parte del ejecutable x86 de Windows. Los exclusivos de consola no lo tienen.
+- **Juegos con versión de PC de 32 bits.** El traductor de este proyecto parte del ejecutable x86 de Windows. Los exclusivos de consola se pueden recompilar con otras herramientas ([PS2Recomp](https://github.com/ran-j/PS2Recomp), [xboxrecomp](https://github.com/sp00nznet/xboxrecomp), [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) para Xbox 360), pero traducen sobre todo el programa: los gráficos, el sonido y el rendimiento en un teléfono siguen siendo mucho trabajo en cada juego.
 - **Hasta 2012.** Desde *Ghosts* las versiones de PC son de 64 bits, mucho más pesadas para un teléfono y con protecciones que no vamos a tocar.
 - **A partir de *Call of Duty 2* cambian los gráficos.** *Call of Duty* 1 usa OpenGL; los siguientes, Direct3D 9. Esa parte sería nueva.
 - **Hace falta una copia propia de cada juego**, igual que ahora.
