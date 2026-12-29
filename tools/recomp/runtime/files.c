@@ -14,6 +14,7 @@
 
 #include "recomp_rt.h"
 #include "file_copy.h"
+#include "pack_entry.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -87,7 +88,7 @@ static void mkdirs_for(const char *path) {
 // ---------------------------------------------------------------- handles
 
 typedef struct { FILE *f; DIR *dir; char pattern[260]; char dirpath[1024]; char rel_dir[1024]; int pass;
-    const uint8_t *mapped; size_t mapped_size; uint64_t position; } handle;
+    const uint8_t *mapped; size_t mapped_size; uint64_t position; char *pack; /* host path of a .pk3 being read */ } handle;
 static handle handles[256];
 
 static uint32_t new_handle(void) {
@@ -147,6 +148,8 @@ K(CreateFileA) {
     uint32_t h = new_handle();
     handles[h].f = f;
     files_opened++;
+    const size_t path_length = strlen(path);
+    if (!(access & 0x40000000u) && path_length >= 4 && !strcasecmp(path + path_length - 4, ".pk3")) handles[h].pack = strdup(path);
     if (!(access & 0x40000000u) && (uint64_t)st.st_size >= files_biggest_size) {  // st valid for reads
         files_biggest_size = (uint64_t)st.st_size;
         snprintf(files_biggest_name, sizeof files_biggest_name, "%s", S(0));
@@ -168,9 +171,60 @@ K(CreateFileA) {
     return HBASE + h;
 }
 
+/* When the game opens a file of a .pk3 it reads that entry's local header, which
+ * says all there is to know: name, method, sizes and where the data begins. */
+static struct { char pack[1100]; uint64_t at; uint32_t size; } pack_reads[16];
+static int pack_read_count = -1;  // -1: not watching
+void files_pack_watch(void) { pack_read_count = 0; }
+static uint32_t le(const uint8_t *p, int n) { uint32_t v = 0; while (n--) v = v << 8 | p[n]; return v; }
+static int pack_name_ends(const char *name, const uint8_t *entry, uint32_t length) {
+    size_t n = strlen(name);
+    if (!n || n > length || (n < length && entry[length - n - 1] != '/')) return 0;
+    for (size_t i = 0; i < n; i++) {
+        int a = (unsigned char)name[i], b = entry[length - n + i];
+        if (a == '\\') a = '/';
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+int files_pack_find(const char *name, pack_entry *out) {
+    int found = 0;
+    const int reads = pack_read_count;
+    pack_read_count = -1;
+    for (int i = reads - 1; i >= 0 && !found; i--) {
+        uint8_t block[4096 + 512];
+        FILE *f = fopen(pack_reads[i].pack, "rb");
+        if (!f) continue;
+        const uint32_t want = pack_reads[i].size < 4096 ? pack_reads[i].size : 4096;
+        size_t have = fseek(f, (long)pack_reads[i].at, SEEK_SET) ? 0 : fread(block, 1, want + 512, f);
+        fclose(f);
+        for (size_t p = 0; p + 30 <= have && p < want; p++) {
+            const uint8_t *b = block + p;
+            if (le(b, 4) != 0x04034b50u) continue;
+            const uint32_t names = le(b + 26, 2), extra = le(b + 28, 2);
+            if (p + 30 + names > have || (le(b + 6, 2) & 9) || !pack_name_ends(name, b + 30, names)) continue;
+            snprintf(out->path, sizeof out->path, "%s", pack_reads[i].pack);
+            out->method = le(b + 8, 2); out->crc = le(b + 14, 4);
+            out->packed = le(b + 18, 4); out->size = le(b + 22, 4);
+            out->data = pack_reads[i].at + p + 30 + names + extra;
+            found = 1;
+            break;
+        }
+    }
+    return found;
+}
+
 K(ReadFile) {
     handle *h = get(A(0) - HBASE);
     if (!h || !h->f) return 0;
+    if (pack_read_count >= 0 && pack_read_count < 16 && h->pack) {
+        const int i = pack_read_count++;
+        snprintf(pack_reads[i].pack, sizeof pack_reads[i].pack, "%s", h->pack);
+        pack_reads[i].at = h->mapped ? h->position : (uint64_t)ftell(h->f);
+        pack_reads[i].size = A(2);
+    }
     size_t n;
     if (h->mapped) {
         uint64_t remaining = h->position < h->mapped_size ? h->mapped_size - h->position : 0;
@@ -223,6 +277,7 @@ K(CloseHandle) {
 #endif
         h->mapped = NULL; h->mapped_size = 0; h->position = 0;
         fclose(h->f); h->f = NULL;
+        free(h->pack); h->pack = NULL;
     }
     return 1;
 }

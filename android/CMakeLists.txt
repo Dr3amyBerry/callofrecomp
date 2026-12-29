@@ -477,7 +477,9 @@ if(CODRECOMP_X87_FCOM_FASTPATH)
   endforeach()
 endif()
 target_compile_options(main PRIVATE -O1 -Wno-unused-function)
-target_link_libraries(main PRIVATE SDL2 GL log android m dl)
+target_link_libraries(main PRIVATE SDL2 GL log android m dl z)
+# Music and ambience are read by their own thread (runtime/audio.c).
+set_property(SOURCE "${ROOT}/tools/recomp/runtime/audio.c" APPEND PROPERTY COMPILE_DEFINITIONS CODRECOMP_ASYNC_STREAMS)
 target_link_libraries(GL m dl)
 foreach(target SDL2 GL main)
   set_target_properties(${target} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"

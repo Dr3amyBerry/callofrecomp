@@ -7,6 +7,11 @@
 #define MINIMP3_FLOAT_OUTPUT
 #define MINIMP3_NO_STDIO
 #include "../third_party/minimp3/minimp3_ex.h"
+#ifdef CODRECOMP_ASYNC_STREAMS
+#include <stdatomic.h>
+#include <zlib.h>
+#include "pack_entry.h"
+#endif
 
 #define SAMPLE_BASE 0x7E000000u
 #define DRIVER 0x7E100001u
@@ -25,8 +30,11 @@ typedef struct {
     int state; // 0 free, 1 reserved by buffer_ready, 2 queued
     int kind;
 } pcm_buffer;
+typedef struct stream_load stream_load;
 typedef struct {
     int allocated, format, playing;
+    stream_load *load;      // the stream is still being read by its thread
+    uint64_t load_frames;   // its length, known from the start
     void *pcm;
     float volume, pan;
     uint32_t frames, rate, loops;
@@ -99,7 +107,10 @@ static int guest_range(uint32_t address, uint32_t size) {
         if (!guest_committed((uint32_t)p)) return 0;
     return 1;
 }
+static void stream_load_cancel(sample *s);
+static void stream_loads_finish(void);
 static void clear_pcm(sample *s) {
+    if (s->load) stream_load_cancel(s);
     if (s->stream) { mp3dec_ex_close(s->stream); free(s->stream); s->stream = NULL; }
     free(s->compressed); s->compressed = NULL;
     s->decoded_frames = 0; s->stream_frame = 0;
@@ -273,7 +284,7 @@ void audio_mix(float *output, uint32_t frames, uint32_t rate) {
     if (!rate) return;
     for (int i = 0; i < SAMPLE_MAX; i++) {
         sample *s = &samples[i];
-        if (!s->allocated || s->playing != 4) continue;
+        if (!s->allocated || s->playing != 4 || s->load) continue;
         mix_voice(s, output, frames, rate);
     }
     mix_movie(output, frames, rate);
@@ -306,6 +317,10 @@ K(open_driver) {
 }
 K(shutdown) {
     (void)esp;
+    lock();
+    for (int i = 0; i < SAMPLE_MAX; i++) if (samples[i].load) stream_load_cancel(&samples[i]);
+    unlock();
+    stream_loads_finish();  // their threads use the device lock
     if (device) SDL_CloseAudioDevice(device);
     device = 0;
     for (int i = 0; i < SAMPLE_MAX; i++) { clear_pcm(&samples[i]); memset(&samples[i], 0, sizeof(sample)); }
@@ -319,13 +334,14 @@ static uint32_t le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] <<
 // buffer and plays its frames as they are, which is what SDL_LoadWAV +
 // SDL_ConvertAudio to float stereo gives, without the copies. Anything else
 // takes the SDL path.
-static int plain_wav(sample *s, unsigned char **bytes, uint32_t length) {
-    const unsigned char *b = *bytes;
+// `have` bytes of the file are enough: the header, up to the data chunk.
+static int plain_wav(sample *s, const unsigned char *b, uint32_t have, uint32_t length) {
     uint32_t fmt = 0, data = 0, data_size = 0, offset = 12;
     while (length >= 8 && offset <= length - 8) {
+        if ((uint64_t)offset + 8 > have) return 0;
         uint32_t id = le32(b + offset), size = le32(b + offset + 4);
         if ((uint64_t)size > length - offset - 8) return 0;
-        if (id == 0x20746d66u && !fmt) { if (size < 16) return 0; fmt = offset + 8; }
+        if (id == 0x20746d66u && !fmt) { if (size < 16 || (uint64_t)offset + 24 > have) return 0; fmt = offset + 8; }
         if (id == 0x61746164u) { data = offset + 8; data_size = size; break; }
         offset += 8 + size + (size & 1);
     }
@@ -339,14 +355,14 @@ static int plain_wav(sample *s, unsigned char **bytes, uint32_t length) {
     if ((uint64_t)le32(b + 4) + 8 > length || (uint64_t)data + data_size > (uint64_t)le32(b + 4) + 8
             || (uint64_t)(data_size / align) * 2 * sizeof(float) > AUDIO_LIMIT) return 0;
     s->kind = bits == 16 ? (channels == 2 ? PCM_S16_STEREO : PCM_S16_MONO) : (channels == 2 ? PCM_U8_STEREO : PCM_U8_MONO);
-    s->pcm = *bytes; *bytes = NULL; s->skip = data;
+    s->skip = data;
     s->frames = data_size / align;
     s->source_rate = s->rate = rate;
     s->is_stream = 1; return 1;
 }
 static int decode_stream(sample *s, unsigned char **bytes, uint32_t length) {
     if (length >= 12 && !memcmp(*bytes, "RIFF", 4) && !memcmp(*bytes + 8, "WAVE", 4)) {
-        if (plain_wav(s, bytes, length)) return 1;
+        if (plain_wav(s, *bytes, length, length)) { s->pcm = *bytes; *bytes = NULL; return 1; }
         SDL_AudioSpec spec; Uint8 *pcm = NULL; Uint32 count = 0;
         if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(*bytes, (int)length), 1, &spec, &pcm, &count)) return 0;
         if (!count || count > AUDIO_LIMIT || spec.channels < 1 || spec.channels > 2
@@ -370,13 +386,170 @@ static int decode_stream(sample *s, unsigned char **bytes, uint32_t length) {
     }
     s->is_stream = 1; return 1;
 }
+static void stream_seek(sample *s, uint64_t frame) {
+    uint64_t total = s->stream->samples / s->stream->info.channels;
+    if (frame > total) frame = total;
+    if (!mp3dec_ex_seek(s->stream, frame * s->stream->info.channels)) {
+        s->stream_frame = frame; s->decoded_frames = 0; s->cursor = 0;
+    }
+}
+
+#ifdef CODRECOMP_ASYNC_STREAMS
+/* Music and ambience start in the middle of the game, and reading a whole one
+ * takes 40-130 ms on a phone (the length alone makes the game inflate it once,
+ * the contents a second time). Miles streams from another thread; so do we: the
+ * game opens and closes the file as always, which tells us its .pk3 entry, and
+ * a thread inflates it from there. What the game asks at once (rate, length)
+ * comes from the WAV header or, for MP3, from a table keyed by the entry's
+ * checksum (tools/recomp/stream_lengths.py). Anything else, such as loose
+ * files or modified sounds, is read the original way. */
+struct stream_load { sample *owner; pack_entry entry; int cancelled; };
+static _Atomic int stream_loads;  // threads alive
+static const unsigned char stream_lengths[] = {
+#embed "stream_lengths.bin"
+};
+enum { STREAM_LENGTH = 16 };  // crc32, size, frames, rate (16 bits), channels (16 bits); sorted
+static const unsigned char *stream_length(uint32_t crc, uint32_t size) {
+    size_t lo = 0, hi = sizeof stream_lengths / STREAM_LENGTH;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        const unsigned char *e = stream_lengths + mid * STREAM_LENGTH;
+        const uint32_t c = le32(e), n = le32(e + 4);
+        if (c == crc && n == size) return e;
+        if (c < crc || (c == crc && n < size)) lo = mid + 1; else hi = mid;
+    }
+    return NULL;
+}
+// The first `want` bytes of the entry; the whole of it is also checked.
+static int stream_read(const pack_entry *e, unsigned char *out, uint32_t want, const int *cancelled) {
+    FILE *f = fopen(e->path, "rb");
+    if (!f) return 0;
+    unsigned char *in = malloc(65536);
+    z_stream z = {0};
+    int ok = 0, rc = Z_OK;
+    if (in && !fseek(f, (long)e->data, SEEK_SET) && inflateInit2(&z, -MAX_WBITS) == Z_OK) {
+        uint32_t left = e->packed;
+        z.next_out = out; z.avail_out = want;
+        while (rc == Z_OK && z.avail_out) {
+            if (!z.avail_in) {
+                if (!left || (cancelled && __atomic_load_n(cancelled, __ATOMIC_RELAXED))) break;
+                const size_t n = fread(in, 1, left < 65536 ? left : 65536, f);
+                if (!n) break;
+                left -= (uint32_t)n; z.next_in = in; z.avail_in = (uInt)n;
+            }
+            rc = inflate(&z, Z_NO_FLUSH);
+        }
+        ok = !z.avail_out && (rc == Z_OK || rc == Z_STREAM_END)
+            && (want < e->size || crc32(0, out, want) == e->crc);
+        inflateEnd(&z);
+    }
+    free(in); fclose(f);
+    return ok;
+}
+static void stream_load_cancel(sample *s) {  // under the device lock
+    __atomic_store_n(&s->load->cancelled, 1, __ATOMIC_RELAXED);
+    s->load = NULL;  // its thread frees it
+}
+static int stream_thread(void *arg) {
+    stream_load *load = arg;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    const Uint64 begun = SDL_GetPerformanceCounter();
+    unsigned char *bytes = malloc(load->entry.size);
+    sample ready = {0};
+    const int ok = bytes && stream_read(&load->entry, bytes, load->entry.size, &load->cancelled)
+        && !__atomic_load_n(&load->cancelled, __ATOMIC_RELAXED) && decode_stream(&ready, &bytes, load->entry.size);
+    lock();
+    if (!load->cancelled) {
+        sample *s = load->owner;
+        s->load = NULL;
+        if (ok) {
+            s->pcm = ready.pcm; s->kind = ready.kind; s->skip = ready.skip; s->frames = ready.frames;
+            s->stream = ready.stream; s->compressed = ready.compressed;
+            ready = (sample){0};
+            if (s->stream && s->cursor) stream_seek(s, (uint64_t)s->cursor);  // position set meanwhile
+        } else { s->playing = 0; error("unable to open or decode audio stream"); }
+    }
+    const int cancelled = load->cancelled;
+    unlock();
+    if (getenv("CODRECOMP_FRAME_STATS"))
+        printf("stream: %u KB in %.1f ms on its thread%s\n", load->entry.size / 1024,
+            (double)(SDL_GetPerformanceCounter() - begun) * 1000 / SDL_GetPerformanceFrequency(),
+            cancelled ? " (stopped)" : ok ? "" : " FAILED");
+    clear_pcm(&ready);
+    free(bytes); free(load);
+    atomic_fetch_sub(&stream_loads, 1);
+    return 0;
+}
+// Fills what the game asks about the stream and starts its thread.
+static int stream_begin(sample *s, const pack_entry *e) {
+    unsigned char head[4096];
+    const uint32_t have = e->size < sizeof head ? e->size : (uint32_t)sizeof head;
+    if (e->method != 8 || e->size < 12 || e->size > AUDIO_LIMIT || !stream_read(e, head, have, NULL)) return 0;
+    if (!memcmp(head, "RIFF", 4) && !memcmp(head + 8, "WAVE", 4)) {
+        if (!plain_wav(s, head, have, e->size)) return 0;
+        s->load_frames = s->frames; s->frames = 0; s->kind = PCM_F32; s->skip = 0;
+    } else {
+        const unsigned char *known = stream_length(e->crc, e->size);
+        if (!known) return 0;
+        s->load_frames = le32(known + 8);
+        s->source_rate = s->rate = known[12] | known[13] << 8;
+        s->is_stream = 1;
+    }
+    stream_load *load = calloc(1, sizeof *load);
+    if (!load) return 0;
+    load->entry = *e; s->load = load;
+    return 1;
+}
+static int stream_async(void) {
+    static int enabled = -1;
+    if (enabled < 0) enabled = getenv("CODRECOMP_SYNC_STREAMS") == NULL;
+    return enabled;
+}
+static uint32_t open_stream_async(const pack_entry *entry) {
+    sample candidate = {.allocated=1, .volume=1, .pan=0.5f, .loops=1};
+    if (!stream_begin(&candidate, entry)) return 0;
+    uint32_t result = 0;
+    lock();
+    for (int i = 0; i < SAMPLE_MAX; i++) if (!samples[i].allocated) {
+        samples[i] = candidate; samples[i].load->owner = &samples[i];
+        result = SAMPLE_BASE+i+1; break;
+    }
+    unlock();
+    if (!result) { free(candidate.load); return 0; }
+    atomic_fetch_add(&stream_loads, 1);
+    SDL_Thread *thread = SDL_CreateThread(stream_thread, "sound stream", candidate.load);
+    if (thread) { SDL_DetachThread(thread); return result; }
+    atomic_fetch_sub(&stream_loads, 1);
+    lock(); memset(lookup(result), 0, sizeof(sample)); unlock();
+    free(candidate.load);
+    return 0;
+}
+static void stream_loads_finish(void) { while (atomic_load(&stream_loads)) SDL_Delay(1); }
+#else
+static void stream_load_cancel(sample *s) { s->load = NULL; }
+static void stream_loads_finish(void) {}
+#endif
 K(open_stream) {
     // Invoke the original filesystem only on the engine thread, outside the SDL lock.
     for (int i = 0; i < 4; i++) if (!file_callbacks[i]) { error("stream filesystem callbacks unavailable"); return 0; }
     uint32_t scratch = guest_heap_alloc(65536), out = guest_heap_alloc(4);
     if (!scratch || !out) { guest_heap_free(scratch); guest_heap_free(out); return 0; }
     uint32_t a[3] = {A(1), out, 0};
+#ifdef CODRECOMP_ASYNC_STREAMS
+    if (stream_async()) files_pack_watch();
+#endif
     uint32_t opened = guest_call(file_callbacks[0], 2, a), handle = mem32(out);
+#ifdef CODRECOMP_ASYNC_STREAMS
+    pack_entry entry;
+    if (stream_async() && files_pack_find((const char *)G(A(1)), &entry) && opened && handle) {
+        const uint32_t loading = open_stream_async(&entry);
+        if (loading) {
+            a[0] = handle; guest_call(file_callbacks[1], 1, a);
+            guest_heap_free(scratch); guest_heap_free(out);
+            return loading;
+        }
+    }
+#endif
     unsigned char *bytes = NULL; uint32_t result = 0;
     sample candidate = {.allocated=1, .volume=1, .pan=0.5f, .loops=1};
     if (opened && handle) {
@@ -408,26 +581,19 @@ K(open_stream) {
     if (!result) error("unable to open or decode audio stream");
     return result;
 }
-static void stream_seek(sample *s, uint64_t frame) {
-    uint64_t total = s->stream->samples / s->stream->info.channels;
-    if (frame > total) frame = total;
-    if (!mp3dec_ex_seek(s->stream, frame * s->stream->info.channels)) {
-        s->stream_frame = frame; s->decoded_frames = 0; s->cursor = 0;
-    }
-}
 K(start_stream) { lock(); sample *s = lookup(A(0)); if (s && s->is_stream) { if (s->stream) stream_seek(s, 0); else s->cursor = 0; s->playing = 4; } unlock(); return 0; }
 K(pause_stream) { lock(); sample *s = lookup(A(0)); if (s && s->is_stream) s->playing = A(1) ? 8 : 4; unlock(); return 0; }
 K(stream_ms_position) {
     lock(); sample *s = lookup(A(0));
     if (s && s->is_stream) {
-        uint64_t total = s->stream ? s->stream->samples / s->stream->info.channels : s->frames;
+        uint64_t total = s->load ? s->load_frames : s->stream ? s->stream->samples / s->stream->info.channels : s->frames;
         uint64_t position = (s->stream ? s->stream_frame : 0) + (uint64_t)s->cursor;
         if (guest_range(A(1), 4)) wr(G(A(1)), 4, total * 1000 / s->source_rate);
         if (guest_range(A(2), 4)) wr(G(A(2)), 4, position * 1000 / s->source_rate);
     }
     unlock(); return 0;
 }
-K(set_stream_ms_position) { lock(); sample *s = lookup(A(0)); if (s && s->is_stream) { uint64_t frame = (uint64_t)A(1) * s->source_rate / 1000; if (s->stream) stream_seek(s, frame); else s->cursor = fmin(s->frames, frame); } unlock(); return 0; }
+K(set_stream_ms_position) { lock(); sample *s = lookup(A(0)); if (s && s->is_stream) { uint64_t frame = (uint64_t)A(1) * s->source_rate / 1000; if (s->stream) stream_seek(s, frame); else s->cursor = fmin(s->load ? s->load_frames : s->frames, frame); } unlock(); return 0; }
 K(last_error) { (void)esp; return guest_strdup(audio_error); }
 K(enumerate) {
     if (mem32(A(0))) return 0;
