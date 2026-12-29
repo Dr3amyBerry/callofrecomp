@@ -32,6 +32,10 @@ final class ControlSettings {
         void touchOpacityChanged();
         void setFpsVisible(boolean visible);
         void gamepadChanged();
+        void touchModesChanged();
+        void cheatsChanged();
+        void cheat(String name);
+        void toggleConsole();
     }
 
     static final String[][] ACTIONS = {
@@ -41,7 +45,10 @@ final class ControlSettings {
         {"grenade", "Granada", "Grenade"}, {"melee", "Golpe", "Melee"},
         {"lean_left", "Inclinarse izq.", "Lean left"}, {"lean_right", "Inclinarse der.", "Lean right"},
         {"objectives", "Objetivos", "Objectives"},
-        {"sprint", "Correr (United Offensive)", "Sprint (United Offensive)"}, {"menu", "Menú", "Menu"}};
+        {"sprint", "Correr (United Offensive)", "Sprint (United Offensive)"},
+        {"fire_mode", "Modo de disparo", "Fire mode"}, {"weapon_1", "Arma 1", "Weapon 1"},
+        {"weapon_2", "Arma 2", "Weapon 2"}, {"weapon_3", "Pistola", "Pistol"},
+        {"console", "Consola", "Console"}, {"menu", "Menú", "Menu"}};
 
     private static SharedPreferences pad(Context c) { return c.getSharedPreferences("pad", Context.MODE_PRIVATE); }
 
@@ -52,8 +59,17 @@ final class ControlSettings {
     static float touchOpacity(Context c) {
         return c.getSharedPreferences("display", Context.MODE_PRIVATE).getInt("touch_opacity", 100) / 100f;
     }
-    static boolean showFps(Context c) {
-        return c.getSharedPreferences("display", Context.MODE_PRIVATE).getBoolean("fps", false);
+    private static SharedPreferences display(Context c) { return c.getSharedPreferences("display", Context.MODE_PRIVATE); }
+    static boolean showFps(Context c) { return display(c).getBoolean("fps", false); }
+    /** FIRE does not move the view while it is held and dragged. */
+    static boolean fixedFire(Context c) { return display(c).getBoolean("fixed_fire", false); }
+    static boolean leanToggle(Context c) { return display(c).getBoolean("lean_toggle", false); }
+    static boolean cheats(Context c) { return display(c).getBoolean("cheats", false); }
+    /** The whole game in 4:3 with black bars at the sides; read when the game starts. */
+    static boolean fourThirds(Context c) { return display(c).getBoolean("four_thirds", false); }
+    /** 0 = original, 1 = toggle, 2 = hold; stance is "crouch" or "prone". */
+    static int stance(Context c, String stance) {
+        return Math.max(0, Math.min(2, display(c).getInt(stance + "_mode", 0)));
     }
 
     /** 2D mode read by the native host at start-up: profile/ui_aspect "1" = centred 4:3 (default), "0" = stretched. */
@@ -181,6 +197,14 @@ final class ControlSettings {
             box.addView(resetTouch);
         }
 
+        Runnable modes = () -> { if (game != null) { game.touchModesChanged(); game.gamepadChanged(); } };
+        check(box, "fixed_fire", fixedFire(activity), UiText.t("Botón de disparo fijo (no mueve la cámara)",
+            "Fixed fire button (does not move the camera)"), modes);
+        check(box, "lean_toggle", leanToggle(activity), UiText.t("Inclinarse con un toque (otro toque para volver)",
+            "Tap to lean (tap again to straighten up)"), modes);
+        stanceButton(box, "crouch", UiText.t("Agacharse", "Crouch"), modes);
+        stanceButton(box, "prone", UiText.t("Tumbarse", "Prone"), modes);
+
         header(box, UiText.t("Pantalla", "Display"));
         CheckBox fps = new CheckBox(activity);
         fps.setText(UiText.t("Mostrar FPS", "Show FPS"));
@@ -192,6 +216,8 @@ final class ControlSettings {
         box.addView(fps);
         if (game == null) {  // read when the game starts: only offered in the launcher
             TextView uiLabel = new TextView(activity);
+            check(box, "four_thirds", fourThirds(activity), UiText.t("Juego en 4:3 con barras negras",
+                "Whole game in 4:3 with black bars"), () -> { });
             uiLabel.setText(UiText.t("Menús", "Menus"));
             box.addView(uiLabel);
             RadioGroup ui = new RadioGroup(activity);
@@ -205,6 +231,25 @@ final class ControlSettings {
             ui.check(centredUi(activity) ? centred.getId() : stretched.getId());
             ui.setOnCheckedChangeListener((g, id) -> setCentredUi(activity, id == centred.getId()));
             box.addView(ui);
+        }
+
+        header(box, UiText.t("Consola y trucos", "Console and cheats"));
+        if (game != null) button(box, UiText.t("Abrir o cerrar la consola", "Open or close the console"),
+            () -> { dialog.dismiss(); game.toggleConsole(); });
+        LinearLayout cheatButtons = new LinearLayout(activity);
+        cheatButtons.setOrientation(LinearLayout.VERTICAL);
+        cheatButtons.setVisibility(cheats(activity) ? View.VISIBLE : View.GONE);
+        check(box, "cheats", cheats(activity), UiText.t("Permitir trucos", "Allow cheats"), () -> {
+            cheatButtons.setVisibility(cheats(activity) ? View.VISIBLE : View.GONE);
+            if (game != null) game.cheatsChanged();
+        });
+        if (game != null) {
+            String[][] cheats = {{"god", UiText.t("Modo dios (sí/no)", "God mode (on/off)")},
+                {"give", UiText.t("Todas las armas y munición", "All weapons and ammo")},
+                {"notarget", UiText.t("Los enemigos te ignoran (sí/no)", "Enemies ignore you (on/off)")},
+                {"noclip", UiText.t("Atravesar paredes (sí/no)", "Walk through walls (on/off)")}};
+            for (String[] cheat : cheats) button(cheatButtons, cheat[1], () -> { dialog.dismiss(); game.cheat(cheat[0]); });
+            box.addView(cheatButtons);
         }
 
         header(box, UiText.t("Mando", "Controller"));
@@ -310,6 +355,39 @@ final class ControlSettings {
             else if (hy > 0.5f) once.accept(KeyEvent.KEYCODE_DPAD_DOWN);
             return true;
         });
+    }
+
+    private static void button(LinearLayout box, String text, Runnable tapped) {
+        Button b = new Button(box.getContext());
+        b.setAllCaps(false); b.setText(text);
+        b.setOnClickListener(v -> tapped.run());
+        box.addView(b);
+    }
+    /** A stored yes/no option. */
+    private static void check(LinearLayout box, String key, boolean on, String text, Runnable changed) {
+        CheckBox c = new CheckBox(box.getContext());
+        c.setText(text); c.setChecked(on);
+        c.setOnCheckedChangeListener((b, value) -> {
+            display(box.getContext()).edit().putBoolean(key, value).apply();
+            changed.run();
+        });
+        box.addView(c);
+    }
+    /** Each tap moves on to the next mode of a stance button. */
+    private static void stanceButton(LinearLayout box, String stance, String name, Runnable changed) {
+        Button b = new Button(box.getContext());
+        b.setAllCaps(false);
+        Runnable text = () -> {
+            String[] modes = {UiText.t("normal (se levanta con SALTAR)", "normal (JUMP stands up)"),
+                UiText.t("un toque baja, otro levanta", "tap down, tap up"), UiText.t("mientras se mantiene", "while held")};
+            b.setText(name + ":  " + modes[stance(box.getContext(), stance)]);
+        };
+        text.run();
+        b.setOnClickListener(v -> {
+            display(box.getContext()).edit().putInt(stance + "_mode", (stance(box.getContext(), stance) + 1) % 3).apply();
+            text.run(); changed.run();
+        });
+        box.addView(b);
     }
 
     private static void header(LinearLayout box, String text) {

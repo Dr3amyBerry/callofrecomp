@@ -38,7 +38,51 @@ public final class GameActivity extends SDLActivity {
         @Override public void touchOpacityChanged() { if (controls != null) controls.applyOpacity(); }
         @Override public void setFpsVisible(boolean visible) { GameActivity.this.setFpsVisible(visible); }
         @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
+        @Override public void touchModesChanged() { if (controls != null) controls.applyModes(); }
+        @Override public void cheatsChanged() { nativeCheats(ControlSettings.cheats(GameActivity.this)); }
+        @Override public void cheat(String name) { tapKey(TouchInput.cheatKey(name)); }
+        @Override public void toggleConsole() { tapKey(TouchInput.CONSOLE_KEY); }
     };
+    /** After the settings panel has closed and the game has the focus again. */
+    private void tapKey(int code) {
+        loadingHandler.postDelayed(() -> { nativeInput(1, code, 1, 0); nativeInput(1, code, 0, 0); }, 200);
+    }
+    /** Shown while the game's console is open: Android's keyboard and a way out. */
+    private View consoleBar;
+    private boolean consoleOpen;
+    private void consoleState(boolean open) {
+        if (open == consoleOpen) return;
+        consoleOpen = open;
+        if (consoleBar != null) consoleBar.setVisibility(open ? View.VISIBLE : View.GONE);
+        showKeyboard(open);
+    }
+    /** The console covers the upper half of the screen and is typed in at its last line. */
+    private void showKeyboard(boolean shown) { nativeKeyboard(shown ? mLayout.getHeight() / 2 : 0); }
+    private View consoleBar(int height) {
+        LinearLayout bar = new LinearLayout(this);
+        String[] texts = {UiText.t("TECLADO", "KEYBOARD"), UiText.t("CERRAR", "CLOSE")};
+        for (int i = 0; i < texts.length; i++) {
+            boolean keyboard = i == 0;
+            android.widget.Button button = new android.widget.Button(this);
+            button.setText(texts[i]); button.setAlpha(.8f); button.setFocusable(false);
+            button.setOnClickListener(v -> { if (keyboard) showKeyboard(true); else gameHooks.toggleConsole(); });
+            bar.addView(button, new LinearLayout.LayoutParams(-2, height));
+        }
+        android.widget.RelativeLayout.LayoutParams at = new android.widget.RelativeLayout.LayoutParams(-2, -2);
+        at.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
+        at.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+        // Beside the input line: the window scrolls up under the keyboard, but never past that line.
+        android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
+        at.topMargin = Math.min(screen.widthPixels, screen.heightPixels) / 2 - height;
+        bar.setVisibility(View.GONE);
+        mLayout.addView(bar, at);
+        return bar;
+    }
+    /** The view the game draws in. */
+    static View gameView() { return mSurface; }
+    public static native void nativeCheats(boolean allowed);
+    /** Android's keyboard for the engine (SDL text input): lower edge of the text line, 0 hides it. */
+    public static native void nativeKeyboard(int bottom);
     private View loading;
     private TextView loadingText, loadingPercent, loadingSubtitle;
     private String introMap;  // map whose place/date the subtitle shows (or is loading)
@@ -68,6 +112,7 @@ public final class GameActivity extends SDLActivity {
             int phase = nativeLoadState();
             // A loading screen counts as a menu: no touch controls behind it.
             if (controls != null) controls.menuState(phase != 0 || menuActive());
+            consoleState(phase == 0 && (nativeKeyCatchers() & 1) != 0);
             if (phase != loadingPhase) {
                 loadingPhase = phase; shadersInBar = false;
                 loading.setVisibility(phase == 0 ? View.GONE : View.VISIBLE);
@@ -195,7 +240,9 @@ public final class GameActivity extends SDLActivity {
         super.onCreate(saved);
         setWindowStyle(true);
         gamepad.reload(this);
+        nativeCheats(ControlSettings.cheats(this));
         if (mLayout != null) {
+            mLayout.setBackgroundColor(Color.BLACK);  // bars of the 4:3 screen
             controls = new TouchControls(this);
             mLayout.addView(controls, new ViewGroup.LayoutParams(-1, -1));
             LoadingScreen overlay = new LoadingScreen(this);  // original artwork, symmetric
@@ -209,20 +256,27 @@ public final class GameActivity extends SDLActivity {
             fps = new TextView(this);
             fps.setTextColor(Color.rgb(170, 255, 120)); fps.setTextSize(14);
             fps.setShadowLayer(3, 1, 1, Color.BLACK); fps.setPadding(16, 8, 16, 8);
-            mLayout.addView(fps, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+            // At the right, to the left of the gear: rounded corners never cover it.
+            int gearSize = Math.round(48 * getResources().getDisplayMetrics().density);
+            android.widget.RelativeLayout.LayoutParams fpsAt = new android.widget.RelativeLayout.LayoutParams(-2, gearSize);
+            fpsAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
+            fpsAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+            fpsAt.rightMargin = gearSize;
+            fps.setGravity(Gravity.CENTER_VERTICAL);
+            mLayout.addView(fps, fpsAt);
             setFpsVisible(ControlSettings.showFps(this));
             // Always-visible translucent gear: touch controls, FPS and controller settings.
             TextView gear = new TextView(this);
             gear.setText("⚙"); gear.setTextSize(26); gear.setTextColor(Color.WHITE); gear.setAlpha(.45f);
             gear.setShadowLayer(4, 0, 0, Color.BLACK); gear.setGravity(Gravity.CENTER);
             gear.setContentDescription(UiText.t("Ajustes", "Settings"));
-            int gearSize = Math.round(48 * getResources().getDisplayMetrics().density);
             gear.setOnClickListener(v -> ControlSettings.show(this, gameHooks));
             // SDL's mLayout is a RelativeLayout: FrameLayout gravity would be ignored (gear at the left).
             android.widget.RelativeLayout.LayoutParams gearAt = new android.widget.RelativeLayout.LayoutParams(gearSize, gearSize);
             gearAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
             gearAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
             mLayout.addView(gear, gearAt);
+            consoleBar = consoleBar(gearSize);
         }
     }
     @Override protected void onResume() {

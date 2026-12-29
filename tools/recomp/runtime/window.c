@@ -395,12 +395,13 @@ static void key_codes(SDL_Scancode sc, uint32_t *scan, uint32_t *vk) {
 
 #define INPUT_CODE 0x434F4400
 int window_push_input(int kind, int control, int x, int y) {
-    if (!(SDL_WasInit(SDL_INIT_EVENTS)) || kind < 0 || kind > 4) return 0;
+    if (!(SDL_WasInit(SDL_INIT_EVENTS)) || kind < 0 || kind > 5) return 0;
     if (kind == 0 && (control < 0 || control > 2 || x < 0 || x > 65535 || y < 0 || y > 65535)) return 0;
     if (kind == 1 && (control <= 0 || control >= SDL_NUM_SCANCODES || (x != 0 && x != 1))) return 0;
     if (kind == 2 && ((control != SDL_BUTTON_LEFT && control != SDL_BUTTON_RIGHT && control != SDL_BUTTON_MIDDLE) || (x != 0 && x != 1))) return 0;
     if (kind == 3 && (control || x < -32768 || x > 32767 || y < -32768 || y > 32767)) return 0;
     if (kind == 4 && (control < 0 || control > 1 || x < 0 || x > 65535 || y < 0 || y > 65535)) return 0;
+    if (kind == 5 && (control < 0 || control > 1 || x < 0 || x > 65535)) return 0;
     SDL_Event e = {0};
     e.type = SDL_USEREVENT;
     e.user.code = INPUT_CODE + kind;
@@ -414,11 +415,17 @@ static void pump(void) {
     // Leave room for the largest expansion (SDL_TEXTINPUT's 31 characters).
     // Keep remaining events in SDL's queue until the guest drains its messages.
     while ((q_head - q_tail - 1 + 256) % 256 >= 32 && SDL_PollEvent(&e)) {
-        if (e.type == SDL_USEREVENT && e.user.code >= INPUT_CODE && e.user.code <= INPUT_CODE + 4) {
+        if (e.type == SDL_USEREVENT && e.user.code >= INPUT_CODE && e.user.code <= INPUT_CODE + 5) {
             int kind = e.user.code - INPUT_CODE, control = (int)(intptr_t)e.user.data1;
             uint32_t packed = (uint32_t)(uintptr_t)e.user.data2;
             int x = packed & 65535, y = packed >> 16;
             memset(&e, 0, sizeof e);
+            if (kind == 5) {  // on-screen keyboard; its text arrives as SDL_TEXTINPUT
+                // Android scrolls the window until this rectangle clears the keyboard.
+                SDL_Rect line = {0, x > 40 ? x - 40 : 0, 200, 40};
+                if (control) { SDL_SetTextInputRect(&line); SDL_StartTextInput(); } else SDL_StopTextInput();
+                continue;
+            }
             if (kind == 0 || kind == 4) {
                 if (kind == 4 && control == 1) { pending_menu_click = 0; continue; }
                 uint32_t target_x = (uint32_t)((uint64_t)x * (win_w - 1) / 65535);
@@ -711,7 +718,7 @@ K(SwapBuffers) {
     }
     {   /* Always-on, cheap: frames per second x10 for the optional on-screen counter. */
         extern void guest_debug_force_cheats(void);
-        guest_debug_force_cheats();  // test aid; no-op unless profile/force_cheats
+        guest_debug_force_cheats();  // no-op unless allowed in the settings
         static Uint64 psa_saved;  // save new shader programs while a loading screen is up
         // with frame stats also while playing: the tests stop the app without warning
         if ((window_load_state() != 0 || getenv("CODRECOMP_FRAME_STATS")) && SDL_GetTicks64() - psa_saved >= 2000) {

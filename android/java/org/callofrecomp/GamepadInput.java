@@ -89,6 +89,7 @@ final class GamepadInput {
     void reload(Context context) {
         releaseAll();
         mapping = ControlSettings.mapping(context);
+        input.setStanceModes(ControlSettings.stance(context, "crouch"), ControlSettings.stance(context, "prone"));
         sensitivity = ControlSettings.sensitivity(context);
         signX = ControlSettings.invertX(context) ? -1f : 1f;
         signY = ControlSettings.invertY(context) ? -1f : 1f;

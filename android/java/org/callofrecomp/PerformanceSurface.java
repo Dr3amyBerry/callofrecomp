@@ -12,16 +12,25 @@ import org.libsdl.app.SDLSurface;
 /** Lower EGL-buffer resolution, with Android scaling it across the full view. */
 final class PerformanceSurface extends SDLSurface {
     private final int mode;
+    private final boolean fourThirds;  // the whole game in the middle, black bars at the sides
     PerformanceSurface(Context context, int mode) {
-        super(context); this.mode = mode;
+        super(context); this.mode = mode; fourThirds = ControlSettings.fourThirds(context);
         // SDL adds this view to a RelativeLayout without explicit parameters.
         // WRAP_CONTENT measures a fixed-size SurfaceView at its buffer size,
         // leaving most of a high-resolution phone black. Fill the display view;
         // setFixedSize controls only the cheaper EGL buffer inside it.
-        setLayoutParams(new RelativeLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        RelativeLayout.LayoutParams fill = new RelativeLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        fill.addRule(RelativeLayout.CENTER_IN_PARENT);
+        setLayoutParams(fill);
         DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-        configure(metrics.widthPixels, metrics.heightPixels);
+        int width = Math.max(metrics.widthPixels, metrics.heightPixels), height = Math.min(metrics.widthPixels, metrics.heightPixels);
+        configure(fourThirds ? Math.min(width, height * 4 / 3) : width, height);
+    }
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
+        if (fourThirds && width * 3 > height * 4) setMeasuredDimension(height * 4 / 3, height);
+        else super.onMeasure(widthSpec, heightSpec);
     }
     private void configure(int width, int height) {
         int[] size = RenderProfile.size(width, height, mode);

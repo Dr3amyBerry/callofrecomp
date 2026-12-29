@@ -17,6 +17,19 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeInput(
     return window_push_input(kind, control, x, y);
 }
 
+/* nativeKeyboard: Android's keyboard for the console; bottom is the lower edge of its
+ * input line in view pixels, 0 hides the keyboard. */
+/* Settings: allow the game's own cheat commands (guest.c applies it). */
+extern void guest_allow_cheats(int allowed);
+JNIEXPORT void JNICALL Java_org_callofrecomp_GameActivity_nativeCheats(JNIEnv *env, jclass cls, jboolean allowed) {
+    (void)env; (void)cls;
+    guest_allow_cheats(allowed);
+}
+JNIEXPORT void JNICALL Java_org_callofrecomp_GameActivity_nativeKeyboard(JNIEnv *env, jclass cls, jint bottom) {
+    (void)env; (void)cls;
+    window_push_input(5, bottom > 0, bottom, 0);
+}
+
 extern int window_fps(void);
 extern uint8_t *MEM;
 /* cls.keyCatchers (Key_GetCatcher returns it; bit 1 console,

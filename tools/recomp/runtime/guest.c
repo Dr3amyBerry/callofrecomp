@@ -113,17 +113,21 @@ void guest_commit(uint32_t addr, uint32_t size) {
 
 int guest_committed(uint32_t addr) { return committed[addr >> 12]; }
 
-/* Test aid only (CODRECOMP_FORCE_CHEATS=1, set when profile/force_cheats
- * exists): CoD 1.5 SP rejects cheat commands even with sv_cheats 1 at start.
+/* "Allow cheats" of the settings, off by default (tests: CODRECOMP_FORCE_CHEATS=1,
+ * set when profile/force_cheats exists): CoD 1.5 SP rejects cheat commands even with sv_cheats 1 at start.
  * gamex86 CheatsOk (0x20016bf0) reads its vmCvar copy of sv_cheats at
  * 0x2029762c, refreshed from the engine only when the cvar changes, so writing
- * 1 there once per frame lets `give` work for visual checks (scopes, HUD).
- * Never active in normal play. */
+ * 1 there once per frame makes god, give, notarget and noclip work. */
+static volatile int cheats_allowed;
+void guest_allow_cheats(int allowed) { cheats_allowed = allowed != 0; }
 void guest_debug_force_cheats(void) {
     static int enabled = -1;
     if (enabled < 0) { const char *v = getenv("CODRECOMP_FORCE_CHEATS"); enabled = v && v[0] == '1'; }
-    if (!enabled || !MEM || !guest_committed(GAME_CHEATS_INTEGER)) return;
-    if (mem32(GAME_CHEATS_INTEGER) != 1u) wr(G(GAME_CHEATS_INTEGER), 4, 1u);
+    static int applied;
+    const int on = enabled || cheats_allowed;
+    if ((!on && !applied) || !MEM || !guest_committed(GAME_CHEATS_INTEGER)) return;
+    if (mem32(GAME_CHEATS_INTEGER) != (uint32_t)on) wr(G(GAME_CHEATS_INTEGER), 4, (uint32_t)on);
+    applied = on;
 }
 
 /* Guest heap. Observable contract (tests/guest_heap_diff_smoke.c replays it
@@ -1118,15 +1122,15 @@ void codsp_ui_aspect_video(uint8_t *regs, uint8_t *mem) {
 }
 #endif
 
-// 0x004cdcc0 (x, y, font, scale, ...): text command; x at ESP+4.
+// 0x004cdcc0 (x, y, font, scale, ...): text command; x at ESP+4, y at ESP+8.
 void codsp_ui_aspect_text(uint8_t *regs, uint8_t *mem) {
     ui_aspect a;
     ui_aspect_text_zone_now = UI_ZONE_CENTRE;
     if (!ui_aspect_current(&a)) return;
     uint32_t esp;
     memcpy(&esp, regs + REG_ESP, sizeof esp);
-    if (esp > UINT32_MAX - 8u || !ui_aspect_guest_span(esp + 4u, 4u)) return;
-    ui_aspect_text_zone_now = ui_aspect_text_zone(&a, ui_aspect_ld(mem + esp + 4u));
+    if (esp > UINT32_MAX - 8u || !ui_aspect_guest_span(esp + 4u, 8u)) return;
+    ui_aspect_text_zone_now = ui_aspect_text_zone(&a, ui_aspect_ld(mem + esp + 4u), ui_aspect_ld(mem + esp + 8u));
 }
 
 // cgame: the crosshair (0x3000ff00) and the point where a direction meets the

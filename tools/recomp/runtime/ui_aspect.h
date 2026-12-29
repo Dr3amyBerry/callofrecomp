@@ -208,14 +208,18 @@ static inline int ui_aspect_rewrite_stretch_args_z(const ui_aspect *a0, uint8_t 
 
 // Zone of a whole text string from its start X (0x004cdcc0 has no width yet).
 // The text emitter receives X in virtual 640 units (UI audit 2026-12-23): ammo
-// "15 | 285" starts at 573/640. Right third -> right anchored (ammo, weapon
-// name), hugging the left border (< 10 %) -> left (objectives), anything else
+// "15 | 285" starts at 573/640. Right third of the bottom HUD band (as for the
+// pictures) -> right anchored; above it, the numbers of the weapon slots stay
+// centred with their icons. Hugging the left border -> left in the bottom band (< 10 %)
+// and for the game messages, which start at 5; the objectives list (text from 20,
+// its boxes from 6) stays centred with its boxes and lines. Anything else
 // (subtitles start at ~22 %, centred messages) -> centred.
-static inline int ui_aspect_text_zone(const ui_aspect *a, float x640) {
+static inline int ui_aspect_text_zone(const ui_aspect *a, float x640, float y640) {
     if (!a->hud || !isfinite(x640)) return UI_ZONE_CENTRE;
     const float u = x640 / 640.0f;
-    if (u > 2.0f / 3.0f) return UI_ZONE_RIGHT;
-    if (u < 0.10f) return UI_ZONE_LEFT;
+    const int band = y640 >= 480.0f * 0.8f;
+    if (u > 2.0f / 3.0f && band) return UI_ZONE_RIGHT;
+    if (u < 0.10f && (band || x640 < 12.0f)) return UI_ZONE_LEFT;
     return UI_ZONE_CENTRE;
 }
 

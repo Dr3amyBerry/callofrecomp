@@ -39,7 +39,10 @@ final class TouchControls extends FrameLayout {
             {"menu", UiText.t("MENÚ", "MENU")}, {"prone", UiText.t("TUMBARSE", "PRONE")},
             {"lean_left", UiText.t("INCL. IZQ.", "LEAN LEFT")},
             {"lean_right", UiText.t("INCL. DER.", "LEAN RIGHT")},
-            {"objectives", UiText.t("OBJETIVOS", "OBJECTIVES")}, {"sprint", UiText.t("CORRER", "SPRINT")}};
+            {"objectives", UiText.t("OBJETIVOS", "OBJECTIVES")}, {"sprint", UiText.t("CORRER", "SPRINT")},
+            {"fire_mode", UiText.t("MODO\nDISPARO", "FIRE\nMODE")}, {"weapon_1", UiText.t("ARMA\n1", "WEAPON\n1")},
+            {"weapon_2", UiText.t("ARMA\n2", "WEAPON\n2")}, {"weapon_3", UiText.t("PISTOLA", "PISTOL")},
+            {"console", UiText.t("CONSOLA", "CONSOLE")}};
         for (String[] action : actions) retro.registerAction(action[0], action[1]);
         // Default layout (MW-style, from issue #2; mock-up 2400x1080 in entregas/):
         // left thumb moves and aims, right thumb fires with stance/jump/reload
@@ -66,7 +69,7 @@ final class TouchControls extends FrameLayout {
         boolean uo = LauncherActivity.game(context) == Game.UO;
         if (uo) layout.add(RetroTouchControl.button("sprint_button", "sprint", UiText.t("CORRER", "SPRINT"), 0.3021f, 0.6600f, 0.1185f));
         retro.setGameplayLayout(new RetroTouchLayout(uo ? "callofrecomp_uo_v1" : "callofrecomp_sp_training_v1", layout));
-        retro.setLookWhileHoldingAction("fire", true);
+        applyModes();
         retro.setAutoHideOnController(false);
         retro.setEditButtonVisible(false);  // the in-game gear (GameActivity) opens the editor
         retro.setListener(new RetroTouchAdapter() {
@@ -76,7 +79,7 @@ final class TouchControls extends FrameLayout {
                     // Let RetroTouch finish its pointer callback before resetting
                     // its pointer collection and switching to touch pass-through.
                     post(() -> { showControls(false); hideForMenu(); });
-                } else input.action(action, pressed);
+                } else if (!lean(action, pressed)) input.action(action, pressed);
             }
             @Override public void onMove(float x, float y) { input.move(x, y); }
             @Override public void onLook(float x, float y) { input.look(x, y); }
@@ -93,6 +96,31 @@ final class TouchControls extends FrameLayout {
         android.content.SharedPreferences prefs = context.getSharedPreferences("display", Context.MODE_PRIVATE);
         boolean wanted = prefs.contains("touch") ? prefs.getBoolean("touch", true) : !gamepadConnected();
         if (wanted) hideForMenu();
+    }
+    private boolean leanToggle;
+    private String leaning;  // side held by the lean toggle, or null
+    /** Player options of the touch buttons; also called while playing. */
+    void applyModes() {
+        Context c = getContext();
+        retro.setLookWhileHoldingAction("fire", !ControlSettings.fixedFire(c));
+        leanTo(null);
+        leanToggle = ControlSettings.leanToggle(c);
+        input.setStanceModes(ControlSettings.stance(c, "crouch"), ControlSettings.stance(c, "prone"));
+    }
+    /** Lean as a toggle: the same side again, or jumping, straightens up; the other side switches. */
+    private boolean lean(String action, boolean pressed) {
+        if (!leanToggle) return false;
+        if (!action.startsWith("lean_")) {
+            if (pressed && action.equals("jump")) leanTo(null);
+            return false;
+        }
+        if (pressed) leanTo(action.equals(leaning) ? null : action);
+        return true;
+    }
+    private void leanTo(String side) {
+        if (leaning != null) { input.action(leaning, false); retro.setActionLatched(leaning, false); }
+        leaning = side;
+        if (side != null) { input.action(side, true); retro.setActionLatched(side, true); }
     }
     private void showControls(boolean show) {
         releaseAll(); visible = show;
@@ -136,20 +164,28 @@ final class TouchControls extends FrameLayout {
     boolean editing() { return retro.isEditing(); }
     void editLayout(boolean edit) {
         if (edit) { showControls(true); retro.setEditing(true); }
-        else { retro.setEditing(false); retro.saveLayout(); }
+        else retro.setEditing(false);  // saves
         applyOpacity();
     }
-    void resetLayout() { retro.resetToDefault(); retro.saveLayout(); }
+    /** RetroTouch only has a layout loaded while the controls are shown (issue #14). */
+    void resetLayout() {
+        boolean hidden = retro.getMode() != RetroTouchMode.GAMEPLAY;
+        if (hidden) retro.setMode(RetroTouchMode.GAMEPLAY);
+        retro.resetToDefault();  // saves
+        if (hidden) retro.setMode(RetroTouchMode.OFF);
+    }
     void releaseAll() {
-        retro.resetInputState(); input.releaseAll(); menu.cancel();
+        leanTo(null); retro.resetInputState(); input.releaseAll(); menu.cancel();
     }
     private static final class MenuPointer extends View {
         private int pointer = -1, x, y;
         MenuPointer(Context context) { super(context); setFocusable(false); }
         void cancel() { pointer = -1; GameActivity.nativeInput(4, 1, 0, 0); }
         private void position(float px, float py) {
-            x = Math.max(0, Math.min(65535, Math.round(px * 65535 / Math.max(1, getWidth()))));
-            y = Math.max(0, Math.min(65535, Math.round(py * 65535 / Math.max(1, getHeight()))));
+            View game = GameActivity.gameView();  // narrower than this view with the 4:3 screen
+            if (game == null) return;
+            x = Math.max(0, Math.min(65535, Math.round((px - game.getLeft()) * 65535 / Math.max(1, game.getWidth()))));
+            y = Math.max(0, Math.min(65535, Math.round((py - game.getTop()) * 65535 / Math.max(1, game.getHeight()))));
             GameActivity.nativeInput(0, 0, x, y);
         }
         @Override public boolean onTouchEvent(MotionEvent e) {

@@ -22,6 +22,15 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
+## Versión 0.3.1 (preparada el 2026-12-29, sin publicar)
+
+- **#14:** restablecer los botones con los controles ocultos lanzaba una excepción de RetroTouch (sin disposición activa). Arreglado; comprobado en el TECNO desde el menú principal.
+- **#7:** los números de las armas y la lista de objetivos usan la misma zona que sus iconos (`ui_aspect_text_zone` mira también la Y). Comprobado en el TECNO: números en CoD 1, objetivos en UO.
+- **Controles:** disparo fijo, inclinarse con un toque, agacharse y tumbarse en tres modos; área táctil redonda y 32 botones (`patch_retrotouch.py`); botones de modo de disparo, armas 1–3 y consola.
+- **Consola** con teclado de Android (`nativeKeyboard`, SDL sin autocorrección) y **trucos** apagados por defecto (`guest_allow_cheats`).
+- **Pantalla:** contador de FPS a la derecha y modo 4:3 con barras negras (`PerformanceSurface`).
+- Falta en el teléfono: botones de modo de disparo, armas y consola; tumbarse y el modo «mantener»; cancelar la inclinación al saltar o al cambiar de lado; `notarget` y `noclip`; instalar encima de la 0.3.0.
+
 ## Versión 0.3.0 (2026-12-26)
 
 - **Cierre al reiniciar el sonido** (presente en la 0.2.8 y anteriores): `snd_restart`, que el menú de opciones de sonido lanza al aplicar, terminaba en `FATAL pc=0040ddd0: no recompiled code at this address`. Faltaban por exportar 6 funciones a las que solo se llega por puntero (3 en `CoDSP.exe`, 2 en `cgamex86`, 1 en `uix86`); las encontró `tools/recomp/code_gaps.py`. El p-code gana 14 instrucciones y ninguna de las anteriores cambia.

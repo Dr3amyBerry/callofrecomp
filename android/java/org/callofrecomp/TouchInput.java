@@ -10,7 +10,30 @@ final class TouchInput {
      * engine button.
      */
     static final String BINDINGS = "bind MOUSE2 \"toggle cl_run\"\n"
-        + "bind n \"weapnext\"\nbind v \"+melee\"\n";
+        + "bind n \"weapnext\"\nbind v \"+melee\"\n"
+        // Original stance commands without a default key (ControlSettings.stance).
+        + "bind F1 \"togglecrouch\"\nbind F2 \"+movedown\"\n"
+        + "bind F3 \"toggleprone\"\nbind F4 \"+prone\"\n"
+        // Cheats: the game only obeys them when they are allowed in the settings.
+        + "bind F7 \"god\"\nbind F8 \"give all\"\nbind F11 \"notarget\"\nbind HOME \"noclip\"\n"
+        // The original keeps the console locked behind this menu option.
+        + "set monkeytoy 0\n";
+    /** Stance keys by mode: original (c / Ctrl), toggle, hold. */
+    static final int[] CROUCH_KEYS = {6, 58, 59}, PRONE_KEYS = {224, 60, 61};
+    static final int CONSOLE_KEY = 53;
+    private int crouchKey = CROUCH_KEYS[0], proneKey = PRONE_KEYS[0];
+    void setStanceModes(int crouch, int prone) {
+        key(crouchKey, false); key(proneKey, false);
+        crouchKey = CROUCH_KEYS[crouch]; proneKey = PRONE_KEYS[prone];
+    }
+    static int cheatKey(String cheat) {
+        switch (cheat) {
+            case "god": return 64;       // F7
+            case "give": return 65;      // F8
+            case "notarget": return 68;  // F11
+            default: return 74;          // Home, noclip
+        }
+    }
     interface Sink { void send(int kind, int code, int x, int y); }
     private final Sink sink;
     private final boolean[] keys = new boolean[512], buttons = new boolean[4];
@@ -33,8 +56,8 @@ final class TouchInput {
             case "reload": key(21, pressed); break;
             case "use": key(9, pressed); break;
             case "jump": key(44, pressed); break;
-            case "crouch": key(6, pressed); break;
-            case "prone": key(224, pressed); break; // left Ctrl, original goprone
+            case "crouch": key(crouchKey, pressed); break;
+            case "prone": key(proneKey, pressed); break;
             case "lean_left": key(20, pressed); break; // Q
             case "lean_right": key(8, pressed); break; // E
             case "objectives": key(43, pressed); break; // Tab
@@ -42,6 +65,11 @@ final class TouchInput {
             case "melee": key(25, pressed); break; // V, bound to +melee
             case "grenade": key(33, pressed); break; // 4, original grenade slot
             case "sprint": key(226, pressed); break; // left Alt, United Offensive +sprint
+            case "weapon_1": key(30, pressed); break; // 1-3, original weapon slots
+            case "weapon_2": key(31, pressed); break;
+            case "weapon_3": key(32, pressed); break;
+            case "fire_mode": key(16, pressed); break; // M, original weapalt
+            case "console": key(CONSOLE_KEY, pressed); break;
             case "menu": key(41, pressed); break;
             default: break;
         }

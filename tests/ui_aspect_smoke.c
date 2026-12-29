@@ -206,11 +206,13 @@ static void hud_zones(void) {
     x = 100; w = 200;
     CHECK(ui_aspect_span(&a, &x, &w) && fabsf(x - (1200.0f + (100.0f - 1200.0f) * a.scale)) < 0.01f);
     a.hud = 1;               // strings (virtual 640 units): right third -> right; < 10 % -> left; else centre
-    CHECK(ui_aspect_text_zone(&a, 573) == UI_ZONE_RIGHT);   // ammo "15 | 285"
-    CHECK(ui_aspect_text_zone(&a, 30) == UI_ZONE_LEFT);     // objectives list
-    CHECK(ui_aspect_text_zone(&a, 140) == UI_ZONE_CENTRE);  // subtitles
+    CHECK(ui_aspect_text_zone(&a, 573, 20) == UI_ZONE_CENTRE);  // weapon slot numbers, at the top
+    CHECK(ui_aspect_text_zone(&a, 573, 445) == UI_ZONE_RIGHT);   // ammo "15 | 285"
+    CHECK(ui_aspect_text_zone(&a, 20, 140) == UI_ZONE_CENTRE);   // objectives list, with its boxes
+    CHECK(ui_aspect_text_zone(&a, 5, 350) == UI_ZONE_LEFT);      // game messages
+    CHECK(ui_aspect_text_zone(&a, 140, 400) == UI_ZONE_CENTRE);  // subtitles
     a.hud = 0;
-    CHECK(ui_aspect_text_zone(&a, 573) == UI_ZONE_CENTRE);
+    CHECK(ui_aspect_text_zone(&a, 573, 445) == UI_ZONE_CENTRE);
     a.hud = 1;               // only the bottom band anchors: a right-third element at mid height stays centred
     uint8_t args[36] = {0};
     st(args, 2100); st(args + 4, 500); st(args + 8, 200); st(args + 12, 40);

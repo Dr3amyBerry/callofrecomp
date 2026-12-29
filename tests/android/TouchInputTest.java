@@ -48,6 +48,12 @@ public final class TouchInputTest {
             if (!events.contains("1:"+code+":1:0") || !events.contains("1:"+code+":0:0"))
                 throw new AssertionError("Training stance, lean and objectives must be usable and cancellable");
         }
+        input.setStanceModes(1, 2); events.clear();
+        input.action("crouch", true); input.action("crouch", false);
+        input.action("prone", true); input.releaseAll();
+        if (!events.subList(0, 4).equals(java.util.Arrays.asList("1:58:1:0", "1:58:0:0", "1:61:1:0", "1:61:0:0"))
+                || !TouchInput.BINDINGS.contains("bind F1 \"togglecrouch\"") || !TouchInput.BINDINGS.contains("bind F4 \"+prone\""))
+            throw new AssertionError("Stance modes must use the keys of their commands");
         System.out.println("Touch action cancellation and stick transitions passed");
     }
 }

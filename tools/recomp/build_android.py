@@ -375,6 +375,16 @@ def main():
             shutil.rmtree(path)
         path.mkdir()
     sources = sorted((deps / "SDL/android-project/app/src/main/java").rglob("*.java"))
+    # The keyboard is only used to type console commands: no autocorrection.
+    activity = next(p for p in sources if p.name == "SDLActivity.java")
+    text, plain = activity.read_text(encoding="utf-8"), "outAttrs.inputType = InputType.TYPE_CLASS_TEXT |"
+    if text.count(plain) != 1:
+        raise RuntimeError("Unexpected SDLActivity source: the keyboard patch does not apply")
+    patched_activity = package / "sdl-patch/org/libsdl/app/SDLActivity.java"
+    patched_activity.parent.mkdir(parents=True, exist_ok=True)
+    patched_activity.write_text(text.replace(plain, plain + " InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD |"
+                                             " InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS |"), encoding="utf-8")
+    sources[sources.index(activity)] = patched_activity
     sources += sorted((root / "android/java").rglob("*.java"))
     # The pinned AAR has no resources/dependencies; keep its binary API boundary.
     retro_jar = package / "retrotouch.jar"
@@ -384,19 +394,22 @@ def main():
     response.write_text("\n".join('"' + str(p).replace("\\", "/") + '"' for p in sources), encoding="utf-8")
     env = dict(os.environ, JAVA_HOME=str(java))
     env["PATH"] = str(java / "bin") + os.pathsep + env.get("PATH", "")
-    # FIRE knob: one exact patch of RetroTouchView (tools/recomp/patch_retrotouch.py).
+    # FIRE knob, round touch areas, 32 buttons: exact patches (tools/recomp/patch_retrotouch.py).
     sys.path.insert(0, str(root / "tools/recomp"))
     import patch_retrotouch
     retro_src, retro_classes = package / "retrotouch-patch", package / "retrotouch-classes"
     for path in (retro_src, retro_classes):
         if path.exists():
             shutil.rmtree(path)
-    view = retro_src / "com/ast/retrotouch/RetroTouchView.java"
-    view.parent.mkdir(parents=True)
-    view.write_text(patch_retrotouch.patched_source(deps), encoding="utf-8")
+    retro_package = retro_src / "com/ast/retrotouch"
+    retro_package.mkdir(parents=True)
+    patched = []
+    for name, text in patch_retrotouch.patched_sources(deps).items():
+        patched.append(retro_package / f"{name}.java")
+        patched[-1].write_text(text, encoding="utf-8")
     retro_classes.mkdir()
     run(java / f"bin/javac{exe}", "-encoding", "UTF-8", "-source", "8", "-target", "8",
-        "-classpath", str(android_jar) + os.pathsep + str(retro_jar), "-d", retro_classes, view, env=env)
+        "-classpath", str(android_jar) + os.pathsep + str(retro_jar), "-d", retro_classes, *patched, env=env)
     patch_retrotouch.replace_classes(retro_jar, retro_classes)
     run(java / f"bin/javac{exe}", "-encoding", "UTF-8", "-source", "8", "-target", "8",
         "-classpath", str(android_jar) + os.pathsep + str(retro_jar), "-d", classes, "@" + str(response), env=env)
