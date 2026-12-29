@@ -10,8 +10,7 @@ Escrita el 2026-12-29. La columna «¿Portable?» es una estimación, no un estu
 2. Multijugador de *Call of Duty* 1, si todo va bien ([#11](https://github.com/Dr3amyBerry/callofrecomp/issues/11)).
 3. *Call of Duty 2*: un solo juego para PC, sin expansiones y con la campaña en un programa aparte.
 4. *World at War*.
-5. *Call of Duty 4*, partiendo de KisakCOD en vez de traducirlo desde cero.
-6. *Modern Warfare 2* y *Modern Warfare 3*.
+5. *Call of Duty 4*, *Modern Warfare 2* y *Modern Warfare 3*.
 
 Los puntos 2 y 3 pueden cambiar de orden.
 
@@ -29,7 +28,7 @@ Los puntos 2 y 3 pueden cambiar de orden.
 | 2005 | Big Red One | PS2, Xbox, GameCube | ⚪ |
 | 2006 | Call of Duty 3 | PS2, PS3, Xbox, Xbox 360, Wii | ⚪ |
 | 2007 | Roads to Victory | PSP | ⚪ |
-| 2007 | **Call of Duty 4: Modern Warfare** | PC, PS3, Xbox 360 | 🔵 [KisakCOD](https://github.com/kiwidoggie/KisakCOD): motor en código abierto |
+| 2007 | **Call of Duty 4: Modern Warfare** | PC, PS3, Xbox 360 | 🟡 |
 | 2007 | Call of Duty 4 (DS) | DS | ⚪ |
 | 2008 | **World at War** | PC, PS3, Xbox 360, Wii | 🟡 |
 | 2008 | World at War (DS) | DS | ⚪ |
