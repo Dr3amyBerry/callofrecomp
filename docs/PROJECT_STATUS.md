@@ -33,7 +33,7 @@ Actualizado: 2026-12-25.
   - La música y el ambiente se leen en su propio hilo ([AUDIO_BRIDGE.md](guides/AUDIO_BRIDGE.md)); antes, 60–140 ms por pista.
   - La lista de efectos pasa de 304 a 534 e incluye 224 genéricos que sirven para cualquier mezcla de luces: en calidad Alta (40 misiones en PC, 2.800 imágenes iguales) no se compila ninguno durante la partida.
   - **Primer arranque** (sin caché del juego ni del driver, entrando directo a entrenamiento): 531 efectos en **16,0 s**; con un solo proceso eran 38,5–44,3 s, y la 0.3.0 tardaba 17,8 s con 304. El driver Mali compila de uno en uno por proceso, así que lo reparten el juego y cuatro procesos auxiliares (`shader_prep.c`, `shader_jobs.c`, `ShaderHelper.java`). Empieza con el menú (25,6 s si se queda uno en él, sin espera después). Las siguientes veces, 1,1–1,3 s. Si Android mata los auxiliares, el juego lo compila todo él solo (42 s, comprobado).
-- Falta en el teléfono: botones de modo de disparo, armas y consola; tumbarse y el modo «mantener»; cancelar la inclinación al saltar o al cambiar de lado; `notarget` y `noclip`; instalar encima de la 0.3.0.
+- **Comprobado en el TECNO** (2026-12-29): botones de modo de disparo, armas 1 y 2, pistola y consola; agacharse y tumbarse con un toque y mientras se mantiene; la inclinación se cancela al saltar o al cambiar de lado; `god`, `give all` y `noclip`; pasar de la 0.3.0 a la 0.3.1 deja iguales las 45 partidas guardadas y los ajustes. Falta: `notarget` con enemigos delante, los mandos con las acciones nuevas y escuchar la música.
 
 ## Versión 0.3.0 (2026-12-26)
 
