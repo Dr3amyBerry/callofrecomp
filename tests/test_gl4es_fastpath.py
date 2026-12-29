@@ -228,6 +228,10 @@ int main(void) {
 
         def program(source, prefix):
             text = function_text(source, 'void APIENTRY_GL4ES fpe_program(int ispoint)')
+            # warm-programs: only replaces an entry without a program, not the memo's concern
+            stand_in = re.compile(r'    if\(glstate->fpe->glprogram==NULL\) \{\s+fpe_fpe_t \*generic.*?\n    \}\r?\n', re.S)
+            text, found = stand_in.subn('', text)
+            self.assertEqual(found, prefix == 'new')
             text = replace_block(text, 'if(glstate->fpe->glprogram==NULL) {', stub)
             self.assertNotIn('gl4es_', text)
             return text.replace('fpe_program(int ispoint)', f'{prefix}_fpe_program(int ispoint)')

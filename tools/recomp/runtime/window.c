@@ -37,8 +37,12 @@ static void shader_archive_write(void *unused) { (void)unused; if (gl4es_cr_flus
 static void shader_archive_flush(void) { gl_mt_run(shader_archive_write, NULL); }
 /* Programs of every effect seen so far on the test phones (archive keys, 351
  * bytes each: no game data and the same on every GPU), built when a map starts
- * loading instead of in the first frames that need them. */
+ * loading instead of in the first frames that need them. For lit models the list
+ * ends with generic programs (any mix of light kinds, patches/gl4es/warm-programs):
+ * they stand in for a mix not seen before, whose exact program is built on the
+ * next loading screen. Rebuild the list with tools/recomp/shader_list.py. */
 extern int gl4es_cr_warm_program(const void *key, int size) __attribute__((weak));
+extern int gl4es_cr_warm_missed(void) __attribute__((weak));
 static const unsigned char shader_states[] = {
 #embed "shader_states.bin"
 };
@@ -49,10 +53,15 @@ static void shader_warm_one(void *arg) {
     int *i = arg;
     *i = gl4es_cr_warm_program(shader_states + *i * SHADER_STATE_SIZE, SHADER_STATE_SIZE);
 }
+static void shader_warm_missed(void *left) { *(int *)left = gl4es_cr_warm_missed(); }
 static void shader_warm(void) {
     if (!gl4es_cr_warm_program) return;
     uint64_t start = SDL_GetTicks64();
-    int made = 0;
+    int made = 0, mixes = 0;
+    for (int left = 1; gl4es_cr_warm_missed && left;) {
+        gl_mt_run(shader_warm_missed, &left);
+        mixes += left;
+    }
     for (int i = 0; i < SHADER_STATES; i++) {
         int r = i;
         gl_mt_run(shader_warm_one, &r);
@@ -61,7 +70,10 @@ static void shader_warm(void) {
         if (made) atomic_store(&shader_permille, (i + 1) * 1000 / SHADER_STATES);
     }
     atomic_store(&shader_permille, -1);
-    if (made) { printf("shaders: %d of %d prepared in %llu ms\n", made, SHADER_STATES, (unsigned long long)(SDL_GetTicks64() - start)); shader_archive_flush(); }
+    if (made || mixes) {
+        printf("shaders: %d of %d and %d new light mixes prepared in %llu ms\n", made, SHADER_STATES, mixes, (unsigned long long)(SDL_GetTicks64() - start));
+        shader_archive_flush();
+    }
 }
 static unsigned shader_new(void) { return &gl4es_cr_fpe_new ? gl4es_cr_fpe_new : 0; }
 static unsigned shader_psa_hits(void) { return &gl4es_cr_psa_hits ? gl4es_cr_psa_hits : 0; }

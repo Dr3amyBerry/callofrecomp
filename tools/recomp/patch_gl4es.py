@@ -40,8 +40,12 @@ FASTPATH_PATCHES = {
     # of making the driver copy the client vertices again. Without the runtime
     # half nothing is declared and every draw takes the original path.
     'static-cache-vbo': ('src/gl/buffers.c', 'src/gl/buffers.h', 'src/gl/fpe.c'),
-    # last: appended to fpe.c after every other change
-    'warm-programs': 'src/gl/fpe.c',
+    # Programs built on the loading screen, and generic lit programs (any mix of
+    # light kinds) that stand in for one not built yet. Also fixes the inverted
+    # test that kept every spotlight cosine at 0. Last: appended to fpe.c after
+    # every other change.
+    'warm-programs': ('src/gl/fpe.c', 'src/gl/fpe.h', 'src/gl/fpe_cache.c', 'src/gl/fpe_cache.h',
+                      'src/gl/fpe_shader.c'),
 }
 
 

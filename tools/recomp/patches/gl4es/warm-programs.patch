@@ -1,8 +1,72 @@
 diff --git a/src/gl/fpe.c b/src/gl/fpe.c
 --- a/src/gl/fpe.c
 +++ b/src/gl/fpe.c
-@@ -2401,4 +2401,22 @@
-         return 1;
+@@ -313,6 +313,44 @@
+     }
+ }
+ 
++// CallofRecomp: the exact program of a lit state depends on the kind of each of
++// its (up to 8) lights, so a new mix of lights would compile in the middle of a
++// frame. A generic state reads those kinds from the light uniforms instead: one
++// program per number of lights, built on the loading screen. It stands in for an
++// exact program that is neither built nor in the archive; the exact one is built
++// on the next loading screen (gl4es_cr_warm_missed). Marker: the unused bits of
++// the last texture environment.
++#define CR_MISSED 256
++static fpe_state_t cr_missed[CR_MISSED];
++static int cr_missed_n = 0;
++static int cr_building = 0;    // gl4es_cr_warm_program: build exactly what is asked
++
++static void cr_generic_state(fpe_state_t *dest, const fpe_state_t *src)
++{
++    memcpy(dest, src, sizeof(fpe_state_t));
++    dest->light_direction = dest->light_cutoff180 = dest->light;
++    if(dest->rescaling) {   // the shader is the same for both
++        dest->rescaling = 0;
++        dest->normalize = 1;
++    }
++    dest->texenv[MAX_TEX-1].dummy = 1;
++}
++
++static fpe_fpe_t *cr_stand_in(fpe_fpe_t *fpe, fpe_state_t *state)
++{
++    if(fpe->cr_generic) return fpe->cr_generic;
++    if(cr_building || !state->lighting || !state->light || state->texenv[MAX_TEX-1].dummy
++        || state->vertex_prg_enable || state->fragment_prg_enable)
++        return NULL;
++    fpe_state_t generic;
++    cr_generic_state(&generic, state);
++    fpe_fpe_t *g = fpe_GetCache(glstate->fpe_cache, &generic, 1);
++    if(!g->glprogram) return NULL;
++    if(fpe_HasProgramPSA(state)) return NULL;
++    if(cr_missed_n<CR_MISSED) memcpy(&cr_missed[cr_missed_n++], state, sizeof(*state));
++    return fpe->cr_generic = g;
++}
++
+ int APIENTRY_GL4ES fpe_IsEmpty(fpe_state_t *state) {
+     uint8_t* p = (uint8_t*)state;
+     for (int i=0; i<sizeof(fpe_state_t); ++i)
+@@ -433,6 +471,10 @@
+         // get cached fpe (or new one)
+         glstate->fpe = fpe_GetCache(glstate->fpe_cache, &state, 1);
+     }   
++    if(glstate->fpe->glprogram==NULL) {
++        fpe_fpe_t *generic = cr_stand_in(glstate->fpe, &state);
++        if(generic) glstate->fpe = generic;
++    }
+     if(glstate->fpe->glprogram==NULL) {
+         glstate->fpe->prog = gl4es_glCreateProgram();
+         DBG(int from_psa = 1;)
+@@ -1487,7 +1529,7 @@
+                GoUniformfv(glprogram, glprogram->builtin_lights[i].spotDirection, 3, 1, glstate->light.lights[i].spotDirection);
+                GoUniformfv(glprogram, glprogram->builtin_lights[i].spotExponent, 1, 1, &glstate->light.lights[i].spotExponent);
+                GoUniformfv(glprogram, glprogram->builtin_lights[i].spotCutoff, 1, 1, &glstate->light.lights[i].spotCutoff);
+-               if(!memcmp(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat)))
++               if(memcmp(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat)))  // CallofRecomp: was inverted, the cosine stayed 0
+                {
+                     memcpy(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat));
+                     glprogram->builtin_lights[i].oldspotCosCutoff = cosf(glstate->light.lights[i].spotCutoff*3.1415926535f/180.0f);
+@@ -2402,3 +2444,33 @@
      }
      return 0;
  }
@@ -19,8 +83,95 @@ diff --git a/src/gl/fpe.c b/src/gl/fpe.c
 +    if(fpe_GetCache(glstate->fpe_cache, &state, 1)->glprogram) return 0;
 +    memcpy(&raw, glstate->fpe_state, sizeof(raw));
 +    memcpy(glstate->fpe_state, &state, sizeof(state));
++    cr_building = 1;
 +    fpe_program(state.point);
++    cr_building = 0;
 +    memcpy(glstate->fpe_state, &raw, sizeof(raw));
 +    glstate->fpe = fpe;
 +    return 1;
 +}
++
++// CallofRecomp: build one of the exact programs a generic one stood in for.
++// Returns 0 when there are none left.
++__attribute__((visibility("default"))) int gl4es_cr_warm_missed(void)
++{
++    if(!cr_missed_n || !glstate || !glstate->fpe_state) return 0;
++    --cr_missed_n;
++    gl4es_cr_warm_program(&cr_missed[cr_missed_n], (int)sizeof(fpe_state_t));
++    return 1;
++}
+diff --git a/src/gl/fpe.h b/src/gl/fpe.h
+--- a/src/gl/fpe.h
++++ b/src/gl/fpe.h
+@@ -223,6 +223,7 @@
+ #pragma pack()
+ 
+ typedef struct fpe_fpe_s {
++  struct fpe_fpe_s *cr_generic; // CallofRecomp: stands in until the exact program is built
+   GLuint  frag, vert, prog;   // shader info
+   fpe_state_t state;          // state relevant to the current fpe program
+   program_t *glprogram;
+diff --git a/src/gl/fpe_cache.c b/src/gl/fpe_cache.c
+--- a/src/gl/fpe_cache.c
++++ b/src/gl/fpe_cache.c
+@@ -245,6 +245,11 @@
+     psa = (gl4es_psa_t*)calloc(1, sizeof(gl4es_psa_t));
+     psa->cache = kh_init(psalist);
+     psa_name = strdup(name);
++}
++
++int fpe_HasProgramPSA(fpe_state_t* state)
++{
++    return psa && kh_get(psalist, psa->cache, state)!=kh_end(psa->cache);
+ }
+ 
+ void fpe_FreePSA()
+diff --git a/src/gl/fpe_cache.h b/src/gl/fpe_cache.h
+--- a/src/gl/fpe_cache.h
++++ b/src/gl/fpe_cache.h
+@@ -43,6 +43,7 @@
+ void fpe_readPSA();
+ void fpe_writePSA();
+ int fpe_GetProgramPSA(GLuint program, fpe_state_t* state);
++int fpe_HasProgramPSA(fpe_state_t* state);
+ void fpe_AddProgramPSA(GLuint program, fpe_state_t* state);
+ 
+ #ifdef DO_NOT_FORGET_TO_UNDEF_fpe_state_t 
+diff --git a/src/gl/fpe_shader.c b/src/gl/fpe_shader.c
+--- a/src/gl/fpe_shader.c
++++ b/src/gl/fpe_shader.c
+@@ -474,6 +474,13 @@
+                     ShadAppend(buff);
+                 }
+                 // enabled light i
++                // CallofRecomp: in a generic state (cr_generic_state) the kind of light is
++                // read from its uniforms, with the same operations as the exact program
++                int cr_generic = state->texenv[MAX_TEX-1].dummy;
++                if(cr_generic) {
++                    sprintf(buff, "if(_gl4es_LightSource_%d.position.w==0.0) {\natt = 1.0;\nVP = normalize(_gl4es_LightSource_%d.position.xyz);\n} else {\n", i, i);
++                    ShadAppend(buff);
++                }
+                 // att depend on light position w
+                 if((state->light_direction>>i&1)==0) { // flag is 1 if light is has w!=0
+                     ShadAppend("att = 1.0;\n");
+@@ -487,6 +494,11 @@
+                     ShadAppend(buff);
+                     ShadAppend("VP = normalize(VP);\n");
+                     if(!need_vertex) need_vertex=1;
++                }
++                if(cr_generic) {
++                    // cutoff is 0..90 (cosine >= 0) or 180 (cosine -1: not a spot)
++                    sprintf(buff, "}\nif(_gl4es_LightSource_%d.spotCosCutoff>-0.5) {\n", i);
++                    ShadAppend(buff);
+                 }
+                 // spot depend on spotlight cutoff angle
+                 if((state->light_cutoff180>>i&1)==0) {
+@@ -503,6 +515,8 @@
+                     ShadAppend(buff);
+                     ShadAppend("att *= spot;\n");
+                 }
++                if(cr_generic)
++                    ShadAppend("}\n");
+                 if(color_material_front && (state->cm_front_mode==FPE_CM_AMBIENT || state->cm_front_mode==FPE_CM_AMBIENTDIFFUSE)) {
+                     sprintf(buff, "aa = %s.xyz * _gl4es_LightSource_%d.ambient.xyz;\n", fm_ambient, i);
+                     ShadAppend(buff);
