@@ -97,6 +97,7 @@ Orden fijado: **60 FPS en el TECNO → release 0.2.8 → United Offensive (la ex
 
 - ~~Precompilar los shaders de gl4es en cada teléfono.~~ **Hecho** (0.3.0, ampliado en la 0.3.1): 534 efectos preparados entre el menú y la primera carga, repartidos en cinco procesos. Quedan como tirones el arranque de la misión y el autoguardado (43–60 ms).
 - **Apuntar con giroscopio** ([#18](https://github.com/Dr3amyBerry/callofrecomp/issues/18)): sin decidir si el del teléfono o el del mando (se preguntó en el issue). Piden sensibilidad, invertir cada eje y usarlo a la vez que un mando.
+- **Otros juegos de la saga:** lista por año, con cuáles encajan y en qué orden, en [FUTURE_GAMES.md](FUTURE_GAMES.md). Sin fechas ni compromiso.
 
 ## 7. Qué queda fuera
 
