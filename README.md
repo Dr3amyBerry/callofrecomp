@@ -76,7 +76,7 @@ Include every `.pk3`, language packs and patches too. To check a file on Windows
 
 </details>
 
-### Current state (0.3.0)
+### Current state (0.3.1)
 
 | | *Call of Duty* 1.5 | *United Offensive* 1.51 |
 | --- | --- | --- |
@@ -191,7 +191,7 @@ Incluye todos los `.pk3`, también los de idioma y parches. Para comprobar un ar
 
 </details>
 
-### Estado actual (0.3.0)
+### Estado actual (0.3.1)
 
 | | *Call of Duty* 1.5 | *United Offensive* 1.51 |
 | --- | --- | --- |

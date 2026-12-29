@@ -22,7 +22,7 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
-## Versión 0.3.1 (preparada el 2026-12-29, sin publicar)
+## Versión 0.3.1 (2026-12-29)
 
 - **#14:** restablecer los botones con los controles ocultos lanzaba una excepción de RetroTouch (sin disposición activa). Arreglado; comprobado en el TECNO desde el menú principal.
 - **#7:** los números de las armas y la lista de objetivos usan la misma zona que sus iconos (`ui_aspect_text_zone` mira también la Y). Comprobado en el TECNO: números en CoD 1, objetivos en UO.
