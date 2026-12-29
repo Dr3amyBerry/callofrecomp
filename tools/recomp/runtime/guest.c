@@ -51,8 +51,14 @@ int recomp_depth;  // nesting of direct chunk calls (pcode2c --fast-direct-calls
 #define THUNK_BASE GUEST_THUNK_BASE
 #define THUNK_MAX 4096
 #define HEAP_BASE 0x60000000u
-#define HEAP_SIZE 0x10000000u
-#define STACK_TOP 0x10100000u
+#ifndef CODRECOMP_HEAP_SIZE
+#define CODRECOMP_HEAP_SIZE 0x10000000u
+#endif
+#define HEAP_SIZE CODRECOMP_HEAP_SIZE
+#ifndef CODRECOMP_STACK_TOP  // another game's modules can be linked over the default stack
+#define CODRECOMP_STACK_TOP 0x10100000u
+#endif
+#define STACK_TOP CODRECOMP_STACK_TOP
 #define STACK_SIZE 0x00400000u
 // The full stack is 0x0FD00000..0x10100000. Keep host service pages below it.
 #define SCRATCH 0x0FC00000u
