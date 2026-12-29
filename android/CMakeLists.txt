@@ -480,8 +480,12 @@ target_compile_options(main PRIVATE -O1 -Wno-unused-function)
 target_link_libraries(main PRIVATE SDL2 GL log android m dl z)
 # Music and ambience are read by their own thread (runtime/audio.c).
 set_property(SOURCE "${ROOT}/tools/recomp/runtime/audio.c" APPEND PROPERTY COMPILE_DEFINITIONS CODRECOMP_ASYNC_STREAMS)
+# Helper processes that compile effects (ShaderHelper.java).
+add_library(shaders SHARED shader_helper.c "${ROOT}/tools/recomp/runtime/shader_jobs.c")
+target_compile_features(shaders PRIVATE c_std_11)
+target_link_libraries(shaders PRIVATE log dl)
 target_link_libraries(GL m dl)
-foreach(target SDL2 GL main)
+foreach(target SDL2 GL shaders main)
   set_target_properties(${target} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
     SUFFIX ".so")
   target_link_options(${target} PRIVATE "-Wl,-z,max-page-size=16384")

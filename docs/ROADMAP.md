@@ -95,7 +95,7 @@ Orden fijado: **60 FPS en el TECNO → release 0.2.8 → United Offensive (la ex
 
 ## 6. Mejoras de prioridad baja
 
-- **Precompilar los shaders de gl4es en cada teléfono.** El caché de programas compilados (`profile/.gl4es.psa`, activo desde el commit 952f46e) ya elimina las compilaciones de shader a partir de la segunda vez. Los binarios dependen de la GPU y del driver, así que no se pueden meter en la APK. Lo que sí se puede meter es la **lista de estados FPE** que usa el juego, y compilarla durante la primera pantalla de carga. Ganancia medida en el TECNO: ~16 programas al empezar el mapa y unos pocos sueltos después; el primer frame pasa de 107 a 82 ms con el caché. Va detrás de los tirones de carga de sonido (60–190 ms).
+- ~~Precompilar los shaders de gl4es en cada teléfono.~~ **Hecho** (0.3.0, ampliado en la 0.3.1): 534 efectos preparados entre el menú y la primera carga, repartidos en cinco procesos. Quedan como tirones el arranque de la misión y el autoguardado (43–60 ms).
 
 ## 7. Qué queda fuera
 

@@ -437,7 +437,7 @@ def main():
         strip = ndk / f"toolchains/llvm/prebuilt/{ndk_host}/bin/llvm-strip{exe}"
         stripped = package / "native"
         stripped.mkdir(exist_ok=True)
-        for name in ("SDL2", "GL", "main", *(["mainuo"] if args.uo else [])):
+        for name in ("SDL2", "GL", "shaders", "main", *(["mainuo"] if args.uo else [])):
             library = stripped / f"lib{name}.so"
             shutil.copy2(native / f"lib/lib{name}.so", library)
             run(strip, "--strip-unneeded", library)

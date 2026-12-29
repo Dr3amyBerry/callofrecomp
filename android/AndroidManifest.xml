@@ -6,5 +6,9 @@
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
     <activity android:name=".GameActivity" android:exported="false" android:screenOrientation="landscape" android:windowSoftInputMode="adjustPan" android:configChanges="keyboardHidden|orientation|screenSize|locale|smallestScreenSize|keyboard|navigation|uiMode|screenLayout|density|fontScale" />
+    <service android:name=".ShaderHelper$One" android:exported="false" android:process=":shaders1" />
+    <service android:name=".ShaderHelper$Two" android:exported="false" android:process=":shaders2" />
+    <service android:name=".ShaderHelper$Three" android:exported="false" android:process=":shaders3" />
+    <service android:name=".ShaderHelper$Four" android:exported="false" android:process=":shaders4" />
   </application>
 </manifest>

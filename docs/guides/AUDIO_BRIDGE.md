@@ -36,6 +36,18 @@ SDL's WAV reader and conversion APIs are documented at
 https://wiki.libsdl.org/SDL2/SDL_LoadWAV_RW and
 https://wiki.libsdl.org/SDL2/SDL_ConvertAudio.
 
+## Streams on their own thread (2026-12-29)
+
+The original opens a streamed sound (music, ambience) by reading the whole file
+inside the frame, twice when it lives in a `.pk3`. With `CODRECOMP_ASYNC_STREAMS`
+(Android build) the game still opens and closes the file, but the runtime finds
+the zip entry (`pack_entry.h`), takes rate and length from the WAV header or
+from `stream_lengths.bin` (all the MP3 of both games, made by
+`tools/recomp/stream_lengths.py`), and a low-priority thread inflates and hands
+it to the mixer. Anything unusual falls back to the original path with the same
+handle. `CODRECOMP_SYNC_STREAMS=1` forces that path. `diagnostics/stream_exact.c`
+compares both for every sound: 4,210 sounds, no differences.
+
 ## Verified desktop checkpoint (2026-10-12)
 
 The real engine opens a 44,100 Hz stereo float SDL device, initializes its

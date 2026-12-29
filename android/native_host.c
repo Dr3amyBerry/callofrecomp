@@ -65,6 +65,11 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeShaderPermille(J
     (void)env; (void)cls;
     return window_shader_permille();
 }
+extern int shader_prep_wants_help(void);
+JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeShaderHelp(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return shader_prep_wants_help();
+}
 extern const char *window_load_map(void);
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadKb(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;

@@ -334,6 +334,7 @@ if(CODRECOMP_BUILD_TESTS)
             target_link_libraries(codrecomp_recomp_audio_smoke PRIVATE codrecomp_pcode_runtime SDL2::SDL2)
             add_executable(codrecomp_recomp_gl_strings_smoke
                 tests/recomp_gl_strings_smoke.c tools/recomp/runtime/window.c
+                tools/recomp/runtime/shader_prep.c tools/recomp/runtime/shader_jobs.c
                 tools/recomp/runtime/gl_thunks.c)
             target_compile_definitions(codrecomp_recomp_gl_strings_smoke PRIVATE SDL_MAIN_HANDLED)
             target_include_directories(codrecomp_recomp_gl_strings_smoke PRIVATE tools/recomp/runtime)

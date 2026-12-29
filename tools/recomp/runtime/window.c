@@ -17,6 +17,7 @@
 #include "gl_mt.h"
 #include "frame_pacing.h"
 #include "loading_status.h"
+#include "shader_prep.h"
 #include "memcpy_stats.h"  /* opt-in --memcpy-stats; no-op otherwise */
 
 static loading_status load_status = {.phase = ATOMIC_VAR_INIT(1)};
@@ -31,55 +32,10 @@ extern void guest_ui_aspect_fill_bars(void);
 extern unsigned gl_frame_tex_uploads;
 #ifdef __ANDROID__
 extern unsigned gl4es_cr_fpe_new __attribute__((weak)), gl4es_cr_psa_hits __attribute__((weak));
-extern void gl4es_cr_flushPSA(void) __attribute__((weak));
 void smc_vbo_frame(uint64_t now_ms);
-static void shader_archive_write(void *unused) { (void)unused; if (gl4es_cr_flushPSA) gl4es_cr_flushPSA(); }
-static void shader_archive_flush(void) { gl_mt_run(shader_archive_write, NULL); }
-/* Programs of every effect seen so far on the test phones (archive keys, 351
- * bytes each: no game data and the same on every GPU), built when a map starts
- * loading instead of in the first frames that need them. For lit models the list
- * ends with generic programs (any mix of light kinds, patches/gl4es/warm-programs):
- * they stand in for a mix not seen before, whose exact program is built on the
- * next loading screen. Rebuild the list with tools/recomp/shader_list.py. */
-extern int gl4es_cr_warm_program(const void *key, int size) __attribute__((weak));
-extern int gl4es_cr_warm_missed(void) __attribute__((weak));
-static const unsigned char shader_states[] = {
-#embed "shader_states.bin"
-};
-enum { SHADER_STATE_SIZE = 351, SHADER_STATES = sizeof shader_states / SHADER_STATE_SIZE };
-static _Atomic int shader_permille = -1;  // -1: not preparing
-int window_shader_permille(void) { return atomic_load(&shader_permille); }
-static void shader_warm_one(void *arg) {
-    int *i = arg;
-    *i = gl4es_cr_warm_program(shader_states + *i * SHADER_STATE_SIZE, SHADER_STATE_SIZE);
-}
-static void shader_warm_missed(void *left) { *(int *)left = gl4es_cr_warm_missed(); }
-static void shader_warm(void) {
-    if (!gl4es_cr_warm_program) return;
-    uint64_t start = SDL_GetTicks64();
-    int made = 0, mixes = 0;
-    for (int left = 1; gl4es_cr_warm_missed && left;) {
-        gl_mt_run(shader_warm_missed, &left);
-        mixes += left;
-    }
-    for (int i = 0; i < SHADER_STATES; i++) {
-        int r = i;
-        gl_mt_run(shader_warm_one, &r);
-        if (r < 0) break;
-        if (r) made++;
-        if (made) atomic_store(&shader_permille, (i + 1) * 1000 / SHADER_STATES);
-    }
-    atomic_store(&shader_permille, -1);
-    if (made || mixes) {
-        printf("shaders: %d of %d and %d new light mixes prepared in %llu ms\n", made, SHADER_STATES, mixes, (unsigned long long)(SDL_GetTicks64() - start));
-        shader_archive_flush();
-    }
-}
 static unsigned shader_new(void) { return &gl4es_cr_fpe_new ? gl4es_cr_fpe_new : 0; }
 static unsigned shader_psa_hits(void) { return &gl4es_cr_psa_hits ? gl4es_cr_psa_hits : 0; }
 #else
-static void shader_warm(void) {}
-static void shader_archive_flush(void) {}
 static unsigned shader_new(void) { return 0; }
 static unsigned shader_psa_hits(void) { return 0; }
 #endif
@@ -161,7 +117,7 @@ static void load_progress_update(void) {
         load_start_ms = load_trace_last_ms = SDL_GetTicks64();
         load_tracing = getenv("CODRECOMP_FRAME_STATS") != NULL;
         if (load_tracing) printf("loadtrace: start map=%s\n", load_status.map);
-        shader_warm();
+        shader_prep_load();
     }
     if (load_tracing && atomic_load_explicit(&load_status.map_done, memory_order_acquire)) {
         printf("loadtrace: end map=%s ms=%llu kb=%llu\n", load_status.map,
@@ -716,6 +672,7 @@ K(SwapBuffers) {
         if (stats) end_tick = SDL_GetPerformanceCounter();
     }
     if (win) loading_status_frame(&load_status);
+    shader_prep_frame();
     gl_perf_frame(SDL_GetTicks64());
     gl_time_frame(SDL_GetTicks64());
     memcpy_stats_frame(SDL_GetTicks64());

@@ -91,6 +91,8 @@ public final class GameActivity extends SDLActivity {
     public static native int nativeLoadState();
     public static native int nativeLoadKb();
     public static native int nativeShaderPermille();
+    public static native int nativeShaderHelp();
+    private ShaderHelper.Group shaderHelpers;
     /** This load began by preparing effects: they take the first 30 % of the bar. */
     private boolean shadersInBar;
     public static native String nativeLoadMap();
@@ -125,6 +127,8 @@ public final class GameActivity extends SDLActivity {
                 loadingText.setText(messages[Math.max(0, Math.min(phase, messages.length - 1))]);
             }
             updateLoadingBar(phase);
+            if (shaderHelpers == null) shaderHelpers = new ShaderHelper.Group(GameActivity.this);
+            shaderHelpers.run(nativeShaderHelp() != 0);
             loadingHandler.postDelayed(this, 250);
         }
     };
@@ -291,7 +295,9 @@ public final class GameActivity extends SDLActivity {
         super.onPause();
     }
     @Override protected void onDestroy() {
-        loadingHandler.removeCallbacks(updateLoading); loadingHandler.removeCallbacks(updateFps); super.onDestroy();
+        loadingHandler.removeCallbacks(updateLoading); loadingHandler.removeCallbacks(updateFps);
+        if (shaderHelpers != null) shaderHelpers.stop();
+        super.onDestroy();
     }
     /** Gamepads go to GamepadInput before SDL (which would not deliver them to the engine). */
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {

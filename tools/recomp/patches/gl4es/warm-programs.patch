@@ -66,7 +66,7 @@ diff --git a/src/gl/fpe.c b/src/gl/fpe.c
                 {
                      memcpy(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat));
                      glprogram->builtin_lights[i].oldspotCosCutoff = cosf(glstate->light.lights[i].spotCutoff*3.1415926535f/180.0f);
-@@ -2402,3 +2444,33 @@
+@@ -2402,3 +2444,68 @@
      }
      return 0;
  }
@@ -89,6 +89,41 @@ diff --git a/src/gl/fpe.c b/src/gl/fpe.c
 +    memcpy(glstate->fpe_state, &raw, sizeof(raw));
 +    glstate->fpe = fpe;
 +    return 1;
++}
++
++// CallofRecomp: the GLES sources and attribute names of a state's program, so the
++// host can link it in another context (runtime/shader_prep.c); the binary comes
++// back through gl4es_cr_add_binary. Mirrors fpe_program + gl4es_glLinkProgram.
++// Returns 1 with malloc'ed sources, 0 if the program is already known, -1 if it
++// cannot be done this way.
++__attribute__((visibility("default"))) int gl4es_cr_program_source(const void *key, int size, char *source[2], const char *attrib[ATT_MAX])
++{
++    if(size!=(int)sizeof(fpe_state_t) || !glstate || !glstate->fpe_state || !fpe_HavePSA() || !hardext.prgbin_n) return -1;
++    fpe_state_t state;
++    memcpy(&state, key, sizeof(state));
++    if(state.vertex_prg_enable || state.fragment_prg_enable) return -1;
++    if(fpe_GetCache(glstate->fpe_cache, &state, 1)->glprogram || fpe_HasProgramPSA(&state)) return 0;
++    GLuint id[2];
++    shaderconv_need_t needs = {0};
++    needs.need_texcoord = -1;
++    int ok = 1;
++    for(int i=0; i<2; i++) {
++        id[i] = gl4es_glCreateShader(i?GL_FRAGMENT_SHADER:GL_VERTEX_SHADER);
++        gl4es_glShaderSource(id[i], 1, i?fpe_FragmentShader(NULL, &state):fpe_VertexShader(NULL, &state), NULL);
++        accumShaderNeeds(id[i], &needs);
++    }
++    for(int i=0; i<2; i++) if(!isShaderCompatible(id[i], &needs)) ok = 0;
++    for(int i=0; i<2; i++) {
++        if(!ok) redoShader(id[i], &needs);
++        struct shader_s *s = getShader(id[i]);
++        source[i] = (s && s->converted) ? strdup(s->converted) : NULL;
++    }
++    for(int i=0; i<ATT_MAX; i++) attrib[i] = source[0] ? hasBuiltinAttrib(source[0], i) : NULL;
++    for(int i=0; i<2; i++) gl4es_glDeleteShader(id[i]);
++    if(source[0] && source[1]) return 1;
++    free(source[0]);
++    free(source[1]);
++    return -1;
 +}
 +
 +// CallofRecomp: build one of the exact programs a generic one stood in for.
@@ -114,10 +149,37 @@ diff --git a/src/gl/fpe.h b/src/gl/fpe.h
 diff --git a/src/gl/fpe_cache.c b/src/gl/fpe_cache.c
 --- a/src/gl/fpe_cache.c
 +++ b/src/gl/fpe_cache.c
-@@ -245,6 +245,11 @@
+@@ -245,6 +245,38 @@
      psa = (gl4es_psa_t*)calloc(1, sizeof(gl4es_psa_t));
      psa->cache = kh_init(psalist);
      psa_name = strdup(name);
++}
++
++int fpe_HavePSA(void)
++{
++    return psa!=NULL;
++}
++
++// CallofRecomp: add a program another context linked (same sources and
++// attribute locations, gl4es_cr_program_source). The archive owns prog (malloc).
++__attribute__((visibility("default"))) void gl4es_cr_add_binary(const void *key, GLenum format, int size, void *prog)
++{
++    int ret;
++    psa_t *p = (psa_t*)calloc(1, sizeof(psa_t));
++    memcpy(&p->state, key, sizeof(p->state));
++    p->format = format;
++    p->size = size;
++    p->prog = prog;
++    khint_t k = psa ? kh_get(psalist, psa->cache, &p->state) : 0;
++    if(!psa || k!=kh_end(psa->cache)) {
++        free(prog);
++        free(p);
++        return;
++    }
++    k = kh_put(psalist, psa->cache, &p->state, &ret);
++    kh_value(psa->cache, k) = p;
++    psa->size = kh_size(psa->cache);
++    psa->dirty = 1;
 +}
 +
 +int fpe_HasProgramPSA(fpe_state_t* state)
@@ -129,11 +191,12 @@ diff --git a/src/gl/fpe_cache.c b/src/gl/fpe_cache.c
 diff --git a/src/gl/fpe_cache.h b/src/gl/fpe_cache.h
 --- a/src/gl/fpe_cache.h
 +++ b/src/gl/fpe_cache.h
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,8 @@
  void fpe_readPSA();
  void fpe_writePSA();
  int fpe_GetProgramPSA(GLuint program, fpe_state_t* state);
 +int fpe_HasProgramPSA(fpe_state_t* state);
++int fpe_HavePSA(void);
  void fpe_AddProgramPSA(GLuint program, fpe_state_t* state);
  
  #ifdef DO_NOT_FORGET_TO_UNDEF_fpe_state_t 
