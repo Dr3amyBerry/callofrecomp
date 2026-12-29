@@ -45,9 +45,21 @@ public class ExportPcode extends GhidraScript {
         return sp + ":" + Long.toHexString(v.getOffset()) + ":" + v.getSize();
     }
 
+    /** `--code-entries FILE` (one address per line) becomes that many `--code-entry`: thousands do not fit a command line. */
+    private static String[] expandEntryFiles(String[] args) throws Exception {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            if (!args[i].equals("--code-entries")) { out.add(args[i]); continue; }
+            if (++i >= args.length) throw new IllegalArgumentException("--code-entries needs a file");
+            for (String line : java.nio.file.Files.readAllLines(new File(args[i]).toPath()))
+                if (!line.trim().isEmpty()) { out.add("--code-entry"); out.add(line.trim()); }
+        }
+        return out.toArray(new String[0]);
+    }
+
     @Override
     protected void run() throws Exception {
-        String[] args = getScriptArgs();
+        String[] args = expandEntryFiles(getScriptArgs());
         boolean bodiesOnly = java.util.Arrays.asList(args).contains("--function-bodies-only");
         for (int i = 1; i < args.length; i++) {
             if (args[i].equals("--discover-data-code-pointers")
