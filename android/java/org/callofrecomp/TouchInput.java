@@ -37,6 +37,7 @@ final class TouchInput {
     interface Sink { void send(int kind, int code, int x, int y); }
     private final Sink sink;
     private final boolean[] keys = new boolean[512], buttons = new boolean[4];
+    private boolean fire, fireSmall;
     private double lookRemainderX, lookRemainderY;
     TouchInput(Sink sink) { this.sink = sink; }
     private void key(int code, boolean pressed) {
@@ -51,7 +52,9 @@ final class TouchInput {
     void rawKey(int code, boolean pressed) { key(code, pressed); }
     void action(String action, boolean pressed) {
         switch (action) {
-            case "fire": button(1, pressed); break;
+            // Two independent fire buttons: firing stops when both are up.
+            case "fire": fire = pressed; button(1, fire || fireSmall); break;
+            case "fire_small": fireSmall = pressed; button(1, fire || fireSmall); break;
             case "aim": button(3, pressed); break;
             case "reload": key(21, pressed); break;
             case "use": key(9, pressed); break;
@@ -91,6 +94,7 @@ final class TouchInput {
     }
     void releaseAll() {
         lookRemainderX = lookRemainderY = 0;
+        fire = fireSmall = false;
         for (int i = 1; i < keys.length; i++) if (keys[i]) key(i, false);
         for (int i = 1; i < buttons.length; i++) if (buttons[i]) button(i, false);
         sink.send(4, 1, 0, 0);

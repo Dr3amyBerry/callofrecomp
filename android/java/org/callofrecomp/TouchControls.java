@@ -31,7 +31,8 @@ final class TouchControls extends FrameLayout {
         // Fade each draw instead of a full-screen layer: cheaper for the GPU.
         if (android.os.Build.VERSION.SDK_INT >= 24) retro.forceHasOverlappingRendering(false);
         addView(retro, new LayoutParams(-1, -1));
-        String[][] actions = {{"fire", UiText.t("DISPARO", "FIRE")}, {"aim", UiText.t("APUNTAR", "AIM")},
+        String[][] actions = {{"fire", UiText.t("DISPARO", "FIRE")}, {"fire_small", UiText.t("DISPARO\n2", "FIRE\n2")},
+            {"aim", UiText.t("APUNTAR", "AIM")},
             {"reload", UiText.t("RECARGA", "RELOAD")}, {"use", UiText.t("USAR", "USE")},
             {"jump", UiText.t("SALTAR", "JUMP")}, {"crouch", UiText.t("AGACHAR", "CROUCH")},
             {"weapon_next", UiText.t("SIG. ARMA", "NEXT WEAPON")},
@@ -54,6 +55,8 @@ final class TouchControls extends FrameLayout {
         layout.add(RetroTouchControl.button("menu_button", "menu", UiText.t("MENÚ", "MENU"), 0.0583f, 0.1296f, 0.1185f));
         layout.add(RetroTouchControl.button("weapon_button", "weapon_next", UiText.t("SIG.\nARMA", "NEXT\nWEAPON"), 0.0583f, 0.3194f, 0.1185f));
         layout.add(RetroTouchControl.button("lean_left_button", "lean_left", UiText.t("INCL.\nIZQ.", "LEAN\nLEFT"), 0.0583f, 0.5093f, 0.1185f));
+        // Second FIRE for the other hand, as in most mobile shooters: it never moves the camera.
+        layout.add(RetroTouchControl.button("fire_small_button", "fire_small", UiText.t("DISPARO\n2", "FIRE\n2"), 0.1833f, 0.2200f, 0.1185f));
         layout.add(RetroTouchControl.button("aim_button", "aim", UiText.t("APUNTAR", "AIM"), 0.1833f, 0.4352f, 0.1370f));
         layout.add(RetroTouchControl.button("prone_button", "prone", UiText.t("TUMBARSE", "PRONE"), 0.3021f, 0.9120f, 0.1185f));
         layout.add(RetroTouchControl.button("objectives_button", "objectives", UiText.t("OBJE-\nTIVOS", "OBJEC-\nTIVES"), 0.6708f, 0.1065f, 0.1185f));

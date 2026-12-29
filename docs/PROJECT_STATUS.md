@@ -26,7 +26,7 @@ Actualizado: 2026-12-25.
 
 - **#14:** restablecer los botones con los controles ocultos lanzaba una excepción de RetroTouch (sin disposición activa). Arreglado; comprobado en el TECNO desde el menú principal.
 - **#7:** los números de las armas y la lista de objetivos usan la misma zona que sus iconos (`ui_aspect_text_zone` mira también la Y). Comprobado en el TECNO: números en CoD 1, objetivos en UO.
-- **Controles:** disparo fijo, inclinarse con un toque, agacharse y tumbarse en tres modos; área táctil redonda y 32 botones (`patch_retrotouch.py`); botones de modo de disparo, armas 1–3 y consola.
+- **Controles:** segundo botón de disparo pequeño e independiente (`fire_small`, nunca mueve la cámara; comprobado en el TECNO), disparo fijo, inclinarse con un toque, agacharse y tumbarse en tres modos; área táctil redonda y 32 botones (`patch_retrotouch.py`); botones de modo de disparo, armas 1–3 y consola.
 - **Consola** con teclado de Android (`nativeKeyboard`, SDL sin autocorrección) y **trucos** apagados por defecto (`guest_allow_cheats`).
 - **Pantalla:** contador de FPS a la derecha y modo 4:3 con barras negras (`PerformanceSurface`).
 - **Menos tirones.** TECNO, 20 s de partida en seis misiones (una pasada de cada): de 27 parones de más de 40 ms a 13. Ninguno viene ya de los efectos ni de la música; quedan el arranque de la misión (al pulsar fuego), el autoguardado (43–60 ms) y frames lentos sueltos de Sicilia 1.

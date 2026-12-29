@@ -48,6 +48,13 @@ public final class TouchInputTest {
             if (!events.contains("1:"+code+":1:0") || !events.contains("1:"+code+":0:0"))
                 throw new AssertionError("Training stance, lean and objectives must be usable and cancellable");
         }
+        events.clear();
+        input.action("fire_small", true); input.action("fire", true); input.action("fire_small", false);
+        if (!events.equals(java.util.Arrays.asList("2:1:1:0"))) throw new AssertionError("One fire button must not release the other");
+        input.action("fire", false); input.action("fire_small", true); input.releaseAll();
+        input.action("fire", true); input.action("fire", false);
+        if (!events.equals(java.util.Arrays.asList("2:1:1:0", "2:1:0:0", "2:1:1:0", "2:1:0:0", "4:1:0:0", "2:1:1:0", "2:1:0:0")))
+            throw new AssertionError("Both fire buttons must fire on their own and leave nothing held");
         input.setStanceModes(1, 2); events.clear();
         input.action("crouch", true); input.action("crouch", false);
         input.action("prone", true); input.releaseAll();
