@@ -24,12 +24,15 @@
 
 int gl_mt_on;
 
-#define ARENA 0x72000000u
+#ifndef CODRECOMP_GL_MT_ARENA  // guest addresses that the game never uses (above its heap)
+#define CODRECOMP_GL_MT_ARENA 0x72000000u
+#endif
+#define ARENA CODRECOMP_GL_MT_ARENA
 #define RING_BYTES (16u << 20)
 #define MIRROR (ARENA + RING_BYTES)
 #define MAX_RECORD (RING_BYTES / 4)
 
-enum { OP_SKIP, OP_CALL, OP_DRAW, OP_HOST, OP_COPY };
+enum { OP_SKIP, OP_CALL, OP_DRAW, OP_HOST, OP_COPY, OP_DATA };
 enum { K_SYNC, K_VALUE, K_BYTES, K_PNAME, K_ARRAY, K_CLIENT_STATE, K_CLIENT_UNIT, K_DRAW_ELEMENTS,
        K_DRAW_RANGE, K_DRAW_ARRAYS, K_IGNORED, K_UNSUPPORTED };
 
@@ -193,6 +196,12 @@ static void execute(const record *r, uint32_t guest) {
         host_call h;
         memcpy(&h, at(payload), sizeof h);
         h.fn(h.arg);
+        break;
+    }
+    case OP_DATA: {
+        void (*fn)(void *);
+        memcpy(&fn, at(payload), sizeof fn);
+        fn(at(payload + 16));
         break;
     }
     case OP_COPY: {  // extra = offset in the static cache copy
@@ -674,6 +683,13 @@ void gl_mt_post(void (*fn)(void *), void *arg) {
     memcpy(at(reserve(sizeof h, OP_HOST, 0, 0)), &h, sizeof h);
     publish(0);
 }
+
+void *gl_mt_record(void (*fn)(void *), uint32_t bytes) {
+    uint8_t *payload = at(reserve(bytes + 16, OP_DATA, 0, 0));
+    memcpy(payload, &fn, sizeof fn);
+    return payload + 16;
+}
+void gl_mt_commit(void) { publish(0); }
 
 static uint64_t frame_end[2];  // positions after the last two presented frames
 void gl_mt_swap(void (*present)(void *), void *arg) {

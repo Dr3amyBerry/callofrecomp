@@ -15,6 +15,11 @@ void gl_mt_start(void *window, void *context);  // context current on the caller
 int gl_mt_owns_context(void);           // 1 = not current on the game thread
 void gl_mt_run(void (*fn)(void *), void *arg);  // fn where the context is; returns when done
 void gl_mt_post(void (*fn)(void *), void *arg); // the same, in order, without waiting
+// The same with the data in the queue (gl_mt_on, bytes <= GL_MT_RECORD_MAX): fill the
+// returned block, then commit; fn gets it on the GL thread.
+#define GL_MT_RECORD_MAX (3u << 20)
+void *gl_mt_record(void (*fn)(void *), uint32_t bytes);
+void gl_mt_commit(void);
 void gl_mt_swap(void (*present)(void *), void *arg);  // queue a presented frame (at most one waiting)
 
 // Static model cache (smc_vbo.c): draws read a private copy, updated in stream order.
