@@ -2,11 +2,13 @@
 #include <jni.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include "../tools/recomp/runtime/guest_addresses.h"
 #include "../tools/recomp/runtime/widescreen.h"
 #include "../tools/recomp/runtime/frame_pacing.h"
 #include "../tools/recomp/runtime/launch_profile.h"
+#include "../tools/recomp/runtime/package_info.h"
 #define main engine_main
 #include "../tools/recomp/hosts/engine_host.c"
 #undef main
@@ -81,6 +83,29 @@ JNIEXPORT jstring JNICALL Java_org_callofrecomp_GameActivity_nativeLoadMap(JNIEn
     snprintf(name, sizeof name, "%s", window_load_map());  // copy: the game thread may rewrite it
     for (char *c = name; *c; c++) if ((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7e) *c = '_';
     return (*env)->NewStringUTF(env, name);
+}
+
+/* Before the engine starts: tells the player when this APK is not the published one. The game runs either way. */
+static void package_notice(void) {
+    Dl_info self;
+    char path[4096];
+    int state = PACKAGE_UNKNOWN;
+    if (dladdr((void *)package_notice, &self) && self.dli_fname && package_path(self.dli_fname, path, sizeof path))
+        state = package_check(path);
+    printf("codrecomp: package %d\n", state);
+    if (state != PACKAGE_OTHER) return;
+    int spanish = 0, pressed = 0;
+    SDL_Locale *locales = SDL_GetPreferredLocales();
+    if (locales) { spanish = locales->language && !strcmp(locales->language, "es"); SDL_free(locales); }
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, spanish ? "Continuar" : "Continue"},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, spanish ? "Ver GitHub" : "Open GitHub"}};
+    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, NULL,
+        spanish ? "Esta copia fue alterada" : "This copy was altered",
+        spanish ? "No lleva la firma original de CallofRecomp. La app es gratis; descarga la original en:\ngithub.com/Dr3amyBerry/callofrecomp"
+                : "It does not carry the original CallofRecomp signature. The app is free; get the original at:\ngithub.com/Dr3amyBerry/callofrecomp",
+        2, buttons, NULL};
+    if (!SDL_ShowMessageBox(&box, &pressed) && pressed == 1) SDL_OpenURL("https://github.com/Dr3amyBerry/callofrecomp/releases/latest");
 }
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
@@ -173,6 +198,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
      * GLSL mid-game. A gl_env LIBGL_NOPSA=1 turns it off for comparisons. */
     setenv("LIBGL_PSA_FOLDER", argv[2], 0);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
+    package_notice();
     SDL_DisplayMode dm = {0};
     SDL_GetCurrentDisplayMode(0, &dm);
     /* The activity is landscape; a device can initially report portrait mode. */

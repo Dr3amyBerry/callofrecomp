@@ -39,6 +39,13 @@ class KeystoreTest(unittest.TestCase):
         line = 'V3.0 Signer: certificate SHA-256 digest: ' + digest + '\n'
         self.assertEqual(build_android.signer_digest('Verifies\n' + line), digest)
 
+    def test_native_side_expects_the_same_certificate(self):
+        source = (ROOT / 'tools/recomp/runtime/package_info.h').read_text(encoding='utf-8')
+        table = source.split('package_expected[32] = {')[1].split('}')[0]
+        stored = [int(value, 16) for value in table.replace('\n', ' ').split(',')]
+        digest = bytes(value ^ (0xA7 + 31 * i & 0xFF) for i, value in enumerate(stored)).hex()
+        self.assertEqual(digest, build_android.official_certificate(ROOT))
+
     def test_key_inside_repository_is_refused(self):
         with self.assertRaises(SystemExit) as stop:
             build_android.ensure_keystore(ROOT / 'build-android-package/debug.keystore', ROOT, create=False)
