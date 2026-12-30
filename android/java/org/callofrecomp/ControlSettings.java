@@ -231,6 +231,14 @@ final class ControlSettings {
             ui.check(centredUi(activity) ? centred.getId() : stretched.getId());
             ui.setOnCheckedChangeListener((g, id) -> setCentredUi(activity, id == centred.getId()));
             box.addView(ui);
+
+            header(box, UiText.t("Actualizaciones", "Updates"));
+            CheckBox updates = new CheckBox(activity);
+            updates.setText(UiText.t("Avisar de versiones nuevas (mira en GitHub una vez al día)",
+                "Tell me about new versions (looks on GitHub once a day)"));
+            updates.setChecked(Updates.enabled(activity));
+            updates.setOnCheckedChangeListener((b, on) -> Updates.setEnabled(activity, on));
+            box.addView(updates);
         }
 
         header(box, UiText.t("Consola y trucos", "Console and cheats"));

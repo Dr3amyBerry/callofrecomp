@@ -279,6 +279,7 @@ public final class LauncherActivity extends Activity {
         layout.addView(credits, spaced(-1, -2, 6));
         setContentView(scroll); refresh();
         if (Authenticity.altered(this) && !alteredShown) showAltered(); else showWelcome();
+        checkForUpdate();
     }
     private void open(String url) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
@@ -303,10 +304,54 @@ public final class LauncherActivity extends Activity {
         new AlertDialog.Builder(this).setCancelable(false)
             .setTitle(UiText.t("CallofRecomp es gratis", "CallofRecomp is free"))
             .setMessage(UiText.t(
-                "Solo se distribuye en GitHub:\n" + PROJECT_URL + "\n\nNo respaldamos paquetes que ya traigan los archivos del juego: usa los de tu propia copia.",
-                "It is only distributed on GitHub:\n" + PROJECT_URL + "\n\nWe do not endorse packages that already include the game files: use the ones from your own copy."))
+                "Solo se distribuye en GitHub:\n" + PROJECT_URL + "\n\nNo respaldamos paquetes que ya traigan los archivos del juego: usa los de tu propia copia.\n\nUna vez al día la app mira en GitHub si hay una versión nueva. Se puede apagar en Ajustes.",
+                "It is only distributed on GitHub:\n" + PROJECT_URL + "\n\nWe do not endorse packages that already include the game files: use the ones from your own copy.\n\nOnce a day the app looks on GitHub for a new version. You can turn this off in Settings."))
             .setPositiveButton(UiText.t("Entendido", "Got it"), (d, w) -> seen.edit().putBoolean("welcome", true).apply())
             .setNeutralButton(UiText.t("Ver GitHub", "Open GitHub"), (d, w) -> { seen.edit().putBoolean("welcome", true).apply(); open(PROJECT_URL); })
+            .show();
+    }
+    /** Not before the welcome notice, which explains it, nor in altered copies, which already point to GitHub. */
+    private void checkForUpdate() {
+        if (!getSharedPreferences("launcher", MODE_PRIVATE).getBoolean("welcome", false)
+            || !Updates.due(this) || Authenticity.altered(this)) return;
+        new Thread(() -> {
+            String latest = Updates.latest();
+            if (latest == null) return;  // offline: try again on the next start
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Updates.checked(this);
+                if (Updates.newer(latest, appVersion())) showUpdate(latest);
+            });
+        }, "update-check").start();
+    }
+    private void showUpdate(String version) {
+        new AlertDialog.Builder(this)
+            .setTitle(UiText.t("Hay una versión nueva: ", "New version available: ") + version)
+            .setMessage(UiText.t(
+                "Tienes la " + appVersion() + ". Descarga la nueva desde GitHub e instálala encima: no pierdes partidas ni ajustes.",
+                "You have " + appVersion() + ". Download the new one from GitHub and install it over this one: your saves and settings stay."))
+            .setPositiveButton(UiText.t("Descargar", "Download"), (d, w) -> open(Updates.LATEST))
+            .setNegativeButton(UiText.t("Ahora no", "Not now"), null)
+            .setNeutralButton(UiText.t("No avisar más", "Don't tell me again"), (d, w) -> Updates.setEnabled(this, false))
+            .show();
+    }
+    /** Name that the file provider shows for a document; null if it does not say. */
+    private String shownName(Uri document) {
+        try (Cursor c = getContentResolver().query(document, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            return c != null && c.moveToFirst() ? c.getString(0) : null;
+        } catch (Exception e) { return null; }
+    }
+    /** Only informs: the import goes on behind it. */
+    private void showApkVision() {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this)
+            .setTitle(UiText.t("Estos archivos vienen de APKVision", "These files come from APKVision"))
+            .setMessage(UiText.t(
+                "CallofRecomp no reparte el juego ni tiene relación con esa página. Usa los archivos de tu propia copia y descarga la app solo desde GitHub:\n",
+                "CallofRecomp does not distribute the game and has nothing to do with that site. Use the files from your own copy and download the app only from GitHub:\n")
+                + PROJECT_URL)
+            .setPositiveButton(UiText.t("Continuar", "Continue"), null)
+            .setNeutralButton(UiText.t("Ver GitHub", "Open GitHub"), (d, w) -> open(PROJECT_URL))
             .show();
     }
     @Override protected void onResume() { super.onResume(); if (status != null && !importing) refresh(); }
@@ -353,6 +398,11 @@ public final class LauncherActivity extends Activity {
         new Thread(() -> {
             String message;
             File stage = new File(getExternalFilesDir(null), "import-pending");
+            try {
+                String id = request == 1 ? DocumentsContract.getTreeDocumentId(tree) : DocumentsContract.getDocumentId(tree);
+                Uri picked = request == 1 ? DocumentsContract.buildDocumentUriUsingTree(tree, id) : tree;
+                if (Installation.fromApkVision(id, shownName(picked))) runOnUiThread(this::showApkVision);
+            } catch (RuntimeException unknownProvider) { }
             try {
                 erase(stage);
                 if (!stage.mkdirs()) throw new IOException(UiText.t("No se pudo crear la carpeta de importación", "Could not create the import folder"));

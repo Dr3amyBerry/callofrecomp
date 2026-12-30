@@ -70,4 +70,9 @@ final class Installation {
         }
         moved.add(name);
     }
+    /** That site republishes the game files in a folder that carries its name. */
+    static boolean fromApkVision(String... names) {
+        for (String name : names) if (name != null && name.toLowerCase(Locale.ROOT).contains("apkvision")) return true;
+        return false;
+    }
 }

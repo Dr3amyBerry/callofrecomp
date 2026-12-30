@@ -26,6 +26,10 @@ Actualizado: 2026-12-25.
 
 - **Aviso al abrir por primera vez:** la app es gratis, solo se distribuye en GitHub y no respaldamos paquetes con archivos del juego. Sale una vez, también a quien actualice.
 - **Aviso de copia alterada** (`Authenticity.java`): compara el SHA-256 del certificado de firma con el oficial; si no coincide, avisa en cada arranque, sin bloquear. El registro de errores añade la línea `Signature`. El builder avisa si se firma con otra clave. Límite: quien modifique la APK también puede quitar esta comprobación.
+- **Aviso de versión nueva** (`Updates.java`): como mucho una vez al día, el lanzador mira a qué versión apunta `releases/latest` en GitHub y, si es más nueva, ofrece descargarla. No envía datos del jugador ni del teléfono ni descarga nada. Se apaga desde el propio aviso o en Ajustes. Es el único uso del permiso de internet, que la app pide desde ahora; hay que contarlo en las notas de la versión. Depende de que las etiquetas sigan siendo `vX.Y.Z`.
+- **Aviso de archivos de APKVision:** al importar una carpeta o un paquete con «apkvision» en la ruta o el nombre, informa sin parar la importación. No se detecta por los archivos: son iguales a los de una copia legítima.
+- **Comprobado en el TECNO** (2026-12-30) con una APK que decía ser la 0.3.0: el aviso sale en español e inglés, una vez al día, y apagado no consulta; el de APKVision sale con una carpeta de prueba. Con la 0.3.1 no sale nada, United Offensive llega al menú y las partidas no cambian.
+- **Pendiente, anterior a esto:** con los juegos ya instalados, importar una carpeta sin archivos del juego dice «Importación terminada». No se pierde nada.
 - **Botón de Ko-fi:** «Cómprame un café en Ko-fi».
 - **Comprobado en el TECNO** (2026-12-30), en español e inglés: con la firma oficial, la bienvenida sale una sola vez, los dos juegos llegan al menú y una partida guardada de CoD 1 carga; con otra clave, el aviso sale en cada arranque y se puede jugar igual. Actualizar encima deja iguales las partidas y los ajustes.
 
