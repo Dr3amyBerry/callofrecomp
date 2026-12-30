@@ -27,7 +27,7 @@ Actualizado: 2026-12-25.
 - **Aviso al abrir por primera vez:** la app es gratis, solo se distribuye en GitHub y no respaldamos paquetes con archivos del juego. Sale una vez, también a quien actualice.
 - **Aviso de copia alterada** (`Authenticity.java`): compara el SHA-256 del certificado de firma con el oficial; si no coincide, avisa en cada arranque, sin bloquear. El registro de errores añade la línea `Signature`. El builder avisa si se firma con otra clave. Límite: quien modifique la APK también puede quitar esta comprobación.
 - **Botón de Ko-fi:** «Cómprame un café en Ko-fi».
-- Compila y pasa las pruebas; dos APK de prueba, una con la firma oficial y otra con otra clave, se distinguen bien en el PC. **Falta verlo en un teléfono.**
+- **Comprobado en el TECNO** (2026-12-30), en español e inglés: con la firma oficial, la bienvenida sale una sola vez, los dos juegos llegan al menú y una partida guardada de CoD 1 carga; con otra clave, el aviso sale en cada arranque y se puede jugar igual. Actualizar encima deja iguales las partidas y los ajustes.
 
 ## Versión 0.3.1 (2026-12-29)
 
