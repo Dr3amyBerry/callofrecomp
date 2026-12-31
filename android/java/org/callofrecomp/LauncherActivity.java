@@ -412,6 +412,10 @@ public final class LauncherActivity extends Activity {
                         GamePackage.unpack(in, stage, name -> runOnUiThread(() -> status.setText(importing(name))));
                     }
                 } else copyTree(tree, DocumentsContract.getTreeDocumentId(tree), stage, false);
+                if (Installation.empty(stage)) throw new IOException(request == 2
+                    ? UiText.t("ese paquete no tiene archivos del juego.", "that package has no game files.")
+                    : UiText.t("esa carpeta no tiene archivos del juego. Elige la carpeta de instalación, la que contiene main.",
+                        "that folder has no game files. Choose the installation folder, the one that contains main."));
                 File target = originals(this);
                 List<String> kept = Installation.adopt(target, stage);  // the other game, if this import lacks it
                 boolean any = false;

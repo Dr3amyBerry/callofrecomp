@@ -13,6 +13,10 @@ public final class InstallationTest {
         try {
             Path now = root.resolve("now"), in = root.resolve("in");
             put(now, "CoDSP.exe", "gamex86.dll", "cgamex86.dll", "uix86.dll", "main/pak0.pk3", "main/localized_english_pak0.pk3");
+            Files.createDirectories(in.resolve("main"));
+            check(Installation.empty(in.toFile()), "a folder without game files imports nothing");
+            put(in, "uo/pakuo00.pk3");
+            check(!Installation.empty(in.toFile()) && !Installation.empty(now.toFile()), "packs or binaries are something");
             put(in, "CoDUOSP.exe", "uo_gamex86.dll", "uo_cgamex86.dll", "uo_uix86.dll", "uo/pakuo00.pk3");
             java.util.List<String> kept = Installation.adopt(now.toFile(), in.toFile());
             check(Game.COD1.present(in.toFile()) && Game.UO.present(in.toFile()), "both games after importing the expansion");

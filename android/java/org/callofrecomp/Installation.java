@@ -70,6 +70,14 @@ final class Installation {
         }
         moved.add(name);
     }
+    /** Nothing of any game was imported: without this, {@link #adopt} would pass the current files off as new. */
+    static boolean empty(File stage) {
+        for (Game game : Game.values()) {
+            for (String[] b : game.binaries) if (new File(stage, b[0]).exists()) return false;
+            if (hasPacks(new File(stage, game.packs))) return false;
+        }
+        return true;
+    }
     /** That site republishes the game files in a folder that carries its name. */
     static boolean fromApkVision(String... names) {
         for (String name : names) if (name != null && name.toLowerCase(Locale.ROOT).contains("apkvision")) return true;
