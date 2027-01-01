@@ -36,6 +36,7 @@ public final class GameActivity extends SDLActivity {
         @Override public boolean editingTouchLayout() { return controls != null && controls.editing(); }
         @Override public void editTouchLayout(boolean edit) { if (controls != null) controls.editLayout(edit); }
         @Override public void resetTouchLayout() { if (controls != null) controls.resetLayout(); }
+        @Override public boolean copyTouchLayout(Game from) { return controls != null && controls.copyLayout(from); }
         @Override public void touchOpacityChanged() { if (controls != null) controls.applyOpacity(); }
         @Override public void setFpsVisible(boolean visible) { GameActivity.this.setFpsVisible(visible); }
         @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
@@ -281,7 +282,7 @@ public final class GameActivity extends SDLActivity {
             gear.setText("⚙"); gear.setTextSize(26); gear.setTextColor(Color.WHITE); gear.setAlpha(.45f);
             gear.setShadowLayer(4, 0, 0, Color.BLACK); gear.setGravity(Gravity.CENTER);
             gear.setContentDescription(UiText.t("Ajustes", "Settings"));
-            gear.setOnClickListener(v -> ControlSettings.show(this, gameHooks));
+            gear.setOnClickListener(v -> new SettingsPanel(this, gameHooks));
             // SDL's mLayout is a RelativeLayout: FrameLayout gravity would be ignored (gear at the left).
             android.widget.RelativeLayout.LayoutParams gearAt = new android.widget.RelativeLayout.LayoutParams(gearSize, gearSize);
             gearAt.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);

@@ -19,10 +19,38 @@ final class GyroMotion {
     private boolean upKnown;
     private final Rest rest = new Rest(1f, 0.02f);
 
-    void accelerometer(float x, float y, float z) {
-        float part = upKnown ? 0.02f : 1;  // 50 readings a second: shakes average out in about one
+    /**
+     * Look up and down by the tilt of the phone against gravity, not by its
+     * gyroscope. A phone without one computes its turns with the compass, and a
+     * compass out of tune bends them; gravity does not depend on it.
+     */
+    boolean tiltOnly;
+    private double tilt, tiltSpeed, tilted;  // degrees: smoothed tilt, its speed, and what is still to be delivered
+    private boolean tiltKnown;
+
+    void accelerometer(float x, float y, float z, float seconds, int rotation) {
+        float part = upKnown ? Math.min(1, seconds) : 1;  // shakes average out in about a second
         up[0] += (x - up[0]) * part; up[1] += (y - up[1]) * part; up[2] += (z - up[2]) * part;
         upKnown = true;
+        if (!tiltOnly || seconds <= 0) return;
+        float[] held = onScreen(up[0], up[1], rotation), now = onScreen(x, y, rotation);
+        double level = levelling(held[0], held[1]);
+        double top = now[1] * Math.cos(level) + now[0] * Math.sin(level);
+        boolean sure = Math.hypot(top, z) > GRAVITY / 2;  // lying on a side this axis does not see gravity
+        double angle = Math.toDegrees(Math.atan2(-z, top));
+        if (!sure || !tiltKnown) { tilt = angle; tiltSpeed = 0; tiltKnown = sure; return; }
+        // One-euro filter (Casiez et al.): steady while still, quick while moving.
+        double step = turnBetween(tilt, angle);
+        tiltSpeed += (step / seconds - tiltSpeed) * share(1, seconds);
+        double moved = step * share(1 + 0.15 * Math.abs(tiltSpeed), seconds);
+        tilt = turnBetween(0, tilt + moved);
+        tilted += moved;
+    }
+    private static double turnBetween(double from, double to) { return Math.IEEEremainder(to - from, 360); }
+    /** Part of a change a low-pass filter of that frequency lets through in one reading. */
+    private static double share(double hertz, double seconds) {
+        double t = 2 * Math.PI * hertz * seconds;
+        return t / (1 + t);
     }
 
     /**
@@ -40,10 +68,12 @@ final class GyroMotion {
         up[1] += (uz * x - ux * z) * seconds;
         up[2] += (ux * y - uy * x) * seconds;
         float[] turn = onScreen(x, y, rotation), gravity = onScreen(up[0], up[1], rotation);
-        double tilt = levelling(gravity[0], gravity[1]), sin = Math.sin(tilt), cos = Math.cos(tilt);
+        double level = levelling(gravity[0], gravity[1]), sin = Math.sin(level), cos = Math.cos(level);
         double left = turn[0] * sin + turn[1] * cos, top = turn[0] * cos - turn[1] * sin;
         double degrees = Math.toDegrees(seconds) * Math.min(1, Math.hypot(left, top) / NOISE);
-        return new float[]{(float)(-left * degrees), (float)(-top * degrees)};
+        double rise = top * degrees;
+        if (tiltOnly && tiltKnown) { rise = tilted; tilted = 0; }
+        return new float[]{(float)(-left * degrees), (float)-rise};
     }
 
     /** The phone's x and y axes as {right, up} of the screen being looked at. */

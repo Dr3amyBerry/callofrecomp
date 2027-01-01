@@ -47,21 +47,45 @@ public final class GyroInputTest {
         // Held 20 degrees crooked, tilting towards the ceiling goes straight up...
         double crooked = Math.toRadians(20);
         float gx = (float)(9.81 * Math.cos(crooked)), gy = (float)(-9.81 * Math.sin(crooked));
-        m = new GyroMotion(); m.accelerometer(gx, gy, 0);
+        m = new GyroMotion(); m.accelerometer(gx, gy, 0, 0, 1);
         // The real horizontal axis, seen from the phone (screen right = -y, screen up = +x).
         float ax = (float)(-Math.sin(crooked) * .01), ay = (float)(-Math.cos(crooked) * .01);
         float[] t = m.gyroscope(ax * 100, ay * 100, 0, .005f, 1);
         near(t, 0, -Math.toDegrees(.005), "A crooked phone must still look straight up");
         // ...but lying on a side, with the screen straight for the player, nothing is corrected.
-        m = new GyroMotion(); m.accelerometer(0, 9.81f, 0);
+        m = new GyroMotion(); m.accelerometer(0, 9.81f, 0, 0, 1);
         near(m.gyroscope(0, -1, 0, .005f, 1), 0, -Math.toDegrees(.005), "On a side the screen rules");
         // Nor with the phone flat, where the screen has no up.
-        m = new GyroMotion(); m.accelerometer(.5f, .9f, 9.7f);
+        m = new GyroMotion(); m.accelerometer(.5f, .9f, 9.7f, 0, 1);
         near(m.gyroscope(0, -1, 0, .005f, 1), 0, -Math.toDegrees(.005), "Flat the screen rules");
         // Gravity is followed through a turn without the accelerometer: from
         // upright to flat (90 degrees back), then crooked readings do not appear.
-        m = new GyroMotion(); m.accelerometer(9.81f, 0, 0);
+        m = new GyroMotion(); m.accelerometer(9.81f, 0, 0, 0, 1);
         near(second(m, 0, -QUARTER, 0, 1), 0, -90, "Tilting all the way back stays straight");
+
+        // Up and down by the tilt alone: a compass out of tune no longer matters.
+        m = new GyroMotion(); m.tiltOnly = true;
+        java.util.Random hand = new java.util.Random(7);
+        float[] all = new float[2];
+        double settled = 0, worst = 0;
+        for (int i = 0; i < 1400; i++) {
+            double lean = Math.toRadians(i < 400 ? 10 : i < 600 ? 10 + (i - 400) * .15 : 40);  // 30 degrees up in a second
+            m.accelerometer((float)(9.81 * Math.cos(lean) + hand.nextGaussian() * .05), (float)(hand.nextGaussian() * .05),
+                (float)(-9.81 * Math.sin(lean) + hand.nextGaussian() * .05), i == 0 ? 0 : .005f, 1);
+            float[] v = m.gyroscope(0, .5f, 0, .005f, 1);  // the false turn of the compass
+            all[0] += v[0]; all[1] += v[1];
+            if (i == 200) settled = all[1];  // the first reading carries its own noise
+            if (i > 200 && i < 400) worst = Math.max(worst, Math.abs(all[1] - settled));
+        }
+        if (Math.abs(all[1] - settled + 30) > .4 || Math.abs(all[0]) > .5 || worst > .25)
+            throw new AssertionError("Tilting 30 degrees: " + all[0] + ", " + all[1] + ", at rest " + worst);
+        // Lying on a side that axis does not see gravity: the gyroscope answers.
+        m = new GyroMotion(); m.tiltOnly = true;
+        for (int i = 0; i < 20; i++) m.accelerometer(0, 9.81f, 0, .005f, 1);
+        near(second(m, 0, -QUARTER / 9, 0, 1), 0, -10, "On a side the gyroscope looks up and down");
+
+        if (!GyroInput.real("LSM6DSO Gyroscope", true) || GyroInput.real("GYROSCOPE", false) || GyroInput.real("Virtual Gyroscope", true))
+            throw new AssertionError("Telling a real gyroscope from a computed one");
 
         // The calibration button: two seconds, told apart from a moving phone.
         GyroMotion.Rest rest = new GyroMotion.Rest(2f, .06f);

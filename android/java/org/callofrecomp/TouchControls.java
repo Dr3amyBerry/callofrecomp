@@ -8,12 +8,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import com.ast.retrotouch.RetroTouchAdapter;
-import com.ast.retrotouch.RetroTouchControl;
-import com.ast.retrotouch.RetroTouchLayout;
 import com.ast.retrotouch.RetroTouchMode;
 import com.ast.retrotouch.RetroTouchView;
-import java.util.ArrayList;
-import java.util.List;
 
 /** RetroTouch owns drawing, multitouch and editing; this bridge owns CoD input. */
 final class TouchControls extends FrameLayout {
@@ -21,6 +17,7 @@ final class TouchControls extends FrameLayout {
         GameActivity.nativeInput(kind, code, x, y));
     private final RetroTouchView retro;
     private final MenuPointer menu;
+    private final Game game;
     private boolean visible;
 
     TouchControls(Context context) {
@@ -45,33 +42,8 @@ final class TouchControls extends FrameLayout {
             {"weapon_2", UiText.t("ARMA\n2", "WEAPON\n2")}, {"weapon_3", UiText.t("PISTOLA", "PISTOL")},
             {"console", UiText.t("CONSOLA", "CONSOLE")}};
         for (String[] action : actions) retro.registerAction(action[0], action[1]);
-        // Default layout (MW-style, from issue #2; mock-up 2400x1080 in entregas/):
-        // left thumb moves and aims, right thumb fires with stance/jump/reload
-        // around FIRE; rare actions at the top. x/y are fractions of the
-        // screen, sizes (diameters) fractions of the short edge.
-        List<RetroTouchControl> layout = new ArrayList<>();
-        layout.add(RetroTouchControl.lookZone("look", .72f, .48f, .56f, .96f));
-        layout.add(RetroTouchControl.moveStick("move", 0.1875f, 0.7130f, 0.3704f));
-        layout.add(RetroTouchControl.button("menu_button", "menu", UiText.t("MENÚ", "MENU"), 0.0583f, 0.1296f, 0.1185f));
-        layout.add(RetroTouchControl.button("weapon_button", "weapon_next", UiText.t("SIG.\nARMA", "NEXT\nWEAPON"), 0.0583f, 0.3194f, 0.1185f));
-        layout.add(RetroTouchControl.button("lean_left_button", "lean_left", UiText.t("INCL.\nIZQ.", "LEAN\nLEFT"), 0.0583f, 0.5093f, 0.1185f));
-        // Second FIRE for the other hand, as in most mobile shooters: it never moves the camera.
-        layout.add(RetroTouchControl.button("fire_small_button", "fire_small", UiText.t("DISPARO\n2", "FIRE\n2"), 0.1833f, 0.2200f, 0.1185f));
-        layout.add(RetroTouchControl.button("aim_button", "aim", UiText.t("APUNTAR", "AIM"), 0.1833f, 0.4352f, 0.1370f));
-        layout.add(RetroTouchControl.button("prone_button", "prone", UiText.t("TUMBARSE", "PRONE"), 0.3021f, 0.9120f, 0.1185f));
-        layout.add(RetroTouchControl.button("objectives_button", "objectives", UiText.t("OBJE-\nTIVOS", "OBJEC-\nTIVES"), 0.6708f, 0.1065f, 0.1185f));
-        layout.add(RetroTouchControl.button("grenade_button", "grenade", UiText.t("GRANADA", "GRENADE"), 0.7625f, 0.1065f, 0.1185f));
-        layout.add(RetroTouchControl.button("use_button", "use", UiText.t("USAR", "USE"), 0.8833f, 0.3194f, 0.1185f));
-        layout.add(RetroTouchControl.button("melee_button", "melee", UiText.t("GOLPE", "MELEE"), 0.9625f, 0.3194f, 0.1185f));
-        layout.add(RetroTouchControl.button("lean_right_button", "lean_right", UiText.t("INCL.\nDER.", "LEAN\nRIGHT"), 0.9625f, 0.5278f, 0.1185f));
-        layout.add(RetroTouchControl.button("reload_button", "reload", UiText.t("RECARGA", "RELOAD"), 0.7979f, 0.5185f, 0.1185f));
-        layout.add(RetroTouchControl.button("jump_button", "jump", UiText.t("SALTAR", "JUMP"), 0.7667f, 0.7130f, 0.1185f));
-        layout.add(RetroTouchControl.button("fire_button", "fire", UiText.t("DISPARO", "FIRE"), 0.8958f, 0.7685f, 0.2315f));
-        layout.add(RetroTouchControl.button("crouch_button", "crouch", UiText.t("AGACHAR", "CROUCH"), 0.7854f, 0.9259f, 0.1185f));
-        // Only United Offensive can sprint: its own layout, saved apart from CoD 1's.
-        boolean uo = LauncherActivity.game(context) == Game.UO;
-        if (uo) layout.add(RetroTouchControl.button("sprint_button", "sprint", UiText.t("CORRER", "SPRINT"), 0.3021f, 0.6600f, 0.1185f));
-        retro.setGameplayLayout(new RetroTouchLayout(uo ? "callofrecomp_uo_v1" : "callofrecomp_sp_training_v1", layout));
+        game = LauncherActivity.game(context);
+        retro.setGameplayLayout(TouchLayouts.original(game));
         applyModes();
         retro.setAutoHideOnController(false);
         retro.setEditButtonVisible(false);  // the in-game gear (GameActivity) opens the editor
@@ -180,6 +152,13 @@ final class TouchControls extends FrameLayout {
         if (hidden) retro.setMode(RetroTouchMode.GAMEPLAY);
         retro.resetToDefault();  // saves
         if (hidden) retro.setMode(RetroTouchMode.OFF);
+    }
+    /** The buttons of another game; false when it has none of its own. */
+    boolean copyLayout(Game from) {
+        if (retro.isEditing()) editLayout(false);
+        if (!TouchLayouts.copy(getContext(), from, game)) return false;
+        retro.setGameplayLayout(TouchLayouts.original(game));  // reads the saved one again
+        return true;
     }
     void releaseAll() {
         leanTo(null); retro.resetInputState(); input.releaseAll(); menu.cancel();

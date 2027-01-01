@@ -53,8 +53,8 @@ public final class LauncherActivity extends Activity {
         return mode >= 0 && mode <= 2 ? mode : fallback;
     }
 
-    private static final int SAND = Color.rgb(232, 217, 168), MUTED = Color.rgb(160, 164, 140),
-        ACCENT = Color.rgb(217, 100, 58), PANEL = Color.rgb(58, 67, 46), KOFI = Color.rgb(255, 94, 91);
+    private static final int SAND = Look.SAND, MUTED = Look.MUTED, ACCENT = Look.ACCENT, PANEL = Look.PANEL,
+        KOFI = Color.rgb(255, 94, 91);
     private View statusDot, installHeader, installRow;
     private final Button[] games = new Button[Game.values().length];
     private TextView changeFiles;
@@ -65,12 +65,7 @@ public final class LauncherActivity extends Activity {
         t.setAutoSizeTextTypeUniformWithConfiguration(8, maxSp, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
     }
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private static GradientDrawable rounded(int fill, int radius, int stroke) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(radius);
-        if (stroke != 0) d.setStroke(2, stroke);
-        return d;
-    }
+    private static GradientDrawable rounded(int fill, int radius, int stroke) { return Look.rounded(fill, radius, stroke); }
     private Button button(String text, int fill, int textColor, int sizeSp, boolean bold) {
         Button b = new Button(this);
         b.setText(text); b.setTextColor(textColor); b.setTextSize(sizeSp); b.setAllCaps(false);
@@ -80,17 +75,7 @@ public final class LauncherActivity extends Activity {
         oneLine(b, sizeSp);
         return b;
     }
-    private void styleOption(Button b, boolean selected) {
-        b.setBackground(rounded(selected ? SAND : PANEL, dp(12), 0));
-        b.setTextColor(selected ? Color.rgb(34, 40, 26) : Color.WHITE);
-        b.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-    }
-    private TextView section(String text) {
-        TextView t = new TextView(this);
-        t.setText(text.toUpperCase(Locale.ROOT)); t.setTextColor(SAND); t.setTextSize(12);
-        t.setTypeface(Typeface.DEFAULT_BOLD); t.setLetterSpacing(.12f);
-        return t;
-    }
+    private TextView section(String text) { return Look.section(this, text); }
     private LinearLayout row(Button... buttons) {
         LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < buttons.length; i++) {
@@ -116,8 +101,7 @@ public final class LauncherActivity extends Activity {
         layout.setPadding(dp(20), dp(28), dp(20), dp(28));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true); scroll.setClipToPadding(true);
-        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.rgb(36, 43, 28), Color.rgb(22, 26, 18)});
+        GradientDrawable background = Look.background();
         scroll.setBackground(background);
         scroll.addView(layout);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars
@@ -188,7 +172,7 @@ public final class LauncherActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL); card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(rounded(Color.rgb(42, 49, 32), dp(14), Color.rgb(62, 72, 48)));
+        card.setBackground(rounded(Look.CARD, dp(14), Look.EDGE));
         statusDot = new View(this);
         card.addView(statusDot, new LinearLayout.LayoutParams(dp(12), dp(12)));
         status = new TextView(this); status.setTextColor(Color.rgb(230, 226, 210)); status.setTextSize(15);
@@ -211,13 +195,13 @@ public final class LauncherActivity extends Activity {
             options[i] = button(names[i], PANEL, Color.WHITE, 14, false);
             options[i].setOnClickListener(v -> {
                 getSharedPreferences("graphics", MODE_PRIVATE).edit().putInt("mode", mode).apply();
-                for (int k = 0; k < 3; k++) styleOption(options[k], modes[k] == mode);
+                for (int k = 0; k < 3; k++) Look.option(options[k], modes[k] == mode);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1);
             if (i > 0) lp.leftMargin = dp(8);
             quality.addView(options[i], lp);
         }
-        for (int k = 0; k < 3; k++) styleOption(options[k], modes[k] == performanceMode(this));
+        for (int k = 0; k < 3; k++) Look.option(options[k], modes[k] == performanceMode(this));
         layout.addView(quality, spaced(-1, -2, 8));
         TextView qualityHint = new TextView(this);
         qualityHint.setText(UiText.t("Ligero: más fluido · Alta: resolución nativa",
@@ -251,7 +235,7 @@ public final class LauncherActivity extends Activity {
         layout.addView(row(log, saveLog, shareLog), spaced(-1, -2, 8));
         Button settings = button("⚙  " + UiText.t("Ajustes: mando, FPS y pantalla", "Settings: controller, FPS and display"),
             PANEL, Color.WHITE, 14, false);
-        settings.setOnClickListener(v -> ControlSettings.show(this, null));
+        settings.setOnClickListener(v -> new SettingsPanel(this, null));
         layout.addView(settings, spaced(-1, dp(48), 8));
 
         Button donate = button("☕  " + UiText.t("Cómprame un café en Ko-fi", "Buy me a coffee on Ko-fi"), KOFI, Color.WHITE, 15, true);
@@ -360,7 +344,7 @@ public final class LauncherActivity extends Activity {
         boolean ready = Installation.valid(originals(this), game); play.setEnabled(ready && !importing);
         for (Game g : Game.values()) {
             Button b = games[g.ordinal()];
-            styleOption(b, g == game);
+            Look.option(b, g == game);
             b.setText(g.present(originals(this)) ? "✓  " + g.title : g.title);
         }
         choose.setEnabled(!importing); choosePackage.setEnabled(!importing);
@@ -370,7 +354,7 @@ public final class LauncherActivity extends Activity {
                 "Import your PC installation with United Offensive 1.51 (CoDUOSP.exe, its three DLLs and the uo and main folders). Call of Duty stays if you already have it here.")
             : UiText.t("Importa tu instalación de PC (CoDSP.exe, las tres DLL y main con los PK3) o un paquete .codpack.",
                 "Import your PC installation (CoDSP.exe, the three DLLs and main with the PK3 files) or a .codpack package."));
-        if (statusDot != null) statusDot.setBackground(rounded(ready ? Color.rgb(120, 200, 90) : Color.rgb(230, 170, 60), dp(6), 0));
+        if (statusDot != null) statusDot.setBackground(rounded(ready ? Look.GOOD : Look.WARNING, dp(6), 0));
         play.setAlpha(play.isEnabled() ? 1f : .45f);
         boolean install = !ready || showInstall || importing;
         if (installHeader != null) {
