@@ -84,12 +84,10 @@ final class TouchInput {
         for (int i = 0; i < codes.length; i++) if (!wanted[i]) key(codes[i], false);
         for (int i = 0; i < codes.length; i++) if (wanted[i]) key(codes[i], true);
     }
-    void look(float dx, float dy) { mouse(dx * 720.0, dy * 720.0); }
-    /** Relative mouse movement in counts; the fraction left over waits for the next call. */
-    void mouse(double dx, double dy) {
-        if (!Double.isFinite(dx) || !Double.isFinite(dy)) return;
-        double wantedX = Math.max(-32768, Math.min(32767, dx + lookRemainderX));
-        double wantedY = Math.max(-32768, Math.min(32767, dy + lookRemainderY));
+    void look(float dx, float dy) {
+        if (!Float.isFinite(dx) || !Float.isFinite(dy)) return;
+        double wantedX = Math.max(-32768, Math.min(32767, dx * 720.0 + lookRemainderX));
+        double wantedY = Math.max(-32768, Math.min(32767, dy * 720.0 + lookRemainderY));
         int x = (int)Math.round(wantedX), y = (int)Math.round(wantedY);
         lookRemainderX = wantedX - x; lookRemainderY = wantedY - y;
         if (x != 0 || y != 0) sink.send(3, 0, x, y);

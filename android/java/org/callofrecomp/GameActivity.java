@@ -23,7 +23,7 @@ import java.nio.charset.StandardCharsets;
 public final class GameActivity extends SDLActivity {
     private TouchControls controls;
     private final GamepadInput gamepad = new GamepadInput(new TouchInput(GameActivity::nativeInput), this::menuActive);
-    private final GyroInput gyro = new GyroInput(this, new TouchInput(GameActivity::nativeInput), this::playing);
+    private final GyroInput gyro = new GyroInput(this, this::playing);
     private void setFpsVisible(boolean on) {
         if (fps == null) return;
         loadingHandler.removeCallbacks(updateFps);
@@ -103,8 +103,8 @@ public final class GameActivity extends SDLActivity {
     public static native int nativeKeyCatchers();
     /** Aiming down the sights. */
     public static native boolean nativeAiming();
-    /** Degrees the view turns per mouse count, with the game's own sensitivity; 0 while unknown. */
-    public static native float nativeLookDegrees(boolean vertical);
+    /** Degrees to turn the view since the previous reading of the gyroscope; time is this one's. */
+    public static native void nativeTurn(long time, float right, float down);
     /** A UI menu or the console is open (keys then navigate instead of playing). */
     private boolean menuActive() { return loadingPhase == 0 && (nativeKeyCatchers() & 3) != 0; }
     private boolean playing() { return loadingPhase == 0 && !menuActive() && !gameHooks.editingTouchLayout(); }

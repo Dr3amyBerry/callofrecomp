@@ -11,9 +11,12 @@
 #define GAME_KEY_CATCHERS 0x04842104u     /* cls.keyCatchers (Key_GetCatcher) */
 #define GAME_CLIENT_STATE 0x04842100u     /* cls.state; 3 = full-screen video */
 #define GAME_CVAR_RUN 0x048cd5ccu        /* cvar_t *cl_run; 0 = aiming down the sights */
-#define GAME_CVAR_SENSITIVITY 0x048420e8u /* cvar_t *sensitivity, m_yaw, m_pitch: degrees per mouse count */
-#define GAME_CVAR_YAW 0x048420f0u
-#define GAME_CVAR_PITCH 0x048420f4u
+#define GAME_VIEW_ANGLES 0x0483736cu      /* cl.viewangles: pitch, yaw (float, degrees) */
+#define GAME_VIEW_ZOOM 0x0483734cu        /* look scale while zoomed (float) */
+#define GAME_VIEW_MAX_SPEED 0x04837350u   /* pitch, yaw: degrees/s allowed (float), 0 = free */
+#define GAME_PLAYER_FLAGS 0x0482e0a0u     /* 0x4000: the game holds the view */
+#define GAME_PLAYER_MOUNTED 0x0482e108u   /* entity flags, with the bits of a mounted gun */
+#define GAME_MOUNTED_BITS 0x6000u
 #define GAME_REFDEF_FOV_X 0x30275ec0u     /* cg.refdef.fov_x, fov_y (float, degrees; cgame) */
 #define GAME_CG_WEAPON 0x30275df0u        /* weapon definition in use (pointer; cgame) */
 #define GAME_RETICLE_SIDE 0x2c0u          /* its float: crosshair bar shift, in bar sizes */
@@ -29,9 +32,12 @@
 #define GAME_VID_HEIGHT 0x015347c8u
 #define GAME_KEY_CATCHERS 0x01439264u
 #define GAME_CVAR_RUN 0x01423c70u
-#define GAME_CVAR_SENSITIVITY 0x01439238u
-#define GAME_CVAR_YAW 0x01439240u
-#define GAME_CVAR_PITCH 0x01439244u
+#define GAME_VIEW_ANGLES 0x0142f304u
+#define GAME_VIEW_ZOOM 0x0142f2e4u
+#define GAME_VIEW_MAX_SPEED 0x0142f2e8u
+#define GAME_PLAYER_FLAGS 0x01426e80u
+#define GAME_PLAYER_MOUNTED 0x01426ee4u
+#define GAME_MOUNTED_BITS 0xc000u
 #define GAME_REFDEF_FOV_X 0x30125734u
 #define GAME_CG_WEAPON 0x30125668u
 #define GAME_RETICLE_SIDE 0x264u

@@ -85,7 +85,7 @@ final class TouchControls extends FrameLayout {
                 } else if (!lean(action, pressed)) input.action(action, pressed);
             }
             @Override public void onMove(float x, float y) { input.move(x, y); }
-            @Override public void onLook(float x, float y) { input.look(x, y); }
+            @Override public void onLook(float x, float y) { input.look(x * lookX, y * lookY); }
             @Override public void onEditorStateChanged(boolean editing) {
                 if (editing) input.releaseAll();
                 applyOpacity();
@@ -100,12 +100,16 @@ final class TouchControls extends FrameLayout {
         boolean wanted = prefs.contains("touch") ? prefs.getBoolean("touch", true) : !gamepadConnected();
         if (wanted) hideForMenu();
     }
+    private float lookX, lookY;  // look sensitivity with the sign of each axis
     private boolean leanToggle;
     private String leaning;  // side held by the lean toggle, or null
     /** Player options of the touch buttons; also called while playing. */
     void applyModes() {
         Context c = getContext();
         retro.setLookWhileHoldingAction("fire", !ControlSettings.fixedFire(c));
+        float sensitivity = ControlSettings.touchSensitivity(c);
+        lookX = ControlSettings.touchInvertX(c) ? -sensitivity : sensitivity;
+        lookY = ControlSettings.touchInvertY(c) ? -sensitivity : sensitivity;
         leanTo(null);
         leanToggle = ControlSettings.leanToggle(c);
         input.setStanceModes(ControlSettings.stance(c, "crouch"), ControlSettings.stance(c, "prone"));

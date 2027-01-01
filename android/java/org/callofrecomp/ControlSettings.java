@@ -8,6 +8,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -71,6 +73,18 @@ final class ControlSettings {
     static float gyroSensitivity(Context c) { return display(c).getFloat("gyro_sensitivity", 2f); }
     static boolean gyroInvertX(Context c) { return display(c).getBoolean("gyro_invert_x", false); }
     static boolean gyroInvertY(Context c) { return display(c).getBoolean("gyro_invert_y", false); }
+    /** What the gyroscope reads with the phone still, in rad/s (GyroMotion). */
+    static void gyroError(Context c, float[] to) {
+        for (int i = 0; i < 3; i++) to[i] = display(c).getFloat("gyro_error_" + i, 0);
+    }
+    static void setGyroError(Context c, float[] error) {
+        SharedPreferences.Editor edit = display(c).edit();
+        for (int i = 0; i < 3; i++) edit.putFloat("gyro_error_" + i, error[i]);
+        edit.apply();
+    }
+    static float touchSensitivity(Context c) { return display(c).getFloat("touch_sensitivity", 1f); }
+    static boolean touchInvertX(Context c) { return display(c).getBoolean("touch_invert_x", false); }
+    static boolean touchInvertY(Context c) { return display(c).getBoolean("touch_invert_y", false); }
     static boolean cheats(Context c) { return display(c).getBoolean("cheats", false); }
     /** The whole game in 4:3 with black bars at the sides; read when the game starts. */
     static boolean fourThirds(Context c) { return display(c).getBoolean("four_thirds", false); }
@@ -154,19 +168,68 @@ final class ControlSettings {
         }
     }
 
-    /** The settings panel; {@code game} is null in the launcher. */
+    private static int lastPage;  // the page being looked at, kept for the next time
+    /** The settings panel, a page for each subject; {@code game} is null in the launcher. */
     static void show(Activity activity, Game game) {
         float density = activity.getResources().getDisplayMetrics().density;
         int pad = Math.round(16 * density);
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, pad / 2, pad, pad);
+        LinearLayout tabs = new LinearLayout(activity), root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        HorizontalScrollView tabStrip = new HorizontalScrollView(activity);
+        tabStrip.setPadding(pad / 2, pad / 2, pad / 2, 0);
+        tabStrip.addView(tabs);
+        root.addView(tabStrip);
         ScrollView scroll = new ScrollView(activity);
-        scroll.addView(box);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(UiText.t("Ajustes", "Settings"))
-            .setView(scroll).setPositiveButton(UiText.t("Cerrar", "Close"), null).create();
+        FrameLayout frame = new FrameLayout(activity);
+        scroll.addView(frame);
+        // The same height for every page, so the tabs stay where they are.
+        root.addView(scroll, new LinearLayout.LayoutParams(-1,
+            Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.62f)));
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+            .setView(root).setPositiveButton(UiText.t("Cerrar", "Close"), null).create();
 
-        header(box, UiText.t("Controles táctiles", "Touch controls"));
+        String[] names = {UiText.t("Táctil", "Touch"), UiText.t("Giroscopio", "Gyroscope"), UiText.t("Mando", "Controller"),
+            UiText.t("Pantalla", "Display"), UiText.t("Otros", "Other")};
+        LinearLayout[] pages = new LinearLayout[names.length];
+        Button[] buttons = new Button[names.length];
+        java.util.function.IntConsumer open = page -> {
+            lastPage = page;
+            for (int i = 0; i < pages.length; i++) {
+                pages[i].setVisibility(i == page ? View.VISIBLE : View.GONE);
+                buttons[i].setSelected(i == page);
+                buttons[i].setAlpha(i == page ? 1 : .55f);
+            }
+            scroll.scrollTo(0, 0);
+        };
+        for (int i = 0; i < names.length; i++) {
+            int page = i;
+            buttons[i] = button(tabs, names[i], () -> open.accept(page));
+            buttons[i].setTextSize(13);  // the five fit across an upright phone
+            buttons[i].setMinWidth(0); buttons[i].setMinimumWidth(0);
+            buttons[i].setPadding(pad / 2, 0, pad / 2, 0);
+            pages[i] = new LinearLayout(activity);
+            pages[i].setOrientation(LinearLayout.VERTICAL);
+            pages[i].setPadding(pad, pad / 2, pad, pad);
+            frame.addView(pages[i]);
+        }
+        touchPage(pages[0], activity, game, dialog);
+        gyroPage(pages[1], activity, game);
+        controllerPage(pages[2], activity, game, dialog, scroll);
+        displayPage(pages[3], activity, game);
+        otherPage(pages[4], activity, game, dialog);
+        open.accept(lastPage);
+        dialog.show();
+    }
+
+    private static void touchPage(LinearLayout box, Activity activity, Game game, AlertDialog dialog) {
+        Runnable modes = () -> { if (game != null) { game.touchModesChanged(); game.gamepadChanged(); } };
+        header(box, UiText.t("Cámara", "Camera"));
+        slider(box, 75, Math.round((touchSensitivity(activity) - 0.25f) * 20),  // 0.25x .. 4.0x in 0.05 steps
+            p -> String.format(java.util.Locale.ROOT, "%s: %.2fx", UiText.t("Sensibilidad", "Sensitivity"), 0.25f + p / 20f),
+            p -> { display(activity).edit().putFloat("touch_sensitivity", 0.25f + p / 20f).apply(); modes.run(); });
+        check(box, "touch_invert_x", touchInvertX(activity), UiText.t("Invertir horizontal", "Invert horizontal"), modes);
+        check(box, "touch_invert_y", touchInvertY(activity), UiText.t("Invertir vertical", "Invert vertical"), modes);
+        header(box, UiText.t("Botones", "Buttons"));
         slider(box, 100, Math.round(touchOpacity(activity) * 100),
             p -> UiText.t("Visibilidad de los botones", "Button visibility") + ": "
                 + (p == 0 ? UiText.t("invisibles (siguen funcionando)", "invisible (still working)") : p + " %"),
@@ -191,17 +254,16 @@ final class ControlSettings {
             resetTouch.setOnClickListener(v -> game.resetTouchLayout());
             box.addView(resetTouch);
         }
-
-        Runnable modes = () -> { if (game != null) { game.touchModesChanged(); game.gamepadChanged(); } };
         check(box, "fixed_fire", fixedFire(activity), UiText.t("Botón de disparo fijo (no mueve la cámara)",
             "Fixed fire button (does not move the camera)"), modes);
         check(box, "lean_toggle", leanToggle(activity), UiText.t("Inclinarse con un toque (otro toque para volver)",
             "Tap to lean (tap again to straighten up)"), modes);
         stanceButton(box, "crouch", UiText.t("Agacharse", "Crouch"), modes);
         stanceButton(box, "prone", UiText.t("Tumbarse", "Prone"), modes);
+    }
 
-        header(box, UiText.t("Giroscopio (apuntar moviendo el teléfono)", "Gyroscope (aim by moving the phone)"));
-        if (GyroInput.sensor(activity) == null) {
+    private static void gyroPage(LinearLayout box, Activity activity, Game game) {
+        if (!GyroInput.available(activity)) {
             TextView none = new TextView(activity);
             none.setText(UiText.t("Este teléfono no tiene giroscopio.", "This phone has no gyroscope."));
             box.addView(none);
@@ -212,11 +274,26 @@ final class ControlSettings {
             slider(box, 155, Math.round((gyroSensitivity(activity) - 0.25f) * 20),  // 0.25x .. 8.0x in 0.05 steps
                 p -> String.format(java.util.Locale.ROOT, "%s: %.2fx", UiText.t("Sensibilidad", "Sensitivity"), 0.25f + p / 20f),
                 p -> { display(activity).edit().putFloat("gyro_sensitivity", 0.25f + p / 20f).apply(); gyro.run(); });
+            calibrateButton(box, activity);
             check(box, "gyro_invert_x", gyroInvertX(activity), UiText.t("Invertir horizontal", "Invert horizontal"), gyro);
             check(box, "gyro_invert_y", gyroInvertY(activity), UiText.t("Invertir vertical", "Invert vertical"), gyro);
         }
+    }
+    private static void calibrateButton(LinearLayout box, Activity activity) {
+        String start = UiText.t("Calibrar (con el teléfono quieto sobre una mesa)", "Calibrate (with the phone still on a table)");
+        Button[] b = new Button[1];
+        b[0] = button(box, start, () -> {
+            b[0].setEnabled(false);
+            b[0].setText(UiText.t("Calibrando… no toques el teléfono", "Calibrating… do not touch the phone"));
+            GyroInput.calibrate(activity, still -> {
+                b[0].setEnabled(true);
+                b[0].setText(still ? UiText.t("Calibrado. Toca para repetir", "Calibrated. Tap to repeat")
+                    : UiText.t("Se movió: déjalo en una mesa y toca otra vez", "It moved: leave it on a table and tap again"));
+            });
+        });
+    }
 
-        header(box, UiText.t("Pantalla", "Display"));
+    private static void displayPage(LinearLayout box, Activity activity, Game game) {
         CheckBox fps = new CheckBox(activity);
         fps.setText(UiText.t("Mostrar FPS", "Show FPS"));
         fps.setChecked(showFps(activity));
@@ -242,7 +319,11 @@ final class ControlSettings {
             ui.check(centredUi(activity) ? centred.getId() : stretched.getId());
             ui.setOnCheckedChangeListener((g, id) -> setCentredUi(activity, id == centred.getId()));
             box.addView(ui);
+        }
+    }
 
+    private static void otherPage(LinearLayout box, Activity activity, Game game, AlertDialog dialog) {
+        if (game == null) {
             header(box, UiText.t("Actualizaciones", "Updates"));
             CheckBox updates = new CheckBox(activity);
             updates.setText(UiText.t("Avisar de versiones nuevas (mira en GitHub una vez al día)",
@@ -251,7 +332,6 @@ final class ControlSettings {
             updates.setOnCheckedChangeListener((b, on) -> Updates.setEnabled(activity, on));
             box.addView(updates);
         }
-
         header(box, UiText.t("Consola y trucos", "Console and cheats"));
         if (game != null) button(box, UiText.t("Abrir o cerrar la consola", "Open or close the console"),
             () -> { dialog.dismiss(); game.toggleConsole(); });
@@ -270,8 +350,9 @@ final class ControlSettings {
             for (String[] cheat : cheats) button(cheatButtons, cheat[1], () -> { dialog.dismiss(); game.cheat(cheat[0]); });
             box.addView(cheatButtons);
         }
+    }
 
-        header(box, UiText.t("Mando", "Controller"));
+    private static void controllerPage(LinearLayout box, Activity activity, Game game, AlertDialog dialog, View scroll) {
         SeekBar sens = slider(box, 275, Math.round((sensitivity(activity) - 0.25f) * 100),  // 0.25x .. 3.0x in 0.01 steps
             p -> String.format(java.util.Locale.ROOT, "%s: %.2fx",
                 UiText.t("Sensibilidad de la cámara", "Camera sensitivity"), 0.25f + p / 100f),
@@ -328,7 +409,6 @@ final class ControlSettings {
             refresh[0].run();
         });
         box.addView(reset);
-        dialog.show();
     }
 
     /**
@@ -365,11 +445,12 @@ final class ControlSettings {
         });
     }
 
-    private static void button(LinearLayout box, String text, Runnable tapped) {
+    private static Button button(LinearLayout box, String text, Runnable tapped) {
         Button b = new Button(box.getContext());
         b.setAllCaps(false); b.setText(text);
         b.setOnClickListener(v -> tapped.run());
         box.addView(b);
+        return b;
     }
     /** A stored yes/no option. */
     private static void check(LinearLayout box, String key, boolean on, String text, Runnable changed) {

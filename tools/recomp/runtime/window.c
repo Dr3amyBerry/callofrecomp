@@ -17,6 +17,8 @@
 #include "gl_mt.h"
 #include "frame_pacing.h"
 #include "loading_status.h"
+#include "gyro_look.h"
+#include "guest_addresses.h"
 #include "shader_prep.h"
 #include "memcpy_stats.h"  /* opt-in --memcpy-stats; no-op otherwise */
 
@@ -378,7 +380,38 @@ int window_push_input(int kind, int control, int x, int y) {
     return SDL_PushEvent(&e) == 1;
 }
 
+static gyro_look phone_turn = {.lock = ATOMIC_FLAG_INIT};
+static int64_t clock_ns(void) {
+    return (int64_t)((double)SDL_GetPerformanceCounter() * 1e9 / (double)SDL_GetPerformanceFrequency());
+}
+void window_turn(int64_t time, double right, double down) { gyro_look_add(&phone_turn, time, clock_ns(), right, down); }
+
+/* Adds the phone's turn to the view between two frames of the game, like its own
+ * cl_viewYawCompensate: a mouse would move in steps of 0.11 degrees. The rules
+ * are those of CL_MouseMove: no turning while the game holds the view, slower
+ * through a zoom and within the speed of a mounted gun. */
+static void turn_view(void) {
+    static int64_t before;
+    int64_t now = clock_ns();
+    double right, down, seconds = (double)(now - before) / 1e9;
+    before = now;
+    gyro_look_take(&phone_turn, now, &right, &down);
+    if ((right == 0 && down == 0) || mem32(GAME_PLAYER_FLAGS) & 0x4000) return;
+    float angles[2], limit[2], zoom = 1;
+    memcpy(angles, MEM + GAME_VIEW_ANGLES, sizeof angles);
+    memcpy(limit, MEM + GAME_VIEW_MAX_SPEED, sizeof limit);
+    if (!(mem32(GAME_PLAYER_MOUNTED) & GAME_MOUNTED_BITS)) memcpy(&zoom, MEM + GAME_VIEW_ZOOM, sizeof zoom);
+    double turn[2] = {down * zoom, -right * zoom};
+    for (int i = 0; i < 2; i++) {
+        double most = limit[i] * seconds;
+        if (limit[i] != 0) turn[i] = turn[i] > most ? most : turn[i] < -most ? -most : turn[i];
+        angles[i] = (float)(angles[i] + turn[i]);
+    }
+    memcpy(MEM + GAME_VIEW_ANGLES, angles, sizeof angles);
+}
+
 static void pump(void) {
+    turn_view();
     SDL_Event e;
     // Leave room for the largest expansion (SDL_TEXTINPUT's 31 characters).
     // Keep remaining events in SDL's queue until the guest drains its messages.
