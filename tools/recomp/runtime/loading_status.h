@@ -3,8 +3,11 @@
 #include <string.h>
 /* map: name from the engine's "Server: <map>" line, the start of a map load
  * (devmap, new game or a saved game); map_serial counts map loads and
- * map_done is set when that load ends (CL_InitCGame), for the loading bar. */
-typedef struct { atomic_int phase; int pending, initialized, mission; char line[512]; unsigned used;
+ * map_done is set when that load ends (CL_InitCGame), for the loading bar.
+ * The line only counts right after "Server Initialization" (map_next): in English
+ * and German the game also announces setting changes with it ("Server: g_speed
+ * changed to 190", UO's bomber mission). */
+typedef struct { atomic_int phase; int pending, initialized, mission, map_next; char line[512]; unsigned used;
     char map[64]; atomic_uint map_serial; atomic_int map_done; } loading_status;
 static inline void loading_status_init(loading_status *s){
     memset(s,0,sizeof *s);atomic_init(&s->phase,1);
@@ -13,7 +16,8 @@ static inline void loading_status_init(loading_status *s){
 static inline int loading_status_get(loading_status *s){return atomic_load_explicit(&s->phase,memory_order_relaxed);}
 static inline void loading_status_line(loading_status *s){
     int phase=0;
-    if(!strncmp(s->line,"Server: ",8)&&s->line[8]){
+    if(s->map_next&&!strncmp(s->line,"Server: ",8)&&s->line[8]){
+        s->map_next=0;
         unsigned n=0;
         for(const char *c=s->line+8;*c&&*c!=' '&&*c!='\r'&&n<sizeof s->map-1;c++)s->map[n++]=*c;
         s->map[n]=0;
@@ -26,6 +30,7 @@ static inline void loading_status_line(loading_status *s){
     else if(strstr(s->line,"Initializing OpenGL"))phase=3;
     else if(strstr(s->line,"Server Initialization")||strstr(s->line,"Loading surfaces")){
         s->mission=1;phase=5;
+        if(strstr(s->line,"Server Initialization"))s->map_next=1;
     }
     else if(s->mission&&strstr(s->line,"Loading "))phase=5;
     else if(strstr(s->line,"Parsing menu file")&&!s->mission)phase=4;
