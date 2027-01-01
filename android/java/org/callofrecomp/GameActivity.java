@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 public final class GameActivity extends SDLActivity {
     private TouchControls controls;
     private final GamepadInput gamepad = new GamepadInput(new TouchInput(GameActivity::nativeInput), this::menuActive);
+    private final GyroInput gyro = new GyroInput(this, new TouchInput(GameActivity::nativeInput), this::playing);
     private void setFpsVisible(boolean on) {
         if (fps == null) return;
         loadingHandler.removeCallbacks(updateFps);
@@ -38,6 +39,7 @@ public final class GameActivity extends SDLActivity {
         @Override public void touchOpacityChanged() { if (controls != null) controls.applyOpacity(); }
         @Override public void setFpsVisible(boolean visible) { GameActivity.this.setFpsVisible(visible); }
         @Override public void gamepadChanged() { gamepad.reload(GameActivity.this); }
+        @Override public void gyroChanged() { if (hasWindowFocus()) gyro.start(); }
         @Override public void touchModesChanged() { if (controls != null) controls.applyModes(); }
         @Override public void cheatsChanged() { nativeCheats(ControlSettings.cheats(GameActivity.this)); }
         @Override public void cheat(String name) { tapKey(TouchInput.cheatKey(name)); }
@@ -99,8 +101,13 @@ public final class GameActivity extends SDLActivity {
     private ProgressBar loadingBar;
     public static native int nativeFps();
     public static native int nativeKeyCatchers();
+    /** Aiming down the sights. */
+    public static native boolean nativeAiming();
+    /** Degrees the view turns per mouse count, with the game's own sensitivity; 0 while unknown. */
+    public static native float nativeLookDegrees(boolean vertical);
     /** A UI menu or the console is open (keys then navigate instead of playing). */
     private boolean menuActive() { return loadingPhase == 0 && (nativeKeyCatchers() & 3) != 0; }
+    private boolean playing() { return loadingPhase == 0 && !menuActive() && !gameHooks.editingTouchLayout(); }
     private TextView fps;
     private final Runnable updateFps = new Runnable() {
         @Override public void run() {
@@ -292,6 +299,7 @@ public final class GameActivity extends SDLActivity {
         loadingHandler.removeCallbacks(updateLoading); loadingHandler.removeCallbacks(updateFps);
         if (controls != null) controls.releaseAll();
         gamepad.releaseAll();
+        gyro.stop();
         super.onPause();
     }
     @Override protected void onDestroy() {
@@ -309,6 +317,7 @@ public final class GameActivity extends SDLActivity {
     @Override public void onWindowFocusChanged(boolean focus) {
         if (!focus && controls != null) controls.releaseAll();
         if (!focus) gamepad.releaseAll();
+        if (focus) gyro.start(); else gyro.stop();
         super.onWindowFocusChanged(focus);
     }
 }

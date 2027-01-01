@@ -19,7 +19,7 @@ import java.util.Map;
 
 /**
  * Player settings shared by the launcher and the in-game gear panel: FPS
- * counter, touch controls, gamepad sensitivity/inversion and button mapping.
+ * counter, touch controls, gyroscope, gamepad sensitivity/inversion and button mapping.
  */
 final class ControlSettings {
     /** Live hooks for the in-game panel; null in the launcher. */
@@ -32,6 +32,7 @@ final class ControlSettings {
         void touchOpacityChanged();
         void setFpsVisible(boolean visible);
         void gamepadChanged();
+        void gyroChanged();
         void touchModesChanged();
         void cheatsChanged();
         void cheat(String name);
@@ -64,6 +65,12 @@ final class ControlSettings {
     /** FIRE does not move the view while it is held and dragged. */
     static boolean fixedFire(Context c) { return display(c).getBoolean("fixed_fire", false); }
     static boolean leanToggle(Context c) { return display(c).getBoolean("lean_toggle", false); }
+    /** Aiming by turning the phone: GyroInput.OFF, ALWAYS or AIMING (only down the sights). */
+    static int gyroMode(Context c) { return Math.max(0, Math.min(2, display(c).getInt("gyro_mode", GyroInput.OFF))); }
+    /** Degrees the view turns for each degree of the phone. */
+    static float gyroSensitivity(Context c) { return display(c).getFloat("gyro_sensitivity", 2f); }
+    static boolean gyroInvertX(Context c) { return display(c).getBoolean("gyro_invert_x", false); }
+    static boolean gyroInvertY(Context c) { return display(c).getBoolean("gyro_invert_y", false); }
     static boolean cheats(Context c) { return display(c).getBoolean("cheats", false); }
     /** The whole game in 4:3 with black bars at the sides; read when the game starts. */
     static boolean fourThirds(Context c) { return display(c).getBoolean("four_thirds", false); }
@@ -160,25 +167,13 @@ final class ControlSettings {
             .setView(scroll).setPositiveButton(UiText.t("Cerrar", "Close"), null).create();
 
         header(box, UiText.t("Controles táctiles", "Touch controls"));
-        TextView opacityLabel = new TextView(activity);
-        box.addView(opacityLabel);
-        SeekBar opacity = new SeekBar(activity);
-        opacity.setMax(100);
-        opacity.setProgress(Math.round(touchOpacity(activity) * 100));
-        Runnable opacityText = () -> opacityLabel.setText(UiText.t("Visibilidad de los botones", "Button visibility") + ": "
-            + (opacity.getProgress() == 0 ? UiText.t("invisibles (siguen funcionando)", "invisible (still working)")
-                                          : opacity.getProgress() + " %"));
-        opacityText.run();
-        opacity.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                opacityText.run();
-                activity.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putInt("touch_opacity", p).apply();
+        slider(box, 100, Math.round(touchOpacity(activity) * 100),
+            p -> UiText.t("Visibilidad de los botones", "Button visibility") + ": "
+                + (p == 0 ? UiText.t("invisibles (siguen funcionando)", "invisible (still working)") : p + " %"),
+            p -> {
+                display(activity).edit().putInt("touch_opacity", p).apply();
                 if (game != null) game.touchOpacityChanged();
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) { }
-            @Override public void onStopTrackingTouch(SeekBar s) { }
-        });
-        box.addView(opacity);
+            });
         if (game != null) {
             Button touch = new Button(activity);
             touch.setText(game.touchVisible() ? UiText.t("Ocultar controles táctiles", "Hide touch controls")
@@ -204,6 +199,22 @@ final class ControlSettings {
             "Tap to lean (tap again to straighten up)"), modes);
         stanceButton(box, "crouch", UiText.t("Agacharse", "Crouch"), modes);
         stanceButton(box, "prone", UiText.t("Tumbarse", "Prone"), modes);
+
+        header(box, UiText.t("Giroscopio (apuntar moviendo el teléfono)", "Gyroscope (aim by moving the phone)"));
+        if (GyroInput.sensor(activity) == null) {
+            TextView none = new TextView(activity);
+            none.setText(UiText.t("Este teléfono no tiene giroscopio.", "This phone has no gyroscope."));
+            box.addView(none);
+        } else {
+            Runnable gyro = () -> { if (game != null) game.gyroChanged(); };
+            modeButton(box, "gyro_mode", UiText.t("Giroscopio", "Gyroscope"), new String[]{UiText.t("apagado", "off"),
+                UiText.t("siempre", "always"), UiText.t("solo al apuntar con la mira", "only while aiming down the sights")}, gyro);
+            slider(box, 155, Math.round((gyroSensitivity(activity) - 0.25f) * 20),  // 0.25x .. 8.0x in 0.05 steps
+                p -> String.format(java.util.Locale.ROOT, "%s: %.2fx", UiText.t("Sensibilidad", "Sensitivity"), 0.25f + p / 20f),
+                p -> { display(activity).edit().putFloat("gyro_sensitivity", 0.25f + p / 20f).apply(); gyro.run(); });
+            check(box, "gyro_invert_x", gyroInvertX(activity), UiText.t("Invertir horizontal", "Invert horizontal"), gyro);
+            check(box, "gyro_invert_y", gyroInvertY(activity), UiText.t("Invertir vertical", "Invert vertical"), gyro);
+        }
 
         header(box, UiText.t("Pantalla", "Display"));
         CheckBox fps = new CheckBox(activity);
@@ -261,24 +272,13 @@ final class ControlSettings {
         }
 
         header(box, UiText.t("Mando", "Controller"));
-        TextView sensLabel = new TextView(activity);
-        box.addView(sensLabel);
-        SeekBar sens = new SeekBar(activity);
-        sens.setMax(275);  // 0.25x .. 3.0x in 0.01 steps
-        sens.setProgress(Math.round((sensitivity(activity) - 0.25f) * 100));
-        Runnable label = () -> sensLabel.setText(String.format(java.util.Locale.ROOT, "%s: %.2fx",
-            UiText.t("Sensibilidad de la cámara", "Camera sensitivity"), 0.25f + sens.getProgress() / 100f));
-        label.run();
-        sens.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                label.run();
+        SeekBar sens = slider(box, 275, Math.round((sensitivity(activity) - 0.25f) * 100),  // 0.25x .. 3.0x in 0.01 steps
+            p -> String.format(java.util.Locale.ROOT, "%s: %.2fx",
+                UiText.t("Sensibilidad de la cámara", "Camera sensitivity"), 0.25f + p / 100f),
+            p -> {
                 pad(activity).edit().putFloat("sensitivity", 0.25f + p / 100f).apply();
                 if (game != null) game.gamepadChanged();
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) { }
-            @Override public void onStopTrackingTouch(SeekBar s) { }
-        });
-        box.addView(sens);
+            });
         CheckBox ix = new CheckBox(activity), iy = new CheckBox(activity);
         ix.setText(UiText.t("Invertir eje X", "Invert X axis")); ix.setChecked(invertX(activity));
         iy.setText(UiText.t("Invertir eje Y", "Invert Y axis")); iy.setChecked(invertY(activity));
@@ -381,21 +381,42 @@ final class ControlSettings {
         });
         box.addView(c);
     }
-    /** Each tap moves on to the next mode of a stance button. */
     private static void stanceButton(LinearLayout box, String stance, String name, Runnable changed) {
+        modeButton(box, stance + "_mode", name, new String[]{UiText.t("normal (se levanta con SALTAR)", "normal (JUMP stands up)"),
+            UiText.t("un toque baja, otro levanta", "tap down, tap up"), UiText.t("mientras se mantiene", "while held")}, changed);
+    }
+    /** A stored option with several modes (0 by default): each tap moves on to the next one. */
+    private static void modeButton(LinearLayout box, String key, String name, String[] modes, Runnable changed) {
+        SharedPreferences stored = display(box.getContext());
         Button b = new Button(box.getContext());
         b.setAllCaps(false);
-        Runnable text = () -> {
-            String[] modes = {UiText.t("normal (se levanta con SALTAR)", "normal (JUMP stands up)"),
-                UiText.t("un toque baja, otro levanta", "tap down, tap up"), UiText.t("mientras se mantiene", "while held")};
-            b.setText(name + ":  " + modes[stance(box.getContext(), stance)]);
-        };
+        java.util.function.IntSupplier mode = () -> Math.max(0, Math.min(modes.length - 1, stored.getInt(key, 0)));
+        Runnable text = () -> b.setText(name + ":  " + modes[mode.getAsInt()]);
         text.run();
         b.setOnClickListener(v -> {
-            display(box.getContext()).edit().putInt(stance + "_mode", (stance(box.getContext(), stance) + 1) % 3).apply();
+            stored.edit().putInt(key, (mode.getAsInt() + 1) % modes.length).apply();
             text.run(); changed.run();
         });
         box.addView(b);
+    }
+    /** A slider with its value written above it; changed gets each new position. */
+    private static SeekBar slider(LinearLayout box, int max, int at, java.util.function.IntFunction<String> text,
+                                  java.util.function.IntConsumer changed) {
+        TextView label = new TextView(box.getContext());
+        label.setText(text.apply(at));
+        box.addView(label);
+        SeekBar bar = new SeekBar(box.getContext());
+        bar.setMax(max); bar.setProgress(at);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                label.setText(text.apply(p));
+                changed.accept(p);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        box.addView(bar);
+        return bar;
     }
 
     private static void header(LinearLayout box, String text) {

@@ -48,6 +48,27 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeKeyCatchers(JNIE
 #endif
     return (jint)value;
 }
+/* A field of an engine cvar, given the address of its cvar_t pointer: 0x1c value, 0x20 integer. */
+static int cvar_field(uint32_t pointer, uint32_t field, void *out) {
+    uint32_t cvar = 0;
+    if (MEM) memcpy(&cvar, MEM + pointer, sizeof cvar);
+    if (!cvar) return 0;
+    memcpy(out, MEM + cvar + field, 4);
+    return 1;
+}
+/* AIM is "toggle cl_run": 0 while aiming down the sights. */
+JNIEXPORT jboolean JNICALL Java_org_callofrecomp_GameActivity_nativeAiming(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    int32_t run;
+    return cvar_field(GAME_CVAR_RUN, 0x20, &run) && run == 0;
+}
+/* Degrees the view turns per mouse count (negative if the game inverts it), 0 before the engine is up. */
+JNIEXPORT jfloat JNICALL Java_org_callofrecomp_GameActivity_nativeLookDegrees(JNIEnv *env, jclass cls, jboolean vertical) {
+    (void)env; (void)cls;
+    float sensitivity, scale;
+    return cvar_field(GAME_CVAR_SENSITIVITY, 0x1c, &sensitivity)
+        && cvar_field(vertical ? GAME_CVAR_PITCH : GAME_CVAR_YAW, 0x1c, &scale) ? sensitivity * scale : 0;
+}
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeFps(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return window_fps();  /* frames per second x10, updated twice a second */
