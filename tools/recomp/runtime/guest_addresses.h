@@ -30,6 +30,13 @@
 #define GAME_SMC_KIND 0x047bcbbcu
 #define GAME_SMC_TABLE 0x026e1940u
 #define GAME_SMC_CALLER_RET 0x004ffa52u
+#define GAME_CM 0x04823de0u               /* clipMap_t cm: runtime/trace_cache.c */
+#define GAME_CM_NOCURVES 0x04823ddcu      /* cvar_t *cm_noCurves */
+#define GAME_TRACE_MASK 20                /* CM_BoxTrace: stack offset of the contents mask */
+#define GAME_CG_SOLID_COUNT 0x300e3144u   /* solid objects of the snapshot (cgame) */
+#define GAME_CG_SOLIDS 0x300e3148u
+#define GAME_CG_CLIP 0x30026080u          /* CG_ClipMoveToEntities */
+#define GAME_CENT_ORIGIN 0x160u           /* centity_t.lerpOrigin */
 #define GAME_DRAW_SHADER 0x04699830u      /* shader being drawn; its map vertices: runtime/smc_vbo.c */
 #else
 #define GAME_VID_WIDTH 0x015347c4u
@@ -55,6 +62,13 @@
 #define GAME_SMC_KIND 0x01549558u
 #define GAME_SMC_TABLE 0x011bec28u
 #define GAME_SMC_CALLER_RET 0x004fa872u
+#define GAME_CM 0x014bd660u
+#define GAME_CM_NOCURVES 0x014bd64cu
+#define GAME_TRACE_MASK 24
+#define GAME_CG_SOLID_COUNT 0x30074814u
+#define GAME_CG_SOLIDS 0x30074818u
+#define GAME_CG_CLIP 0x3001e960u
+#define GAME_CENT_ORIGIN 0x150u
 #define GAME_DRAW_SHADER 0x017f0c70u
 #endif
 #endif

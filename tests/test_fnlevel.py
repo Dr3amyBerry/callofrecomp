@@ -523,7 +523,7 @@ class HleTests(unittest.TestCase):
         for lo, unit in units.items():
             self.assertEqual(lo, unit.lo)
             for f in unit.functions:
-                self.assertIn('HLE_RET(', f.body + f.support)  # the body or the out-of-line support it calls
+                self.assertIn('HLE_TRANSLATED(' if f.runtime else 'HLE_RET(', f.body + f.support)  # the body or the out-of-line support it calls
                 self.assertTrue(0 <= f.x87_depth <= 8)
         self.assertEqual(hle.registry('nosuchmodule'), {})
 
@@ -1344,7 +1344,7 @@ class HleRegistrationTests(unittest.TestCase):
         self.assertEqual(list(fnlevel.with_hle([plain], "codsp", registry)), [plain])
 
 
-for _unit in sorted(hle.registry("codsp")):  # one test per unit: they run in parallel and name the unit
+for _unit in sorted(lo for lo, u in hle.registry("codsp").items() if not any(f.runtime for f in u.functions)):  # one test per unit: they run in parallel and name the unit
     setattr(RealFunctionTests, f"test_hle_unit_{_unit:x}", lambda self, unit=_unit: self.check_hle_unit(unit))
 
 

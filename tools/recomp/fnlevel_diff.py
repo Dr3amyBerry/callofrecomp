@@ -707,6 +707,8 @@ def verify_functions(pcode, los, *, trials=300, seed=1, abi_flags=False, cc=None
     for lo in los:
         if hle_module and lo not in units and not callees:
             raise ValueError(f'{lo:x} has no HLE unit in {hle_module}')
+        if lo in units and any(f.runtime for f in units[lo].functions):
+            raise ValueError(f'{lo:x}: its HLE asks the runtime; compare it in the running game (hle/trace.py)')
         fn = fnlevel.function_insns(insns, funcs, lo, bodies)
         extra = {t: fnlevel.function_insns(insns, funcs, t, bodies) for t in callees if t != lo}
         info, results = verify_one(fn, funcs, lo, userops, trials=trials, seed=seed, abi_flags=abi_flags,

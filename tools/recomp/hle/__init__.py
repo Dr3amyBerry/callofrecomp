@@ -136,6 +136,8 @@ class HleFunction:
     # False: no copy at call sites (fnlevel.py --unit-calls calls the unit
     # instead); needed when the body hands over with HLE_TRANSLATED.
     callsite: bool = True
+    # True: the body asks the runtime (host functions), so fnlevel_diff cannot run it.
+    runtime: bool = False
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,7 @@ against the pcode2c translation with
         --x87-double-slots --abi-flags --hle codsp --also-default-fp
 """
 
-from . import HleFunction, HleUnit, cull
+from . import HleFunction, HleUnit, cull, trace
 
 # Register-convention float matrix helpers, 4x4 row-major float matrix M at
 # EAX (rows of 16 bytes, translation row at +0x30), row-vector convention.
@@ -803,4 +803,5 @@ UNITS = [
     HleUnit(0x49aaf0, (INFLATE_FAST,), 'zlib 1.1.4 inflate_fast'),
     HleUnit(0x429800, (BOX_ON_PLANE_SIDE,), 'BoxOnPlaneSide'),
     *cull.UNITS_SP,
+    *trace.UNITS_COD1,
 ]
