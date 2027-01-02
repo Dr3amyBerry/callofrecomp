@@ -1,8 +1,8 @@
 diff --git a/src/gl/buffers.c b/src/gl/buffers.c
-index 4ea062c..2fbe09e 100644
+index 4ea062c..fd06afa 100644
 --- a/src/gl/buffers.c
 +++ b/src/gl/buffers.c
-@@ -744,6 +744,121 @@ void deleteSingleBuffer(GLuint buffer) {
+@@ -744,6 +744,159 @@ void deleteSingleBuffer(GLuint buffer) {
     gles_glDeleteBuffers(1, &buffer);
  }
  
@@ -17,8 +17,8 @@ index 4ea062c..2fbe09e 100644
 +//   frame    a frame was presented
 +// So the VBO is only used while it holds exactly the client bytes. Changed
 +// granules are uploaded once no recent frame reads the buffer, or the driver
-+// would copy all of it (or wait) to keep the frames in flight; until then the
-+// draws use the client arrays as before.
++// would copy all of it (or wait) to keep the frames in flight; until then each
++// draw gets a client array with just its own vertices (cr_cache_compact).
 +#define CR_CACHE_GRANULE 768        // 32 vertices of 24 bytes, the game's smallest entry
 +#define CR_CACHE_MAX (2048*CR_CACHE_GRANULE)
 +#define CR_CACHE_IDLE_FRAMES 4
@@ -35,7 +35,8 @@ index 4ea062c..2fbe09e 100644
 +} cr_cv;
 +// [0] draws from the VBO [1] draws from client memory [2] bytes uploaded
 +// [3] uploads [4] verify: draws compared [5] verify: draws with a difference
-+CR_EXPORT unsigned long long gl4es_cr_cache_stats[6];
++// [6] draws from client memory given just their vertices [7] those vertices
++CR_EXPORT unsigned long long gl4es_cr_cache_stats[8];
 +CR_EXPORT int gl4es_cr_cache_verify;
 +
 +CR_EXPORT void gl4es_cr_cache_written(const void *p, size_t n) {
@@ -121,14 +122,51 @@ index 4ea062c..2fbe09e 100644
 +    return cr_cv.buffer;
 +}
 +
++// A draw from client memory: the driver copies min..max of its indices, and the
++// models of one draw are spread over the whole cache (30,000 vertices to use
++// 2,000). Copies the vertices it uses, in order of first use, and renumbers the
++// indices. NULL = not worth it or not possible: draw as it is.
++const char *cr_cache_compact(const GLushort *in, int count, const GLushort **out) {
++    static GLushort *index, where[65536];
++    static unsigned seen[65536], draw;
++    static char *vertices;
++    static int room;
++    const size_t stride = cr_cache.stride, limit = cr_cv.size / stride;
++    GLushort lo = 0xFFFF, hi = 0;
++    for(int i = 0; i < count; ++i) { lo = in[i] < lo ? in[i] : lo; hi = in[i] > hi ? in[i] : hi; }
++    if(count <= 0 || hi >= limit || hi - lo < count) return NULL;
++    if(room < count) {
++        room = count + 4096;
++        free(index); free(vertices);
++        index = malloc(room * sizeof *index);
++        vertices = malloc(room * stride);
++        if(!index || !vertices) { free(index); free(vertices); index = NULL; vertices = NULL; room = 0; return NULL; }
++    }
++    if(!++draw) { memset(seen, 0, sizeof seen); draw = 1; }
++    unsigned used = 0;
++    for(int i = 0; i < count; ++i) {
++        const unsigned v = in[i];
++        if(seen[v] != draw) {
++            seen[v] = draw;
++            where[v] = used;
++            memcpy(vertices + used++ * stride, cr_cache.base + v * stride, stride);
++        }
++        index[i] = where[v];
++    }
++    ++gl4es_cr_cache_stats[6];
++    gl4es_cr_cache_stats[7] += used;
++    *out = index;
++    return vertices;
++}
++
  void unboundBuffers()
  {
      if(!glstate->bind_buffer.used)
 diff --git a/src/gl/buffers.h b/src/gl/buffers.h
-index f23d288..b12d5b8 100644
+index f23d288..1681144 100644
 --- a/src/gl/buffers.h
 +++ b/src/gl/buffers.h
-@@ -217,6 +217,16 @@ typedef struct {
+@@ -217,6 +217,17 @@ typedef struct {
      // TODO: Cache VA also?
  } glvao_t;
  
@@ -141,42 +179,73 @@ index f23d288..b12d5b8 100644
 +} cr_cache_t;
 +extern cr_cache_t cr_cache;
 +GLuint cr_cache_ready(void);
++const char *cr_cache_compact(const GLushort *in, int count, const GLushort **out);
 +
  void VaoSharedClear(glvao_t *vao);
  void VaoInit(glvao_t *vao);
  
 diff --git a/src/gl/fpe.c b/src/gl/fpe.c
-index d56d972..a789625 100644
+index 758761d..34186d0 100644
 --- a/src/gl/fpe.c
 +++ b/src/gl/fpe.c
-@@ -1664,11 +1664,26 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+@@ -819,10 +819,20 @@ void APIENTRY_GL4ES fpe_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
+     free_scratch(&scratch);
+ }
+ 
++#define CR_IN_CACHE(w) (!(w)->buffer && !(w)->real_buffer && !(w)->divisor \
++    && (w)->stride==cr_cache.stride && (w)->size!=GL_BGRA && (w)->type!=GL_DOUBLE \
++    && (uintptr_t)(w)->pointer-(uintptr_t)cr_cache.base<(uintptr_t)cr_cache.stride)
++// callofrecomp: where realize_glenv may leave renumbered indices (see
++// cr_cache_compact); NULL = the caller cannot use them.
++static const GLushort **cr_few_indices;
+ void APIENTRY_GL4ES fpe_glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indices) {
+     DBG(printf("fpe_glDrawElements(%s, %d, %s, %p), program=%d, instanceID=%u\n", PrintEnum(mode), count, PrintEnum(type), indices, glstate->glsl->program, glstate->instanceID);)
+     scratch_t scratch = {0};
++    const GLushort *cr_indices = NULL;
++    cr_few_indices = &cr_indices;
+     realize_glenv(mode==GL_POINTS, 0, count, type, indices, &scratch);
++    cr_few_indices = NULL;
++    if(cr_indices) indices = cr_indices;
+     LOAD_GLES(glDrawElements);
+     int use_vbo = 0;
+     if(glstate->vao->elements && glstate->vao->elements->real_buffer && indices>=glstate->vao->elements->data && indices<=((void*)((char*)glstate->vao->elements->data+glstate->vao->elements->size))) {
+@@ -1436,11 +1446,35 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
          #undef GO
      }
      // set VertexAttrib if needed
 +    // callofrecomp: a draw from the host's vertex cache reads its VBO mirror
 +    // (buffers.c) instead of client memory: same bytes, no copy in the driver.
 +    const vertexattrib_t *cr_pos = &glstate->vao->vertexattrib[ATT_VERTEX];
-+    const GLuint cr_vbo = (cr_cache.vertex && cr_pos->pointer==cr_cache.vertex && cr_pos->enabled
++    const int cr_draw = (cr_cache.vertex && cr_pos->pointer==cr_cache.vertex && cr_pos->enabled
 +        && !cr_pos->buffer && !cr_pos->real_buffer && !cr_pos->divisor
-+        && cr_pos->size==3 && cr_pos->type==GL_FLOAT && cr_pos->stride==cr_cache.stride)?cr_cache_ready():0;
++        && cr_pos->size==3 && cr_pos->type==GL_FLOAT && cr_pos->stride==cr_cache.stride);
++    const GLuint cr_vbo = cr_draw?cr_cache_ready():0;
++    const char *cr_few = NULL;              // or just the vertices it uses, if all its arrays are in the cache
++    if(cr_draw && !cr_vbo && cr_few_indices && type==GL_UNSIGNED_SHORT && !glstate->vao->elements) {
++        int all = 1;
++        for(int i=0; i<hardext.maxvattrib && all; i++) {
++            const vertexattrib_t *w = &glstate->vao->vertexattrib[i];
++            if(glprogram->va_size[i] && w->enabled) all = CR_IN_CACHE(w);
++        }
++        if(all) cr_few = cr_cache_compact(indices, count, cr_few_indices);
++    }
      for(int i=0; i<hardext.maxvattrib; i++) 
      if(glprogram->va_size[i])   // only check used VA...
      {
          vertexattrib_t *v = &glstate->gleshard->vertexattrib[i];
          vertexattrib_t *w = &glstate->vao->vertexattrib[i];
 +        vertexattrib_t cr_w;
-+        if(cr_vbo && w->enabled && !w->buffer && !w->real_buffer && !w->divisor
-+            && w->stride==cr_cache.stride && w->size!=GL_BGRA && w->type!=GL_DOUBLE
-+            && (uintptr_t)w->pointer-(uintptr_t)cr_cache.base<(uintptr_t)cr_cache.stride) {
++        if((cr_vbo || cr_few) && w->enabled && CR_IN_CACHE(w)) {
 +            cr_w = *w;
 +            cr_w.real_buffer = cr_vbo;
 +            cr_w.real_pointer = (void*)((uintptr_t)w->pointer-(uintptr_t)cr_cache.base);
++            if(cr_few) cr_w.pointer = cr_few + ((uintptr_t)w->pointer-(uintptr_t)cr_cache.base);
 +            w = &cr_w;
 +        }
          int enabled = w->enabled;
          int dirty = 0;
          if(enabled && !w->buffer && !w->pointer) {
-@@ -1806,6 +1821,7 @@ void realize_blitenv(int alpha) {
+@@ -1578,6 +1612,7 @@ void realize_blitenv(int alpha) {
      }
      // set VertexAttrib if needed
      unboundBuffers();

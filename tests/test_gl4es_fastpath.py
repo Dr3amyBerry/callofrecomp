@@ -590,6 +590,64 @@ int main(void) {
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class StaticModelCacheCompaction(unittest.TestCase):
+    """cr_cache_compact: every index reads the same vertex as before, only used vertices are copied."""
+    def test_same_vertices(self):
+        compiler = host_compiler()
+        if not compiler:
+            self.skipTest('C compiler unavailable; set RECOMP_TEST_CC')
+        patch_text = (ROOT / 'tools/recomp/patches/gl4es/static-cache-vbo.patch').read_text()
+        added = '\n'.join(line[1:] for line in patch_text.splitlines() if line.startswith('+'))
+        start = added.index('const char *cr_cache_compact(const GLushort *in, int count, const GLushort **out) {')
+        body = added[start:added.index('\n}\n', start) + 3]
+        harness = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned short GLushort;
+static struct { const char *base; int stride; } cr_cache;
+static struct { size_t size; } cr_cv;
+static unsigned long long gl4es_cr_cache_stats[8];
+BODY
+static char cache[65536 * 24];
+static GLushort in[30000];
+#define CHECK(c) do { if (!(c)) { printf("line %d: %s\\n", __LINE__, #c); return 1; } } while (0)
+int main(void) {
+    const GLushort *out = NULL;
+    for (size_t i = 0; i < sizeof cache; i++) cache[i] = (char)rand();
+    cr_cache.base = cache; cr_cache.stride = 24; cr_cv.size = sizeof cache;
+    for (int t = 0; t < 3000; t++) {
+        const int count = 1 + rand() % 3000, parts = 1 + rand() % 8;
+        unsigned at[8], lo = 65535, hi = 0;
+        for (int p = 0; p < parts; p++) at[p] = (rand() * 32768u + rand()) % 65000;
+        for (int i = 0; i < count; i++) {
+            in[i] = at[i * parts / count] + rand() % 500;
+            lo = in[i] < lo ? in[i] : lo; hi = in[i] > hi ? in[i] : hi;
+        }
+        const unsigned long long before = gl4es_cr_cache_stats[7];
+        const char *v = cr_cache_compact(in, count, &out);
+        CHECK(!v == (hi - lo < (unsigned)count));
+        if (!v) continue;
+        const unsigned used = (unsigned)(gl4es_cr_cache_stats[7] - before);
+        CHECK(used && used <= (unsigned)count);
+        for (int i = 0; i < count; i++) CHECK(out[i] < used && !memcmp(v + out[i] * 24, cache + in[i] * 24, 24));
+    }
+    in[0] = 0; in[1] = 65535; in[2] = 7;
+    CHECK(cr_cache_compact(in, 3, &out) && out[0] == 0 && out[1] == 1 && out[2] == 2);
+    cr_cv.size = 1000 * 24; in[1] = 1000;
+    CHECK(!cr_cache_compact(in, 3, &out) && !cr_cache_compact(in, 0, &out));  /* past the cache, empty */
+    puts("ok");
+    return 0;
+}
+'''.replace('BODY', body)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / 'compact.c', Path(tmp) / 'compact.exe'
+            src.write_text(harness)
+            subprocess.run([compiler, '-O2', '-std=gnu11', str(src), '-o', str(exe)], check=True)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.stdout.strip(), 'ok', run.stdout + run.stderr)
+
+
 class StaticModelCacheHooks(unittest.TestCase):
     """runtime/smc_vbo.c against a recording GL4ES: which bytes it reports."""
 
@@ -606,7 +664,7 @@ class StaticModelCacheHooks(unittest.TestCase):
 #include "SMC_VBO_C"
 static uint8_t guest[0x01800000];
 uint8_t *MEM = guest;
-unsigned long long gl4es_cr_cache_stats[6];
+unsigned long long gl4es_cr_cache_stats[8];
 int gl4es_cr_cache_verify;
 static int declares, writes, frames;
 static uint32_t lo, len;

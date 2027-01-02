@@ -48,21 +48,21 @@
 extern int gl4es_cr_cache_declare(const void *, size_t, const void *, int, int (*)(void)) __attribute__((weak));
 extern void gl4es_cr_cache_written(const void *, size_t) __attribute__((weak));
 extern void gl4es_cr_cache_frame(void) __attribute__((weak));
-extern unsigned long long gl4es_cr_cache_stats[6] __attribute__((weak));
+extern unsigned long long gl4es_cr_cache_stats[8] __attribute__((weak));
 extern int gl4es_cr_cache_verify __attribute__((weak));
 #define SMC_HAVE_GL4ES() (gl4es_cr_cache_declare != NULL)
 #elif defined(SMC_VBO_TEST)
 int gl4es_cr_cache_declare(const void *, size_t, const void *, int, int (*)(void));
 void gl4es_cr_cache_written(const void *, size_t);
 void gl4es_cr_cache_frame(void);
-extern unsigned long long gl4es_cr_cache_stats[6];
+extern unsigned long long gl4es_cr_cache_stats[8];
 extern int gl4es_cr_cache_verify;
 #define SMC_HAVE_GL4ES() 1
 #else  // host builds without GL4ES: only the GL thread (gl_mt.c) wants the cache
 static int gl4es_cr_cache_declare(const void *a, size_t b, const void *c, int d, int (*e)(void)) { (void)a; (void)b; (void)c; (void)d; (void)e; return 0; }
 static void gl4es_cr_cache_written(const void *a, size_t b) { (void)a; (void)b; }
 static void gl4es_cr_cache_frame(void) {}
-static unsigned long long gl4es_cr_cache_stats[6];
+static unsigned long long gl4es_cr_cache_stats[8];
 static int gl4es_cr_cache_verify;
 #define SMC_HAVE_GL4ES() 0
 #endif
@@ -185,17 +185,17 @@ void smc_vbo_frame(uint64_t now_ms) {
     static int stats = -1;
     static uint64_t start;
     static unsigned frames;
-    static unsigned long long prev[6];
+    static unsigned long long prev[8];
     if (stats < 0) stats = getenv("CODRECOMP_FRAME_STATS") != NULL;
     if (!stats) return;
     frames++;
     if (!start) start = now_ms;
     if (now_ms - start < 5000) return;
-    unsigned long long d[6];
-    for (int i = 0; i < 6; i++) { d[i] = gl4es_cr_cache_stats[i] - prev[i]; prev[i] = gl4es_cr_cache_stats[i]; }
-    printf("smc vbo: frames=%u vbo_draws/f=%.1f client_draws/f=%.1f upload_KB/f=%.2f uploads/f=%.2f verified=%llu bad=%llu\n",
+    unsigned long long d[8];
+    for (int i = 0; i < 8; i++) { d[i] = gl4es_cr_cache_stats[i] - prev[i]; prev[i] = gl4es_cr_cache_stats[i]; }
+    printf("smc vbo: frames=%u vbo_draws/f=%.1f client_draws/f=%.1f upload_KB/f=%.2f uploads/f=%.2f compacted/f=%.1f vertices/f=%.0f verified=%llu bad=%llu\n",
            frames, (double)d[0] / frames, (double)d[1] / frames, (double)d[2] / 1024 / frames,
-           (double)d[3] / frames, d[4], d[5]);
+           (double)d[3] / frames, (double)d[6] / frames, (double)d[7] / frames, d[4], d[5]);
     fflush(stdout);
     frames = 0;
     start = now_ms;

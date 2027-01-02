@@ -29,6 +29,8 @@ final class GyroInput implements SensorEventListener {
     private boolean computed;     // the gyroscope is computed with the compass
     private int compass;          // how well tuned the phone says it is, -1 = not said
     private long since;           // when this stretch of play began, 0 = not playing
+    private int rotation;         // of the screen
+    private long rotationRead;    // when it was last asked, 0 = not yet
     private static long reminded; // when the player was last told to tune it
 
     GyroInput(Activity activity, BooleanSupplier playing) { this.activity = activity; this.playing = playing; }
@@ -80,14 +82,18 @@ final class GyroInput implements SensorEventListener {
         if (motion == null) return;
         sensors(activity).unregisterListener(this);
         ControlSettings.setGyroError(activity, motion.error);
-        motion = null; last = lastTilt = 0;
+        motion = null; last = lastTilt = rotationRead = 0;
     }
 
     @Override public void onSensorChanged(SensorEvent e) {
         if (motion == null) return;
         int type = e.sensor.getType();
         if (type == Sensor.TYPE_MAGNETIC_FIELD) { compass = e.accuracy; remind(); return; }
-        int rotation = activity.getWindowManager().getDefaultDisplay().getRotation();
+        // Asking costs more than all the rest and 250 readings arrive each second.
+        if (rotationRead == 0 || e.timestamp - rotationRead > 250000000L) {
+            rotation = activity.getWindowManager().getDefaultDisplay().getRotation();
+            rotationRead = e.timestamp;
+        }
         if (type == Sensor.TYPE_ACCELEROMETER) {
             motion.accelerometer(e.values[0], e.values[1], e.values[2],
                 lastTilt == 0 ? 0 : Math.min(0.1f, (e.timestamp - lastTilt) / 1e9f), rotation);

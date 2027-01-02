@@ -114,7 +114,8 @@ static void bot_frame(void) {
         done = hypot(x, y) < 40;
         if (!done && now - bot.begin > 3000) { done = 1; printf("bot: stuck at %.0f,%.0f going to %.0f,%.0f\n", at[0], at[1], a, b); }
         int next = bot.at + 1 < bot.count && !strcmp(bot.order[bot.at + 1].name, "go");
-        bot_walk(done ? next : off < 50);
+        /* Near the point only straight at it: running while it turns, it would circle around for ever. */
+        bot_walk(done ? next : off < (hypot(x, y) < 250 ? 12 : 50));
     } else if (!strcmp(name, "read")) {
         for (uint32_t i = 0; i < (uint32_t)b; i++) {
             uint32_t addr = (uint32_t)a + i * 4;
