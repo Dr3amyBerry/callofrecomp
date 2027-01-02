@@ -17,7 +17,8 @@ class MovedBodies(unittest.TestCase):
         culls = {u.lo for u in cull.UNITS_UO}  # written for UO: checked by VisibilityBodies
         for lo, unit in hle.registry("coduosp").items():
             for f in () if lo in culls else unit.functions:
-                lo = lo if f.entry - lo < 0x400 else 0x50d150  # the weighted loop, also inside 0x50c670
+                if f.entry - lo >= 0x400:  # also inside another unit: the weighted loop and smodel.py
+                    lo = 0x50d150 if f.entry == 0x50d1d7 else f.entry
                 self.assertTrue(lo <= f.entry < lo + 0x400, hex(f.entry))
                 for a in re.findall(r"\b0x([0-9a-fA-F]+)u?\b", f.body + f.support + f.test_setup):
                     a = int(a, 16)

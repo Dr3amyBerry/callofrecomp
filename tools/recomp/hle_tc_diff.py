@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -46,9 +48,35 @@ import fnlevel  # noqa: E402
 import fnlevel_diff  # noqa: E402
 import hle  # noqa: E402
 import pcode2c  # noqa: E402
-from hle import codsp_tc  # noqa: E402
+from hle import codsp_tc, coduosp_tc  # noqa: E402
 
 LO = 0x4f5940
+# --game uo: the harness folds addresses to 16 bits and is laid out for CoDSP.exe, so the
+# data of CoDUOSP.exe moves, in the p-code and in the HLE alike, to addresses with the same
+# low halves as in CoDSP.exe.
+UO_DATA = {a: u & 0xffff0000 | a & 0xffff for a, u in coduosp_tc.DATA.items()}
+UO_PCODE = {**{u: UO_DATA[a] for a, u in coduosp_tc.DATA.items()},
+            0x4659820: UO_DATA[0x16e8c60] + 8 * 0x100000}  # the loop bound
+
+
+def uo_text(text):
+    """Harness or mutant text of CoDSP.exe with the moved addresses of United Offensive."""
+    for a, u in {**UO_DATA, **coduosp_tc.CODE}.items():
+        text = text.replace(f'0x{a:x}', f'0x{u:x}')
+    return text.replace('0x20000u', '0x100000u')
+
+
+def uo_mutant(old):
+    return uo_text(old.replace('hle_st32(GR(E - 8u), S + 0xacu + 0xc8u * K);', 'hle_st32(GR(E - 4u), S + 0xacu + 0xc8u * K);'))
+
+
+def uo_pcode(path, out):
+    data = Path(path).read_text(encoding='utf-8', errors='surrogateescape')
+    names = '|'.join(f'{u:x}' for u in UO_PCODE)
+    moved = re.sub(rf':({names})\b', lambda m: f':{UO_PCODE[int(m[1], 16)]:x}', data)
+    Path(out).write_text(moved, encoding='utf-8', errors='surrogateescape')
+    return Path(out)
+
 TCP = fnlevel_diff.THUNK_BASE + 16 * fnlevel_diff.NTHUNKS   # the recording thunk (6th kind)
 
 SETUP = r"""{
@@ -204,14 +232,14 @@ MUTANTS = [
 ]
 
 
-def patch_harness(text):
+def patch_harness(text, moved=str):
     reps = [
         ('#define NTHUNKS 5', '#define NTHUNKS 6'),
         ('static uint32_t (*const th_fn[NTHUNKS])(uint32_t) = {th_cdecl, th_store, th_float, th_clobber, th_ret};',
          'static uint32_t th_tcp(uint32_t esp);\n'
          'static uint32_t (*const th_fn[NTHUNKS])(uint32_t) = {th_cdecl, th_store, th_float, th_clobber, th_ret, th_tcp};'),
         ('static const int th_pop[NTHUNKS] = {0, 8, 4, 0, 12};', 'static const int th_pop[NTHUNKS] = {0, 8, 4, 0, 12, 16};'),
-        ('FNL_MAIN_ATTR int main(void) {', HELPERS + 'FNL_MAIN_ATTR int main(void) {'),
+        ('FNL_MAIN_ATTR int main(void) {', moved(HELPERS) + 'FNL_MAIN_ATTR int main(void) {'),
         ('if (!same(mem[0], mem[1], MEMSZ + 64, 0, &at)) {', 'if (!tc_same_mem(&at)) {'),
         ('if (pcs[0] == SENTINEL) { returned++; break; }',
          'if (pcs[0] == SENTINEL) { if (!tc_final(t)) { mismatches++; break; } returned++; break; }'),
@@ -227,19 +255,20 @@ def patch_harness(text):
     return text
 
 
-def run(pcode, pe, *, trials, seed, abi_flags, cc, body=None, opts=None, label=''):
+def run(pcode, pe, *, trials, seed, abi_flags, cc, body=None, opts=None, label='', uo=False):
     insns, userops, funcs = pcode2c.parse(Path(pcode))
     bodies = fnlevel.parse_bodies(pcode)
-    fn = fnlevel.function_insns(insns, funcs, LO, bodies)
-    f = codsp_tc.COMPUTE_TEXCOORDS
+    lo, text = (coduosp_tc.ENTRY, uo_text) if uo else (LO, str)
+    fn = fnlevel.function_insns(insns, funcs, lo, bodies)
+    f = coduosp_tc.port(UO_DATA) if uo else codsp_tc.COMPUTE_TEXCOORDS
     f = dataclasses.replace(f, body=body if body is not None else f.body,
-                            test_setup=SETUP % dict(tcp=TCP, base=fnlevel_diff.THUNK_BASE))
-    unit = dataclasses.replace(codsp_tc.UNITS[0], functions=(f,))
+                            test_setup=text(SETUP % dict(tcp=TCP, base=fnlevel_diff.THUNK_BASE)))
+    unit = dataclasses.replace((coduosp_tc if uo else codsp_tc).UNITS[0], functions=(f,))
     saved = fnlevel_diff.harness
-    fnlevel_diff.harness = lambda *a, **k: patch_harness(saved(*a, **k))
+    fnlevel_diff.harness = lambda *a, **k: patch_harness(saved(*a, **k), text)
     try:
         info, results = fnlevel_diff.verify_one(
-            fn, funcs, LO, userops, trials=trials, seed=seed, abi_flags=abi_flags, cc=cc, opts=opts,
+            fn, funcs, lo, userops, trials=trials, seed=seed, abi_flags=abi_flags, cc=cc, opts=opts,
             hle_unit=unit, pe=fnlevel_diff.harness_pe(pe), hle_starts_only=True, special_fp=0)
     finally:
         fnlevel_diff.harness = saved
@@ -248,8 +277,9 @@ def run(pcode, pe, *, trials, seed, abi_flags, cc, body=None, opts=None, label='
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--pcode', type=Path, default=Path('recomp_out/codsp.pcode'))
-    ap.add_argument('--pe', type=Path, default=Path('.local/private/Call of Duty Deluxe Edition/CoDSP.exe'))
+    ap.add_argument('--game', choices=('cod1', 'uo'), default='cod1')
+    ap.add_argument('--pcode', type=Path, help='default recomp_out/<module>.pcode')
+    ap.add_argument('--pe', type=Path, help='default: the executable in .local/private')
     ap.add_argument('--trials', type=int, default=3000)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--abi-flags', action='store_true')
@@ -258,6 +288,16 @@ def main():
     ap.add_argument('--mutants', action='store_true', help='each deliberate bug in MUTANTS must be detected')
     ap.add_argument('--cc')
     args = ap.parse_args()
+    uo = args.game == 'uo'
+    args.pcode = args.pcode or Path('recomp_out/coduosp.pcode' if uo else 'recomp_out/codsp.pcode')
+    args.pe = args.pe or Path('.local/private/Call of Duty Deluxe Edition') / ('CoDUOSP.exe' if uo else 'CoDSP.exe')
+    with tempfile.TemporaryDirectory() as folder:
+        if uo:
+            args.pcode = uo_pcode(args.pcode, Path(folder) / 'moved.pcode')
+        return check(args, uo)
+
+
+def check(args, uo):
     fnlevel.DSLOTS = args.x87_double_slots
     cc = args.cc or shutil.which('clang') or shutil.which('cc')
     opts = fnlevel_diff.bitwise_opts(cc)
@@ -265,22 +305,25 @@ def main():
         opts = tuple((o, [*e, '-DCODRECOMP_TC_STATS']) for o, e in opts)
     bad = 0
     if args.mutants:
-        base = codsp_tc.COMPUTE_TEXCOORDS.body
+        base = (coduosp_tc.port(UO_DATA) if uo else codsp_tc.COMPUTE_TEXCOORDS).body
         for name, old, new in MUTANTS:
+            if uo:
+                old, new = uo_mutant(old), uo_text(new)
             if not base.count(old):
                 print(f'mutant {name!r}: pattern not found'); bad = 1; continue
             _, results = run(args.pcode, args.pe, trials=args.trials, seed=args.seed, abi_flags=False, cc=cc,
-                             body=base.replace(old, new), opts=opts[:1])
+                             body=base.replace(old, new), opts=opts[:1], uo=uo)
             caught = all(rc != 0 and 'compile failed' not in out for _, rc, out in results)
             print(f'mutant {name!r}: {"detected" if caught else "NOT DETECTED"} '
                   f'{results[0][2].strip().splitlines()[-1][:200] if results[0][2].strip() else ""}')
             bad |= not caught
         return 1 if bad else 0
     info, results = run(args.pcode, args.pe, trials=args.trials, seed=args.seed, abi_flags=args.abi_flags,
-                        cc=cc, opts=opts)
-    print(f'{LO:x} {info}')
+                        cc=cc, opts=opts, uo=uo)
+    lo = coduosp_tc.ENTRY if uo else LO
+    print(f'{lo:x} {info}')
     for opt, rc, out in results:
-        print(f'{LO:x} {opt} rc={rc} {out.strip()[:3000]}')
+        print(f'{lo:x} {opt} rc={rc} {out.strip()[:3000]}')
         bad |= rc != 0
     return 1 if bad else 0
 

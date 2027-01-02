@@ -30,7 +30,8 @@ uncapped host behavior; an explicit `original`/`60` overrides that build default
 Positive driver VSync on a display at or below the selected limit replaces
 the software wait. Higher/unknown/adaptive refresh retains the host limit;
 unlimited never adds a host wait. Fractional periods round upward and each
-deadline starts at the previous actual swap, without catch-up debt.
+deadline starts when the previous frame was due (`frame_schedule_stamp`): a late
+frame is made up for, at most one period.
 
 The implementation is being tested for the WSA 120-FPS mission; no FPS gain
 or complete gameplay fidelity is certified by the configuration tests alone.
@@ -40,7 +41,7 @@ or complete gameplay fidelity is certified by the configuration tests alone.
 Real-time rendering requests swap interval zero and applies a monotonic host
 cap before presenting each frame. The target period is rounded up to clock
 ticks, so an integer-millisecond clock does not turn 60 FPS into 62.5 FPS.
-A slow frame starts a new interval; the cap does not accumulate catch-up debt.
+A late frame leaves the next one less to wait, at most one period.
 This limits rendering throughput; it does not guarantee that a device can
 render every frame in 16.67 ms or that an unsynchronized swap cannot tear.
 
