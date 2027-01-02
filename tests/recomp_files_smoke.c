@@ -9,9 +9,11 @@ static uint32_t call(const char *name, int n, uint32_t *args) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc != 4) return 2;
     files_game_dir = argv[1];
     files_home_dir = argv[2];
+    extern const char *files_mods_dir;
+    files_mods_dir = argv[3];
     guest_init();
     shims_register(files_thunks);
     shims_register(kernel32_thunks);
@@ -77,6 +79,25 @@ int main(int argc, char **argv) {
         pos += size;
     }
     if (!call("CloseHandle", 1, &copy_h)) return 31;
+    // A mod's files are found in its own folder, and the overlay comes first.
+    uint32_t find[2] = {guest_strdup("C:\\cod\\somemod\\*.pk3"), guest_alloc(320)};
+    uint32_t listing = call("FindFirstFileA", 2, find);
+    if (listing == UINT32_MAX || strcmp((const char *)G(find[1] + 44), "mod.pk3")) return 32;
+    uint32_t next[2] = {listing, find[1]};
+    if (call("FindNextFileA", 2, next) || !call("FindClose", 1, &listing)) return 33;
+    uint32_t mod_args[7] = {guest_strdup("C:\\cod\\somemod\\mod.pk3"), 0x80000000u, 1, 0, 3, 0, 0};
+    uint32_t mod_h = call("CreateFileA", 7, mod_args);
+    if (mod_h == UINT32_MAX || !call("CloseHandle", 1, &mod_h)) return 34;
+    mod_args[0] = guest_strdup("C:\\cod\\somemod\\save.svg"); mod_args[1] = 0x40000000u; mod_args[4] = 2;
+    mod_h = call("CreateFileA", 7, mod_args);
+    if (mod_h == UINT32_MAX || !call("CloseHandle", 1, &mod_h)) return 35;
+    // ".." goes by name, as on Windows: the folders before it need not exist.
+    mod_args[0] = guest_strdup("no\\such/../../somemod\\x/..\\mod.pk3"); mod_args[1] = 0x80000000u; mod_args[4] = 3;
+    mod_h = call("CreateFileA", 7, mod_args);
+    if (mod_h == UINT32_MAX || !call("CloseHandle", 1, &mod_h)) return 36;
+    mod_args[0] = guest_strdup("..\\..\\fixture.pk3");
+    mod_h = call("CreateFileA", 7, mod_args);
+    if (mod_h == UINT32_MAX || !call("CloseHandle", 1, &mod_h)) return 37;
     // Real engine clocks must advance with elapsed time, not once per call.
     // Otherwise CPU calibration selects the no-prediction low-spec profile.
     shim_realtime = 1;

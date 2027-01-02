@@ -104,24 +104,11 @@ final class MissionIntro {
      */
     static byte[] readEntry(File pak, String name) throws java.io.IOException, java.util.zip.DataFormatException {
         try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(pak, "r")) {
-            long length = f.length();
-            int tailSize = (int) Math.min(length, 65536 + 22);
-            byte[] tail = new byte[tailSize];
-            f.seek(length - tailSize);
-            f.readFully(tail);
-            int eocd = -1;
-            for (int i = tailSize - 22; i >= 0; i--)
-                if (le32(tail, i) == 0x06054b50) { eocd = i; break; }
-            if (eocd < 0) return null;
-            int count = le16(tail, eocd + 10);
-            long cdSize = le32(tail, eocd + 12) & 0xffffffffL, cdOffset = le32(tail, eocd + 16) & 0xffffffffL;
-            if (cdSize > 64L << 20) return null;
-            byte[] cd = new byte[(int) cdSize];
-            f.seek(cdOffset);
-            f.readFully(cd);
+            byte[] cd = directory(f);
+            if (cd == null) return null;
             byte[] wanted = name.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
             int at = 0;
-            for (int e = 0; e < count && at + 46 <= cd.length; e++) {
+            while (at + 46 <= cd.length) {
                 if (le32(cd, at) != 0x02014b50) return null;
                 int method = le16(cd, at + 10);
                 long compSize = le32(cd, at + 20) & 0xffffffffL, size = le32(cd, at + 24) & 0xffffffffL;
@@ -157,6 +144,40 @@ final class MissionIntro {
             }
             return null;
         }
+    }
+
+    /** The central directory of a .pk3, or null if it is damaged. */
+    private static byte[] directory(java.io.RandomAccessFile f) throws java.io.IOException {
+        long length = f.length();
+        int tailSize = (int) Math.min(length, 65536 + 22);
+        byte[] tail = new byte[tailSize];
+        f.seek(length - tailSize);
+        f.readFully(tail);
+        int eocd = -1;
+        for (int i = tailSize - 22; i >= 0; i--)
+            if (le32(tail, i) == 0x06054b50) { eocd = i; break; }
+        if (eocd < 0) return null;
+        long cdSize = le32(tail, eocd + 12) & 0xffffffffL, cdOffset = le32(tail, eocd + 16) & 0xffffffffL;
+        if (cdSize > 64L << 20 || cdOffset + cdSize > length) return null;
+        byte[] cd = new byte[(int) cdSize];
+        f.seek(cdOffset);
+        f.readFully(cd);
+        return cd;
+    }
+
+    /** Names of everything in a .pk3; empty if it is damaged. */
+    static List<String> entries(File pak) throws java.io.IOException {
+        List<String> names = new ArrayList<>();
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(pak, "r")) {
+            byte[] cd = directory(f);
+            for (int at = 0; cd != null && at + 46 <= cd.length && le32(cd, at) == 0x02014b50; ) {
+                int nameLen = le16(cd, at + 28);
+                if (at + 46 + nameLen > cd.length) break;
+                names.add(new String(cd, at + 46, nameLen, java.nio.charset.StandardCharsets.ISO_8859_1));
+                at += 46 + nameLen + le16(cd, at + 30) + le16(cd, at + 32);
+            }
+        }
+        return names;
     }
 
     private static boolean regionMatches(byte[] data, int offset, byte[] wanted) {

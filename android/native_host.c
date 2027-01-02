@@ -68,9 +68,11 @@ JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeFps(JNIEnv *env,
 }
 
 extern int window_load_state(void);
+extern void window_watch(void);
 JNIEXPORT jint JNICALL Java_org_callofrecomp_GameActivity_nativeLoadState(
     JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
+    window_watch();  /* the app asks every 250 ms: also notices a game that stopped drawing */
     return window_load_state();
 }
 /* Loading bar: KB read by the current map load (-1 when no map is loading)
@@ -127,6 +129,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     mkdir(argv[2], 0700);
     char log[4096];
     snprintf(log, sizeof log, "%s/codrecomp.log", argv[2]);
+    /* Opening the game again must not lose the log of the session that failed. */
+    char previous_log[4096];
+    snprintf(previous_log, sizeof previous_log, "%s/codrecomp.prev.log", argv[2]);
+    rename(log, previous_log);
     int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) { dup2(fd, STDOUT_FILENO); dup2(fd, STDERR_FILENO); close(fd); }
     setvbuf(stdout, NULL, _IOLBF, 0);

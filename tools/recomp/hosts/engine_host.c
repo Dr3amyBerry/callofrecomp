@@ -86,6 +86,9 @@ int main(int argc, char **argv) {
     }
     files_game_dir = argv[1];
     files_home_dir = argc > 2 && argv[2][0] != '+' ? argv[2] : "codrecomp_home";
+    extern const char *files_mods_dir;  // runtime/files.c
+    const char *mods = getenv("CODRECOMP_MODS");  // folder with one subfolder per mod (+set fs_game <name>)
+    files_mods_dir = mods && *mods ? mods : NULL;
     static char cmd[4096] = GAME_EXE;
 #ifndef __ANDROID__
     /* Defaults precede explicit user arguments, which may override them. */

@@ -184,14 +184,17 @@ public final class GameActivity extends SDLActivity {
     }
     public static native int nativeInput(int kind, int control, int x, int y);
     private static Game loaded;  // game whose native library this process holds
+    private static String loadedMod;  // and its mod ("" for none)
     /**
      * Starts the selected game. The engine keeps its state in static memory and the
      * native methods bind to the first library loaded, so another game needs a new
-     * process: the pending start brings it up after this one ends.
+     * process: the pending start brings it up after this one ends. So do another mod
+     * and a mission chosen in the launcher.
      */
     static void launch(android.app.Activity from) {
         android.content.Intent start = new android.content.Intent(from, GameActivity.class);
-        if (loaded != null && loaded != LauncherActivity.game(from)) {
+        if (loaded != null && (loaded != LauncherActivity.game(from) || !LauncherActivity.mod(from).equals(loadedMod)
+                || LauncherActivity.hasStartMap(from))) {
             start.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK);
             from.startActivity(start);
             from.finishAffinity();
@@ -227,6 +230,10 @@ public final class GameActivity extends SDLActivity {
         // maps (sicily1: "Hunk_AllocateTempMemory: failed" when quick saving).
         if (LauncherActivity.game(this) == Game.UO)
             java.util.Collections.addAll(arguments, "+set", "com_hunkMegs", "160");
+        loadedMod = LauncherActivity.mod(this);
+        try { android.system.Os.setenv("CODRECOMP_MODS", LauncherActivity.mods(this, LauncherActivity.game(this)).getAbsolutePath(), true); }
+        catch (android.system.ErrnoException e) { android.util.Log.w("CallofRecompMods", e); }
+        if (!loadedMod.isEmpty()) java.util.Collections.addAll(arguments, "+set", "fs_game", loadedMod);
         java.util.Collections.addAll(arguments, RenderProfile.graphicsArguments(LauncherActivity.performanceMode(this)));
         // Benchmarks only: optional profile/bench_args (whitespace-separated startup
         // tokens such as +exec bench.cfg +loadgame stalingrad). Absent in normal play.
@@ -237,6 +244,8 @@ public final class GameActivity extends SDLActivity {
                 for (String token : text.trim().split("\\s+")) if (!token.isEmpty()) arguments.add(token);
             } catch (IOException ignored) { }
         }
+        String map = LauncherActivity.takeStartMap(this);
+        if (map != null) java.util.Collections.addAll(arguments, "+spmap", map);
         return arguments.toArray(new String[0]);
     }
     @Override protected void onCreate(Bundle saved) {

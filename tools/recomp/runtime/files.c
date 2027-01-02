@@ -3,8 +3,9 @@
 #endif
 // KERNEL32 file-system and system-information shims for the recompiled engine.
 // Guest sees the game at C:\cod. Reads resolve to CODRECOMP_HOME (writable
-// overlay) first, then the original install; writes always go to the overlay,
-// so the user's install is never modified.
+// overlay) first, then the original install, then the folder that holds the
+// installed mods (one subfolder per fs_game); writes always go to the overlay,
+// so neither the install nor a mod is ever modified.
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -31,6 +32,7 @@
 
 const char *files_game_dir = ".";
 const char *files_home_dir = "codrecomp_home";
+const char *files_mods_dir;  // NULL: no mods
 int shim_realtime;  // 0: deterministic clocks (trace tests), 1: wall clock (engine)
 
 uint64_t host_counter(void) {
@@ -59,6 +61,23 @@ static int guest_rel(const char *in, char *out, size_t cap) {
     size_t n = 0;
     for (; *p && n + 1 < cap; p++) out[n++] = *p == '\\' ? '/' : *p;
     out[n] = 0;
+    if (!strstr(out, "..")) return 1;
+    // Windows resolves ".." by name, before looking at the disk: a/b/../../c is c
+    // even when a/b does not exist. Linux needs the folders. Never above the root.
+    char *to = out;
+    for (const char *from = out; *from; ) {
+        size_t len = strcspn(from, "/");
+        const char *next = from + len + (from[len] == '/');
+        if (len == 2 && from[0] == '.' && from[1] == '.') {
+            if (to > out) to--;
+            while (to > out && to[-1] != '/') to--;
+        } else {
+            memmove(to, from, (size_t)(next - from));
+            to += next - from;
+        }
+        from = next;
+    }
+    *to = 0;
     return 1;
 }
 
@@ -75,7 +94,16 @@ static int resolve_read(const char *guest, char *out, size_t cap, struct stat *s
     host_path(files_home_dir, rel, out, cap);
     if (exists(out, st)) return 1;
     host_path(files_game_dir, rel, out, cap);
+    if (exists(out, st)) return 1;
+    if (!files_mods_dir) return 0;
+    host_path(files_mods_dir, rel, out, cap);
     return exists(out, st);
+}
+
+/* For host code that reads a file the game names (BF1942's videos). */
+int files_find(const char *guest, char *out, size_t cap) {
+    struct stat st;
+    return resolve_read(guest, out, cap, &st) && !S_ISDIR(st.st_mode);
 }
 
 static void mkdirs_for(const char *path) {
@@ -303,18 +331,22 @@ static int wildcard(const char *pat, const char *s) {
     return (a == '?' || a == b) && wildcard(pat + 1, s + 1);
 }
 
-// Fill WIN32_FIND_DATAA with the next match; the overlay (pass 0) and the
-// install (pass 1) are both listed.
+static const char *root_dir(int pass) {
+    return pass == 0 ? files_home_dir : pass == 1 ? files_game_dir : pass == 2 ? files_mods_dir : NULL;
+}
+
+// Fill WIN32_FIND_DATAA with the next match; the overlay (pass 0), the
+// install (pass 1) and the mods (pass 2) are all listed.
 static int find_next(handle *h, uint32_t out) {
     for (;;) {
         struct dirent *e = h->dir ? readdir(h->dir) : NULL;
         if (!e) {
             if (h->dir) closedir(h->dir);
             h->dir = NULL;
-            if (h->pass++ >= 1) return 0;
-            host_path(files_game_dir, h->rel_dir, h->dirpath, sizeof h->dirpath);
+            const char *root = root_dir(++h->pass);
+            if (!root) return 0;
+            host_path(root, h->rel_dir, h->dirpath, sizeof h->dirpath);
             h->dir = opendir(h->dirpath);
-            if (!h->dir) return 0;
             continue;
         }
         if (!wildcard(h->pattern, e->d_name)) continue;
@@ -342,16 +374,7 @@ K(FindFirstFileA) {
     snprintf(h->rel_dir, sizeof h->rel_dir, "%s", rel);
     host_path(files_home_dir, rel, h->dirpath, sizeof h->dirpath);
     h->dir = opendir(h->dirpath);
-    if (!h->dir) {
-        h->pass = 1;
-        host_path(files_game_dir, rel, h->dirpath, sizeof h->dirpath);
-        h->dir = opendir(h->dirpath);
-    }
-    if (!h->dir || !find_next(h, A(1))) {
-        if (h->dir) closedir(h->dir);
-        h->dir = NULL;
-        return INVALID;
-    }
+    if (!find_next(h, A(1))) return INVALID;  // no folder open any more
     return HBASE + hi;
 }
 

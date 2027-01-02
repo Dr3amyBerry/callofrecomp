@@ -17,6 +17,7 @@
 #include "gl_mt.h"
 #include "frame_pacing.h"
 #include "loading_status.h"
+#include "play_log.h"
 #include "gyro_look.h"
 #include "guest_addresses.h"
 #include "shader_prep.h"
@@ -52,6 +53,7 @@ static unsigned long long hitch_mono_us(void) {
 }
 volatile int window_fps10;
 int window_fps(void) { return window_fps10; }
+static play_log session_log;
 int window_load_state(void) { return loading_status_get(&load_status); }
 
 #define HDC_MAIN 0x00002001u
@@ -146,10 +148,25 @@ int window_load_kb(void) {
 }
 const char *window_load_map(void) { return load_status.map; }
 
+/* Our own lines in the game log (play_log.h). */
+static void log_loading_screen(void) {
+    char line[200];
+    if (play_log_screen(&session_log, SDL_GetTicks64(), window_load_state(), load_status.map, line, sizeof line))
+        fputs(line, stdout);
+}
+/* Called by the app's UI thread every 250 ms while it is in front. */
+void window_watch(void) {
+    char line[200];
+    if (play_log_watch(&session_log, SDL_GetTicks64(), window_load_state(), load_status.map, window_load_kb(), line, sizeof line))
+        fputs(line, stdout);
+}
+
 static void console_text(const char *s) {
     loading_status_feed(&load_status, s);
     load_progress_update();
     fputs(s, stdout);
+    size_t length = strlen(s);
+    if (length && s[length - 1] == '\n') log_loading_screen();  // never in the middle of a line
     fflush(stdout);
 }
 
@@ -708,6 +725,12 @@ K(SwapBuffers) {
         if (stats) end_tick = SDL_GetPerformanceCounter();
     }
     if (win) loading_status_frame(&load_status);
+    log_loading_screen();
+    {
+        char line[200];
+        if (play_log_frame(&session_log, SDL_GetTicks64(), window_load_state() != 0, load_status.map, line, sizeof line))
+            fputs(line, stdout);
+    }
     shader_prep_frame();
     gl_perf_frame(SDL_GetTicks64());
     gl_time_frame(SDL_GetTicks64());

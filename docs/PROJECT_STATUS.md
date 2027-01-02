@@ -25,9 +25,18 @@ Actualizado: 2026-12-25.
 ## Sin publicar (para la próxima versión)
 
 - **Un error en un guion de misión ya no cierra el juego** (`guest_cxx_throw` en `guest.c`), los dos juegos. El motor lanza una excepción de C++, su intérprete de guiones la captura y sigue; nuestra versión no sabía hacerlo y terminaba en `FATAL RaiseException(e06d7363)`. Afecta sobre todo a los mods; no se sabe si la campaña original llega a provocarlo.
-  - **Comprobado en PC:** prueba nueva `recomp_cxx_throw_smoke`; cinco misiones normales (1.000 fotogramas, los dos juegos) con imagen y audio idénticos. En United Offensive la captura tiene la misma forma, pero no se ha provocado ningún error de guion. Falta el TECNO.
+  - **Comprobado en PC:** prueba nueva `recomp_cxx_throw_smoke`; cinco misiones normales (1.000 fotogramas, los dos juegos) con imagen y audio idénticos. En United Offensive la captura tiene la misma forma, pero no se ha provocado ningún error de guion.
 - **Mod Sandstorm para CoD 1** ([#21](https://github.com/Dr3amyBerry/callofrecomp/issues/21), versión SandStormFinal; 18 `.pk3` y archivos sueltos, sin `.dll`). En PC, con su carpeta en el perfil y `+set fs_game SandStorm +spmap sand1` (`sand2`, `sand3`), las tres misiones entran y aguantan 6.000 fotogramas sin cierres; `sand2` se cerraba al empezar por lo anterior. Nadie las ha jugado enteras. `sandstorm13.pk3` viene dañado de origen y el juego lo ignora.
-  - **Falta en la app:** importar la carpeta de un mod (hoy solo se copian los `.pk3` de `main/` y `uo/`) y elegirlo en el lanzador. Un mod con `.dll` propio no puede funcionar.
+  - Un mod con `.dll` propio no puede funcionar.
+- **Mods en el lanzador** (`Mods.java`), los dos juegos: botón «Mods» bajo Jugar para importar una carpeta, elegir uno o borrarlo. Al jugar con un mod que trae misiones se abre la lista, con las que arrancan sus accesos directos de PC primero; la entrada «Menú del juego» sirve para cargar partidas.
+  - Cada mod vive en `mods/<juego>/<nombre>/`, fuera de la instalación, que no se toca. El motor lo lee como tercera carpeta (`files_mods_dir`, variable `CODRECOMP_MODS`) y guarda sus partidas y ajustes aparte, en `<perfil>/<nombre>/`.
+  - Cambiar de mod o elegir misión con el juego abierto reinicia el proceso, como al cambiar de juego.
+- **Registro que explica los fallos** (el del #20 no decía nada):
+  - `play_log.h`: cuándo aparece y se quita la pantalla de carga, FPS y fotograma más lento cada 30 s, y avisos si el juego deja de dibujar 10 s o la carga pasa de 60 s.
+  - El informe añade memoria, espacio libre, mod y `.pk3` extra, cómo terminaron las tres últimas ejecuciones (Android 11+) y el final de la sesión anterior (`codrecomp.prev.log`).
+- Las rutas con `..` se resuelven por nombre, como en Windows (`files.c`); en Android fallaban si la carpeta intermedia no existía.
+- **Comprobado en el TECNO (2027-01-02):** importar Sandstorm con el selector de Android (256 archivos, 16 s, eligiendo la carpeta de encima), lista de misiones, `sand1` (unos 3 minutos, 49–60 FPS) y `sand2` (alrededor de un minuto de combate, 40 FPS) sin cierres; partidas del mod aparte y las normales sin cambios; el informe del registro y volver al juego sin mod. En PC, `pathfinder` y `foy` (1.000 fotogramas) con imagen y audio idénticos.
+  - Sin probar: `sand3` en el TECNO, borrar un mod, un mod de United Offensive y cargar desde el menú una partida del mod.
 
 ## Versión 0.3.2 (2027-01-02)
 
