@@ -5,7 +5,7 @@ Actualizado: 2026-12-20. Sustituye a todas las colas anteriores (siguen en el hi
 **Meta:** ≤ 16,7 ms de CPU por frame en el TECNO CK6n (Helio G85, Mali-G52) sin bajar calidad.
 **Punto de partida:** APK 0.2.4 ≈ 22 FPS, ≈ 44 ms de CPU por frame. Hace falta un **2,6×** en el hilo del juego.
 
-## Prioridad máxima: mejorar el traductor (decidido el 2027-01-03)
+## Prioridad máxima: mejorar el traductor (decidido el 2027-01-02)
 
 Va **antes** que cualquier trabajo propio de CoD 1, CoD 2 o Battlefield: lo que se gane aquí lo ganan todos. Sin empezar.
 
