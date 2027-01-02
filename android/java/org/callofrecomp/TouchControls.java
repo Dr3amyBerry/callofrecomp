@@ -41,8 +41,8 @@ final class TouchControls extends FrameLayout {
             {"fire_mode", UiText.t("MODO\nDISPARO", "FIRE\nMODE")}, {"weapon_1", UiText.t("ARMA\n1", "WEAPON\n1")},
             {"weapon_2", UiText.t("ARMA\n2", "WEAPON\n2")}, {"weapon_3", UiText.t("PISTOLA", "PISTOL")},
             {"console", UiText.t("CONSOLA", "CONSOLE")}};
-        for (String[] action : actions) retro.registerAction(action[0], action[1]);
         game = LauncherActivity.game(context);
+        for (String[] action : actions) retro.registerAction(action[0], game.label(action[0], action[1]));
         retro.setGameplayLayout(TouchLayouts.original(game));
         applyModes();
         retro.setAutoHideOnController(false);

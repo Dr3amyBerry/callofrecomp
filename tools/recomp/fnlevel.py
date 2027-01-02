@@ -1019,8 +1019,14 @@ def build_unit(fn_insns, entries, chunk_of, ident, userops, *, values=True, abi_
     return text, unit_entries, info
 
 
+_starts = (None, 0, [])  # (funcs, its length, sorted entries) of the last call: one list serves a whole module
+
+
 def function_ranges(insns, funcs, los):
-    starts = sorted(set(funcs))
+    global _starts
+    if _starts[0] is not funcs or _starts[1] != len(funcs):
+        _starts = (funcs, len(funcs), sorted(set(funcs)))
+    starts = _starts[2]
     out = []
     for lo in los:
         k = bisect.bisect_right(starts, lo)
@@ -1059,12 +1065,7 @@ def function_insns(insns, funcs, lo, bodies=None):
     the selected instructions is an exit of the unit.
     """
     (lo, hi), = function_ranges(insns, funcs, [lo])
-    k = bisect.bisect_left(insns, (lo,))
-    fn = []
-    for x in insns[k:]:
-        if x[0] >= hi:
-            break
-        fn.append(x)
+    fn = insns[bisect.bisect_left(insns, (lo,)):bisect.bisect_left(insns, (hi,))]
     if not fn or fn[0][0] != lo:
         raise ValueError(f'no instruction at {lo:x}')
     for a, b in sorted((bodies or {}).get(lo, ())):

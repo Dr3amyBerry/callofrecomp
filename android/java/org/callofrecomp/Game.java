@@ -37,6 +37,9 @@ enum Game {
         this.profile = profile; this.binaries = binaries;
     }
 
+    /** Text of a touch button; other recompilations built on these classes rename some. */
+    String label(String action, String normal) { return normal; }
+
     static Game of(String id) {
         for (Game g : values()) if (g.id.equals(id)) return g;
         return COD1;
