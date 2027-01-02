@@ -297,8 +297,9 @@ if(CODRECOMP_BUILD_TESTS)
     if(CODRECOMP_HAS_INT128 AND Python3_Interpreter_FOUND)
         add_library(codrecomp_pcode_runtime STATIC
             tools/recomp/runtime/guest.c tools/recomp/runtime/kernel32.c
-            tools/recomp/runtime/files.c)
+            tools/recomp/runtime/files.c tests/gl_mt_off.c)
         target_include_directories(codrecomp_pcode_runtime PUBLIC tools/recomp)
+        target_include_directories(codrecomp_pcode_runtime PRIVATE tools/recomp/runtime)
         add_executable(codrecomp_dispatch_index_smoke tests/dispatch_index_smoke.c)
         target_include_directories(codrecomp_dispatch_index_smoke PRIVATE tools/recomp tools/recomp/runtime)
         add_test(NAME dispatch_index_smoke COMMAND codrecomp_dispatch_index_smoke)
@@ -327,6 +328,9 @@ if(CODRECOMP_BUILD_TESTS)
         target_link_libraries(codrecomp_recomp_thunk_call_smoke PRIVATE codrecomp_pcode_runtime)
         add_test(NAME recomp_thunk_call_smoke COMMAND codrecomp_recomp_thunk_call_smoke)
         add_test(NAME recomp_thunk_call_smoke_trace COMMAND codrecomp_recomp_thunk_call_smoke trace)
+        add_executable(codrecomp_recomp_cxx_throw_smoke tests/recomp_cxx_throw_smoke.c)
+        target_link_libraries(codrecomp_recomp_cxx_throw_smoke PRIVATE codrecomp_pcode_runtime)
+        add_test(NAME recomp_cxx_throw_smoke COMMAND codrecomp_recomp_cxx_throw_smoke)
         add_test(NAME recomp_files_smoke COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_recomp_files_smoke.py
             $<TARGET_FILE:codrecomp_recomp_files_smoke>)

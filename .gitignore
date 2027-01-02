@@ -65,3 +65,6 @@ android/local.properties
 
 # Entregas para el usuario (capturas, informes), sin trackear
 /entregas/
+
+# Mods de otras personas para probar, sin trackear
+/Mods/

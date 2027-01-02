@@ -284,7 +284,7 @@ typedef struct {
 } recomp_module;
 
 // ---- runtime/guest.c ----
-enum { REG_EAX = 0x0, REG_ECX = 0x4, REG_EDX = 0x8, REG_ESP = 0x10, REG_FS_OFFSET = 0x110 };
+enum { REG_EAX = 0x0, REG_ECX = 0x4, REG_EDX = 0x8, REG_ESP = 0x10, REG_EBP = 0x14, REG_FS_OFFSET = 0x110 };
 #define GUEST_EXIT_PC 0xFFFFFFF0u
 
 void guest_init(void);
@@ -346,6 +346,7 @@ void guest_run(void);
 #endif
 int guest_thunk_call(void);
 uint32_t guest_call(uint32_t fn, int n, const uint32_t *args);
+int guest_cxx_throw(uint32_t args);  /* C++ throw of the original code; 0 = not handled */
 void guest_fatal(const char *fmt, ...);
 
 

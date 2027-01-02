@@ -1212,14 +1212,61 @@ static inline int thunk_pc(uint32_t pc) { return pc >= THUNK_BASE && pc < THUNK_
 // address and `pop` argument bytes (stdcall; 0 for cdecl) popped, PC = the
 // return address. The only path that runs a thunk: guest_run and
 // guest_thunk_call both use it.
+static int cxx_landed;            // the thunk threw: PC and the registers already are those of the catch
+static uint32_t cxx_floor;        // ESP of the innermost guest_call: a throw cannot leave it
 static inline void thunk_invoke(void) {
     thunk_slot *t = &thunks[(PC - THUNK_BASE) / 16];
     uint32_t esp = reg32(REG_ESP), ret = mem32(esp);
     uint64_t sample = profile_begin();
     set_reg32(REG_EAX, t->fn(esp));
     profile_end(4096 + (unsigned)(t - thunks), sample);
+    if (__builtin_expect(cxx_landed, 0)) { cxx_landed = 0; return; }
     set_reg32(REG_ESP, esp + 4 + t->pop);
     PC = ret;
+}
+
+// C++ `throw` of the original code (MSVC 7.1: RaiseException(0xE06D7363) with
+// {magic, object, ThrowInfo}). The engine uses it for script errors: the
+// interpreter catches them, reports them if asked to and goes on with the
+// script. Walks the registrations at fs:[0], finds the try block that covers
+// the frame's state and lands after its catch, as __CxxFrameHandler would.
+// Translated callers return while PC is not their return address, so setting
+// PC unwinds the host stack too. Returns 0, with nothing changed, for
+// anything else: a frame to clean up on the way, a catch with code of its own
+// or one outside the innermost guest_call.
+int guest_cxx_throw(uint32_t args) {
+    enum { MAGIC = 0x19930520 };
+    if (mem32(args) != MAGIC || !mem32(args + 8)) return 0;
+    uint32_t types = mem32(mem32(args + 8) + 12);  // ThrowInfo.pCatchableTypeArray
+    for (uint32_t reg = mem32(TIB); reg != 0xFFFFFFFFu && (!cxx_floor || reg < cxx_floor); reg = mem32(reg)) {
+        uint32_t stub = mem32(reg + 4);            // mov eax, FuncInfo; jmp __CxxFrameHandler
+        if (*G(stub) != 0xB8 || *G(stub + 5) != 0xE9) return 0;
+        uint32_t info = mem32(stub + 1);
+        if (mem32(info) != MAGIC) return 0;
+        int32_t state = (int32_t)mem32(reg + 8);
+        for (uint32_t i = 0, t = mem32(info + 16); i < mem32(info + 12); i++, t += 20) {  // TryBlockMapEntry
+            if (state < (int32_t)mem32(t) || state > (int32_t)mem32(t + 4)) continue;
+            for (uint32_t j = 0, h = mem32(t + 16); j < mem32(t + 12); j++, h += 16) {    // HandlerType
+                uint32_t type = mem32(h + 4), k = 0, n = types ? mem32(types) : 0;
+                while (type && k < n && mem32(mem32(types + 4 + 4 * k) + 4) != type) k++;
+                if (type && k == n) continue;
+                uint32_t code = mem32(h + 12);     // mov eax, continuation; ret
+                if (mem32(h + 8) || *G(code) != 0xB8 || *G(code + 5) != 0xC3) return 0;
+                uint32_t pc = mem32(code + 1), ebp = reg + 12;
+                set_reg32(REG_EBP, ebp);
+                set_reg32(REG_ESP, mem32(reg - 4));
+                // The continuation starts reloading registers (mov r32, [ebp+disp8]).
+                // Only the catch leads there, so the translation lacks those.
+                for (; *G(pc) == 0x8B && (*G(pc + 1) & 0xC7) == 0x45; pc += 3)
+                    set_reg32(4 * ((*G(pc + 1) >> 3) & 7), mem32(ebp + (uint32_t)(int32_t)(int8_t)*G(pc + 2)));
+                wr(G(TIB), 4, reg);
+                PC = pc;
+                return cxx_landed = 1;
+            }
+        }
+        if (state != -1) return 0;                 // destructors to run
+    }
+    return 0;
 }
 
 // fnlevel units (--thunk-calls): run the thunk at PC as guest_run would and
@@ -1351,13 +1398,15 @@ void guest_run(void) {
 }
 
 uint32_t guest_call(uint32_t fn, int n, const uint32_t *args) {
-    uint32_t saved_esp = reg32(REG_ESP), saved_pc = PC, esp = saved_esp;
+    uint32_t saved_esp = reg32(REG_ESP), saved_pc = PC, esp = saved_esp, outer_floor = cxx_floor;
     for (int i = n - 1; i >= 0; i--) { esp -= 4; wr(G(esp), 4, args[i]); }
     esp -= 4;
     wr(G(esp), 4, GUEST_EXIT_PC);
     set_reg32(REG_ESP, esp);
     PC = fn;
+    cxx_floor = saved_esp;
     guest_run();
+    cxx_floor = outer_floor;
     set_reg32(REG_ESP, saved_esp);
     PC = saved_pc;
     return reg32(REG_EAX);

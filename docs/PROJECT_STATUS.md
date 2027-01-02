@@ -22,6 +22,13 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
+## Sin publicar (para la próxima versión)
+
+- **Un error en un guion de misión ya no cierra el juego** (`guest_cxx_throw` en `guest.c`), los dos juegos. El motor lanza una excepción de C++, su intérprete de guiones la captura y sigue; nuestra versión no sabía hacerlo y terminaba en `FATAL RaiseException(e06d7363)`. Afecta sobre todo a los mods; no se sabe si la campaña original llega a provocarlo.
+  - **Comprobado en PC:** prueba nueva `recomp_cxx_throw_smoke`; cinco misiones normales (1.000 fotogramas, los dos juegos) con imagen y audio idénticos. En United Offensive la captura tiene la misma forma, pero no se ha provocado ningún error de guion. Falta el TECNO.
+- **Mod Sandstorm para CoD 1** ([#21](https://github.com/Dr3amyBerry/callofrecomp/issues/21), versión SandStormFinal; 18 `.pk3` y archivos sueltos, sin `.dll`). En PC, con su carpeta en el perfil y `+set fs_game SandStorm +spmap sand1` (`sand2`, `sand3`), las tres misiones entran y aguantan 6.000 fotogramas sin cierres; `sand2` se cerraba al empezar por lo anterior. Nadie las ha jugado enteras. `sandstorm13.pk3` viene dañado de origen y el juego lo ignora.
+  - **Falta en la app:** importar la carpeta de un mod (hoy solo se copian los `.pk3` de `main/` y `uo/`) y elegirlo en el lanzador. Un mod con `.dll` propio no puede funcionar.
+
 ## Versión 0.3.2 (2027-01-02)
 
 - **Comprobado en el TECNO antes de publicar:** los dos juegos entran en partida (`sicily1` 56,3 FPS de media y `stalingrad` 59,8, una pasada corta de cada), partidas y ajustes iguales después. Misma firma que la 0.3.1. Falta una sesión larga.

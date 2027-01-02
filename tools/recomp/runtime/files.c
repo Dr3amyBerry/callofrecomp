@@ -471,6 +471,7 @@ K(GetUserNameA) {
     return n < cap;
 }
 K(RaiseException) {
+    if (A(0) == 0xE06D7363u && A(2) == 3 && guest_cxx_throw(A(3))) return 0;
     guest_fatal("RaiseException(%08x, flags=%08x, count=%u, args=%08x, ret=%08x)",
         A(0), A(1), A(2), A(3), mem32(esp));
     return 0;
