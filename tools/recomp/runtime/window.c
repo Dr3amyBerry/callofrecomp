@@ -410,7 +410,10 @@ static void turn_view(void) {
     memcpy(MEM + GAME_VIEW_ANGLES, angles, sizeof angles);
 }
 
+#include "play_bot.h"
+
 static void pump(void) {
+    bot_frame();
     turn_view();
     SDL_Event e;
     // Leave room for the largest expansion (SDL_TEXTINPUT's 31 characters).

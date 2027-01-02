@@ -24,6 +24,7 @@
 #define gl_mt_smc_set(base, settle) ((void)0)
 #define gl_mt_smc_written(offset, size, note) ((void)0)
 #define gl_mt_smc_copy() ((void *)0)
+#define gl_mt_fixed_start(array) ((void)0)
 #define gl_mt_run(fn, arg) fn(arg)
 #define gl_mt_post(fn, arg) fn(arg)
 #else
@@ -111,8 +112,24 @@ static int smc_sync(void) {
     return smc_base && mem32(SMC_BASE_PTR) == smc_base && mem32(SMC_KIND) == SMC_KIND_CLIENT;
 }
 
+// Geometry of the map. Each shader that the map uses owns one array with all the
+// vertices drawn with it ({st, lightmap st, rgba, xyz}, stride 32) at
+// [shader+0x18c]; [shader+0x188] = 0x19 says it is client memory. Writers in the
+// whole executable (CoD 1 / United Offensive):
+//   allocated  0x4d0a20 / 0x4dbc20, only called by the next one's caller
+//   filled     0x4d0c10 / 0x4dbe10, only called while loading a map (0x4d3590 /
+//              its twin), which calls 0x4db0f0 / 0x4e62e0 (codsp_smc_init) first
+#ifndef SMC_VBO_TEST
+static uint32_t map_array(void) {
+    const uint32_t shader = mem32(GAME_DRAW_SHADER);
+    if (shader < 0x1000u || !guest_committed(shader) || !guest_committed(shader + 0x18fu)) return 0;
+    return mem32(shader + 0x188u) == 0x19u ? mem32(shader + 0x18cu) : 0;
+}
+#endif
+
 void codsp_smc_init(uint8_t *regs, uint8_t *mem) {
     (void)regs; (void)mem;
+    gl_mt_fixed_start(map_array);
     smc_base = 0;
     smc_fill = FILL_NONE;
     if (gl_mt_on) gl_mt_smc_set(0, NULL);

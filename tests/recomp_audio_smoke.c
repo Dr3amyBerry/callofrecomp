@@ -53,6 +53,16 @@ int main(void) {
     for (int i = 0; i < 8; i++) if (fabsf(out[i] - 0.5f) > 0.001f) return 3;
     audio_mix(out, 1, 22050);
     if (invoke("_AIL_sample_status@4", 1, args) != 2) return 4;
+    // Like Miles, it plays from the game's memory: nothing is copied, and giving
+    // the handle another sound or none leaves that memory alone.
+    invoke("_AIL_start_sample@4", 1, args);
+    wr(G(pcm + 4), 2, (uint16_t)-16384);
+    audio_mix(out, 4, 22050);
+    if (fabsf(out[2] - 0.5f) > 0.001f || fabsf(out[4] + 0.5f) > 0.001f) return 48;
+    wr(G(pcm + 4), 2, 16384);
+    args[1] = pcm; args[2] = 8;
+    invoke("_AIL_set_sample_address@12", 3, args);
+    if (mem32(pcm) != 0x40004000u || mem32(pcm + 4) != 0x40004000u) return 49;
     // A looping sample remains active; stopping it must produce silence.
     args[1] = 0;
     invoke("_AIL_set_sample_loop_count@8", 2, args);

@@ -100,6 +100,8 @@ static int recorded;
 #define DATA 0x200000u
 #define INDEX 0x600000u
 #define CACHE 0x800000u
+#define MAP 0xA00000u                  // geometry that only changes with the map
+#define MAP_VERTICES 60000u
 static uint32_t seed;
 static uint32_t rnd(uint32_t n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; }
 static uint32_t gl(int fn, int n, ...) {
@@ -115,12 +117,17 @@ static void scribble(uint32_t at_, uint32_t n) { for (uint32_t i = 0; i < n; i +
 static void out(void *arg) { here(); mix(77); mix((uint64_t)(uintptr_t)arg); frames_out++; }
 static void cache_put(uint32_t offset, uint32_t n) { scribble(CACHE + offset, n); if (recorded) gl_mt_smc_written(offset, n, NULL); }
 
+static uint32_t map_base;              // of the draw being made, 0 = not the map
+static uint32_t map_now(void) { return map_base; }
+static void new_map(void) { if (recorded) gl_mt_fixed_start(map_now); scribble(MAP, 32 * MAP_VERTICES); }
+
 static uint64_t program(uint32_t s, int rounds) {
     seed = s; hash = 1469598103934665603ull;
     memset(ga, 0, sizeof ga); gunit = 0;
     uint64_t returned = 0;
     scribble(DATA, 0x300000); scribble(CACHE, GL_MT_SMC_BYTES);
     if (recorded) { gl_mt_smc_set(CACHE, NULL); cache_put(0, GL_MT_SMC_BYTES); } else cache_put(0, GL_MT_SMC_BYTES);
+    new_map();
     for (int c = 0; c < 3; c++) gl(DISABLE, 1, 0x8074u + (uint32_t)c);
     for (uint32_t u = 0; u < 8; u++) { gl(UNIT, 1, 0x84C0u + u); gl(DISABLE, 1, 0x8078u); }
     gl(UNIT, 1, 0x84C0u);
@@ -146,16 +153,19 @@ static uint64_t program(uint32_t s, int rounds) {
             if (leave) watch(NULL, &e);
         }
         else if (k < 36) { const uint32_t u = rnd(3); gl(UNIT, 1, 0x84C0u + u); gl(rnd(2) ? ENABLE : DISABLE, 1, 0x8078u); }
+        else if (k == 36 && rnd(20) == 0) new_map();
         else if (k < 38) gl(rnd(2) ? ENABLE : DISABLE, 1, 0x8074u + 1 + rnd(2));
         else {   // set arrays and draw
             const uint32_t verts = 1 + rnd(rnd(20) ? 300 : 4000), base = DATA + 0x10000u + 16 * rnd(1000);
-            const int cache = rnd(4) == 0, soa = rnd(3) == 0;
-            const uint32_t st = 40, p = cache ? CACHE + 40 * rnd(500) : base;
+            const int cache = rnd(4) == 0, map = !cache && rnd(3) == 0, soa = !map && rnd(3) == 0;
+            map_base = map ? MAP + 32 * rnd(MAP_VERTICES - 4000u) : 0;
+            const uint32_t st = map ? 32 : 40, p = cache ? CACHE + 40 * rnd(500) : map ? map_base : base;
             gl(ENABLE, 1, 0x8074u);
             gl(VPTR, 4, 3u, 0x1406u, soa && !cache ? 16u : st, p + (soa ? 0 : 12u));
             gl(NPTR, 3, 0x1406u, st, p + (soa && !cache ? 0x40000u : 0u));
-            gl(CPTR, 4, 4u, 0x1401u, soa && !cache ? 0u : st, p + (soa && !cache ? 0x90000u : 24u));
-            for (uint32_t u = 0; u < 3; u++) { gl(UNIT, 1, 0x84C0u + u); gl(TPTR, 4, 2u, 0x1406u, st, p + 28 + (u == 1 ? 4 : 0)); }
+            if (map && rnd(4) == 0) gl(CPTR, 4, 4u, 0x1401u, 40u, base);  // one array that is not the map's
+            else gl(CPTR, 4, 4u, 0x1401u, soa && !cache ? 0u : st, p + (soa && !cache ? 0x90000u : 24u));
+            for (uint32_t u = 0; u < 3; u++) { gl(UNIT, 1, 0x84C0u + u); gl(TPTR, 4, 2u, 0x1406u, st, p + (map ? 24u : 28u + (u == 1 ? 4 : 0))); }
             if (rnd(2)) gl(UNIT, 1, 0x84C0u);
             const uint32_t n = 3 * (1 + rnd(200)), kind = rnd(5), first = rnd(verts), wide = rnd(2);
             for (uint32_t i = 0; i < n; i++) {

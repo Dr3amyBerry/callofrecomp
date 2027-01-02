@@ -50,6 +50,7 @@ typedef struct {
     int is_stream;
     int kind;        // of pcm
     uint32_t skip;   // bytes before the first frame in pcm (a WAV stream keeps its file)
+    int borrowed;    // pcm is the game's own memory: never freed
 } sample;
 static sample samples[SAMPLE_MAX];
 static SDL_AudioDeviceID device;
@@ -109,13 +110,14 @@ static int guest_range(uint32_t address, uint32_t size) {
 }
 static void stream_load_cancel(sample *s);
 static void stream_loads_finish(void);
+static void drop_pcm(sample *s) { if (!s->borrowed) free(s->pcm); s->pcm = NULL; s->borrowed = 0; }
 static void clear_pcm(sample *s) {
     if (s->load) stream_load_cancel(s);
     if (s->stream) { mp3dec_ex_close(s->stream); free(s->stream); s->stream = NULL; }
     free(s->compressed); s->compressed = NULL;
     s->decoded_frames = 0; s->stream_frame = 0;
     s->is_stream = 0;
-    free(s->pcm); s->pcm = NULL; s->kind = PCM_F32; s->skip = 0;
+    drop_pcm(s); s->kind = PCM_F32; s->skip = 0;
     for (int i = 0; i < 2; i++) { free(s->buffers[i].pcm); s->buffers[i] = (pcm_buffer){0}; }
     s->frames = 0; s->cursor = 0; s->playing = 0;
     s->buffered = 0; s->active_buffer = 0; s->eof = 0;
@@ -626,7 +628,8 @@ K(init) {
     unlock(); return 0;
 }
 K(type) { lock(); sample *s = lookup(A(0)); if (s) s->format = (int)A(1); unlock(); return 0; }
-static int set_pcm(sample *s, uint32_t data, uint32_t bytes) {
+extern int guest_heap_holds(uint32_t address, uint32_t size);  // guest.c
+static int set_pcm(sample *s, uint32_t data, uint32_t bytes, int borrow) {
     clear_pcm(s);
     if (!guest_range(data, bytes) || (s->format & 4)) { error("unsupported or invalid PCM sample"); return 0; }
     uint32_t channels = (s->format & 2) ? 2 : 1, width = (s->format & 1) ? 2 : 1;
@@ -634,19 +637,24 @@ static int set_pcm(sample *s, uint32_t data, uint32_t bytes) {
     if (bytes % (channels * width) || (uint64_t)frames * 2 * sizeof(float) > AUDIO_LIMIT) {
         error("invalid or oversized PCM sample"); return 0;
     }
-    /* The frames as the game gave them (a copy: the guest may reuse its
-     * buffer); the mixer converts each frame to float exactly as a converted
-     * copy would hold it. Sounds are loaded while the game thread waits, often
-     * in the middle of gameplay: this is one memcpy instead of a conversion
-     * to float stereo (4 or 8 times the bytes). */
-    void *pcm = malloc(bytes ? bytes : 1);
-    if (!pcm) return 0;
-    memcpy(pcm, G(data), bytes);
+    /* The frames as the game gave them; the mixer converts each one to float
+     * exactly as a converted copy would hold it. A whole sound is played from
+     * the game's memory, as Miles does: the game keeps it there while it plays,
+     * and copying it at every shot cost 4 % of the game thread in a fight. Only
+     * the guest heap, whose pages always stay readable; the rest is copied. */
+    void *pcm;
+    if (borrow && guest_heap_holds(data, bytes)) {
+        pcm = G(data); s->borrowed = 1;
+    } else {
+        pcm = malloc(bytes ? bytes : 1);
+        if (!pcm) return 0;
+        memcpy(pcm, G(data), bytes);
+    }
     s->kind = width == 2 ? (channels == 2 ? PCM_S16_STEREO : PCM_S16_MONO) : (channels == 2 ? PCM_U8_STEREO : PCM_U8_MONO);
     s->pcm = pcm; s->frames = frames;
     return 1;
 }
-K(address) { lock(); sample *s = lookup(A(0)); uint32_t ok = s ? set_pcm(s, A(1), A(2)) : 0; unlock(); return ok; }
+K(address) { lock(); sample *s = lookup(A(0)); uint32_t ok = s ? set_pcm(s, A(1), A(2), 1) : 0; unlock(); return ok; }
 K(set_rate) { lock(); sample *s = lookup(A(0)); if (s && A(1) && A(1) <= 384000) s->rate = A(1); unlock(); return 0; }
 K(rate) { lock(); sample *s = lookup(A(0)); uint32_t v = s ? s->rate : 0; unlock(); return v; }
 static float clamp01(float v) { return !isfinite(v) || v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -732,7 +740,7 @@ K(info) {
                 && mem32(p + 12) <= 384000 && (mem32(p + 16) == 8 || mem32(p + 16) == 16)
                 && (mem32(p + 20) == 1 || mem32(p + 20) == 2)) {
             s->format = (mem32(p + 16) == 16) + (mem32(p + 20) == 2 ? 2 : 0);
-            s->rate = mem32(p + 12); result = set_pcm(s, mem32(p + 4), mem32(p + 8));
+            s->rate = mem32(p + 12); result = set_pcm(s, mem32(p + 4), mem32(p + 8), 1);
         } else error("unsupported or invalid sample metadata");
     }
     unlock(); return result;
@@ -785,8 +793,8 @@ K(load_buffer) {
         if (!A(3)) { s->eof = 1; s->buffers[slot].state = 0; result = 1; }
         else {
             sample copy = {.format = s->format};
-            if (set_pcm(&copy, A(2), A(3))) {
-                if (!s->buffered) { free(s->pcm); s->pcm = NULL; s->frames = 0; s->cursor = 0; s->buffered = 1; s->active_buffer = (int)slot; }
+            if (set_pcm(&copy, A(2), A(3), 0)) {
+                if (!s->buffered) { drop_pcm(s); s->frames = 0; s->cursor = 0; s->buffered = 1; s->active_buffer = (int)slot; }
                 pcm_buffer *b = &s->buffers[slot]; free(b->pcm);
                 *b = (pcm_buffer){copy.pcm, copy.frames, 2, copy.kind};
                 if (s->buffers[s->active_buffer].state != 2) { s->active_buffer = (int)slot; s->cursor = 0; }

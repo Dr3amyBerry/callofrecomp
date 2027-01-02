@@ -28,5 +28,9 @@ void gl_mt_smc_set(uint32_t guest_base, void (*settle)(void));  // 0 = none
 void gl_mt_smc_written(uint32_t offset, uint32_t size, void (*note)(const void *, size_t));
 void *gl_mt_smc_copy(void);
 
+// Geometry of the map: array() gives the base of the interleaved 32-byte vertices of the
+// draw being recorded when they cannot change until the next gl_mt_fixed_start, else 0.
+void gl_mt_fixed_start(uint32_t (*array)(void));
+
 typedef struct { uint64_t cpu_ns; unsigned calls, syncs, draws; uint64_t bytes, wait_ns, max_queue; } gl_mt_stats;
 void gl_mt_take_stats(gl_mt_stats *out);  // totals since the previous call; the counters are reset

@@ -16,7 +16,7 @@ El hilo del juego graba sus llamadas a OpenGL y copia los datos que usan. Otro h
 | sin definir o `0` | apagado: las mismas llamadas directas de siempre |
 | `1` | hilo de OpenGL |
 | `2` | diagnóstico: graba, pero ejecuta en el hilo del juego (aísla fallos de grabación de fallos de concurrencia) |
-| `3` | diagnóstico, muy lento: como `1` y compara la copia de la caché de modelos estáticos en cada dibujo que la usa; imprime `static cache copy checked=N bad=N` |
+| `3` | diagnóstico, muy lento: como `1` y compara la copia de la caché de modelos estáticos en cada dibujo que la usa; imprime `static cache copy checked=N bad=N`; hace lo mismo con la geometría del mapa (`map geometry copy checked=N bad=N`) |
 
 El registro dice `gl thread: on` al arrancar. Con `profile/frame_stats` sale además una línea `gl thread: cpu= wait= calls/f= draws/f= waits/f= copied_KB/f= queue_KB=`.
 
@@ -60,6 +60,7 @@ Una función que no esté en la tabla espera: es siempre correcto, solo más len
 
 - Presentar un frame: puede quedar como mucho uno en cola. La entrada puede verse hasta un frame más tarde.
 - Caché de modelos estáticos: los dibujos leen una copia privada que se actualiza en el orden de la cola. El espejo VBO de gl4es sigue esa copia.
+- Geometría del mapa: se escribe al cargar y no cambia hasta el mapa siguiente. Cada bloque de 4 KiB se copia la primera vez que un dibujo lo usa a una ventana fija tras el espejo (96 MB reservados, memoria solo para lo usado); los dibujos siguientes solo apuntan ahí. `codsp_smc_init`, que el juego llama al empezar a cargar un mapa, vacía la cola y olvida los bloques. `LIBGL_CR_MAP=0` en `gl_env` vuelve a copiar en cada dibujo. En `ponyri-1` lo copiado baja de 3,1–3,4 MB a 0,9 MB por fotograma.
 - Segundo plano en Android: SDL guarda y restaura el contexto en el hilo del juego. Al salir, el contexto vuelve a ese hilo; en el primer frame tras regresar, pasa otra vez al hilo de OpenGL.
 - Si el segundo hilo no puede tomar el contexto, el juego sigue en un solo hilo.
 

@@ -24,6 +24,13 @@ Actualizado: 2026-12-25.
 
 ## Sin publicar (para la próxima versión)
 
+- **Menos trabajo por fotograma en combates al aire libre.** Medido en la partida del usuario (United Offensive, `ponyri-1`), con el bot en la misma ruta y en modo dios, 48 s por pasada, antes/después/después/antes: ciclos del hilo del juego por fotograma 24,6 y 26,7 M → 22,4 y 23,5 M (≈ −11 %); CPU 15,6 y 16,8 → 13,9 y 14,3 ms; FPS medios 56,6 y 54,5 → 57,6 y 59,4. Son dos pasadas de cada y la IA no repite el combate igual; el peor segundo sigue en 44–55 FPS. Cambios:
+  - la geometría del mapa se copia una vez para el hilo de OpenGL, no en cada dibujo ([MULTITHREADING.md](guides/MULTITHREADING.md));
+  - los sonidos enteros se reproducen desde la memoria del juego, sin copiarlos en cada disparo ([AUDIO_BRIDGE.md](guides/AUDIO_BRIDGE.md));
+  - el recorrido de índices de cada dibujo usa NEON.
+  - **Comprobado en el TECNO** (2027-01-01): 80.000 dibujos comparados byte a byte en United Offensive y 20.000 en CoD 1 (Stalingrado y, sin cerrar, Brecourt), sin diferencias; imagen correcta en los dos. **Falta** el sonido de oído y una sesión larga.
+  - **Lo siguiente en esa escena:** las pruebas de colisión y de línea de visión del juego (0x41xxxx), ≈ 15 % del hilo.
+- **Bot de medición** (`play_bot.h`): camina, mira y dispara siguiendo un archivo de órdenes; no existe en el juego normal ([ANALYSIS_TOOLS.md](guides/ANALYSIS_TOOLS.md)).
 - **#20, United Offensive en inglés se quedaba en «Cargando la misión…»** en la misión del bombardero y en la siguiente, con el juego funcionando debajo (0.2.8 a 0.3.1). Es la única misión que cambia `g_speed`, y en inglés y alemán el juego lo anuncia con «Server: g_speed changed to…», que la app tomaba por el inicio de la carga de un mapa. En español dice «Servidor:», por eso no se vio antes. Arreglado en `loading_status.h`; reproducido en el PC y en el TECNO (2027-01-01) con los textos en inglés: sin el arreglo la pantalla no se va en más de un minuto; con él se juegan el bombardero y el puente.
 - **#18, apuntar con el giroscopio del teléfono**, en los dos juegos y apagado por defecto: siempre o solo al apuntar con la mira, sensibilidad de 0,25x a 8x (2x por defecto; a 1x la vista gira los mismos grados que el teléfono), invertir horizontal y vertical, y botón «Calibrar». Se suma al táctil y al mando; no mueve nada en menús, cargas ni ajustes.
   - `GyroMotion.java` interpreta el sensor con tres ideas de [GamepadMotionHelpers](https://github.com/JibbSmart/GamepadMotionHelpers) (MIT): aprende el error del sensor cuando el teléfono está quieto, sigue la gravedad y con ella corrige que el teléfono esté algo torcido (subir salía en diagonal).

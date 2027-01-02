@@ -18,6 +18,9 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #ifndef _WIN32
 #include <time.h>
 #endif
@@ -31,6 +34,9 @@ int gl_mt_on;
 #define RING_BYTES (16u << 20)
 #define MIRROR (ARENA + RING_BYTES)
 #define MAX_RECORD (RING_BYTES / 4)
+#define FIXED (MIRROR + 0x200000u)   // copy of the map's geometry: see fixed_range()
+#define FIXED_BYTES (96u << 20)
+#define FIXED_STRIDE 32u
 
 enum { OP_SKIP, OP_CALL, OP_DRAW, OP_HOST, OP_COPY, OP_DATA };
 enum { K_SYNC, K_VALUE, K_BYTES, K_PNAME, K_ARRAY, K_CLIENT_STATE, K_CLIENT_UNIT, K_DRAW_ELEMENTS,
@@ -373,6 +379,51 @@ static int span_ok(uint32_t addr, uint32_t size) {
     return addr >= 0x1000u && size && addr <= UINT32_MAX - size && guest_committed(addr) && guest_committed(addr + size - 1);
 }
 
+// The geometry of the map: written while it loads, never again until the next map,
+// and three quarters of what the draws of an open scene would copy every frame.
+// Its first use copies each 4 KiB block to the same place of a window the GL
+// thread reads; later draws only point there. A block is written before any
+// recorded draw can name it, and gl_mt_fixed_start empties the queue before the
+// blocks are forgotten, so neither thread ever sees a block change.
+static uint32_t (*fixed_array)(void);    // base of the draw's array if it is map geometry, else 0
+static uint32_t fixed_from;              // guest address at FIXED, 0 = not chosen yet
+static uint8_t fixed_have[FIXED_BYTES >> 12], fixed_memory[FIXED_BYTES >> 20];
+
+static int fixed_range(uint32_t first, uint32_t bytes) {
+    if (!span_ok(first, bytes)) return 0;
+    if (!fixed_from) fixed_from = first > FIXED_BYTES / 2 + (1u << 20) ? (first - FIXED_BYTES / 2) & ~0xFFFFFu : 1u << 20;
+    if (first < fixed_from || (uint64_t)(first - fixed_from) + bytes > FIXED_BYTES) return 0;
+    const uint32_t end = (first - fixed_from + bytes - 1) >> 12;
+    for (uint32_t b = (first - fixed_from) >> 12; b <= end; b++) {
+        if (fixed_have[b]) continue;
+        if (!fixed_memory[b >> 8]) { guest_commit(FIXED + (b >> 8 << 20), 1u << 20); fixed_memory[b >> 8] = 1; }
+        memcpy(at(FIXED + (b << 12)), G(fixed_from + (b << 12)), 4096);
+        fixed_have[b] = 1;
+    }
+    return 1;
+}
+
+// Lowest and highest of `count` 16-bit indices: an open scene draws 100,000 of them.
+static void index_limits(const uint8_t *p, uint32_t count, uint32_t *lo, uint32_t *hi) {
+    uint16_t l = UINT16_MAX, h = 0;
+    uint32_t i = 0;
+#ifdef __ARM_NEON
+    if (count >= 16) {
+        uint16x8_t a = vdupq_n_u16(UINT16_MAX), b = vdupq_n_u16(0), c = a, d = b;
+        for (; i + 16 <= count; i += 16) {
+            const uint16x8_t v = vreinterpretq_u16_u8(vld1q_u8(p + 2 * i)), w = vreinterpretq_u16_u8(vld1q_u8(p + 2 * i + 16));
+            a = vminq_u16(a, v); b = vmaxq_u16(b, v);
+            c = vminq_u16(c, w); d = vmaxq_u16(d, w);
+        }
+        l = vminvq_u16(vminq_u16(a, c));
+        h = vmaxvq_u16(vmaxq_u16(b, d));
+    }
+#endif
+    for (; i < count; i++) { uint16_t v; memcpy(&v, p + 2 * i, 2); l = v < l ? v : l; h = v > h ? v : h; }
+    *lo = l;
+    *hi = h;
+}
+
 static int draw(int slot, uint32_t esp) {
     const int kind = calls[slot].kind;
     const uint32_t count = ARG(esp, kind == K_DRAW_RANGE ? 3 : kind == K_DRAW_ARRAYS ? 2 : 1);
@@ -391,9 +442,7 @@ static int draw(int slot, uint32_t esp) {
         hi = 0;
         const uint8_t *p = G(index_ptr);
         if (type == 0x1403) {
-            uint16_t l = UINT16_MAX, h = 0;
-            for (uint32_t i = 0; i < count; i++) { uint16_t v; memcpy(&v, p + 2 * i, 2); l = v < l ? v : l; h = v > h ? v : h; }
-            lo = l; hi = h;
+            index_limits(p, count, &lo, &hi);
         } else if (type == 0x1405) {
             for (uint32_t i = 0; i < count; i++) { uint32_t v; memcpy(&v, p + 4 * i, 4); lo = v < lo ? v : lo; hi = v > hi ? v : hi; }
         } else {
@@ -410,6 +459,8 @@ static int draw(int slot, uint32_t esp) {
     struct { uint32_t from, bytes, stride, at, limit; } group[11];
     struct { uint8_t array, group; uint32_t offset; } use[11];
     int groups = 0, used = 0, cached = 0;
+    const uint32_t map = fixed_array ? fixed_array() : 0;
+    int map_ready = -1;              // the range of this draw is in the window (-1 = not looked yet)
     uint64_t data = 0;
     for (int i = 0; i < 11; i++) {
         const client_array *a = arrays + i;
@@ -425,6 +476,15 @@ static int draw(int slot, uint32_t esp) {
                 cached = 1;
                 use[used].group = 255;
                 use[used++].offset = a->ptr - smc_base;
+                continue;
+            }
+        }
+        if (map && stride == FIXED_STRIDE && a->ptr - map < FIXED_STRIDE && a->ptr - map + elem <= FIXED_STRIDE && hi < 1u << 20) {
+            if (map_ready < 0) map_ready = map <= UINT32_MAX - FIXED_STRIDE * (hi + 1) &&
+                fixed_range(map + FIXED_STRIDE * lo, FIXED_STRIDE * (hi - lo + 1));
+            if (map_ready) {
+                use[used].group = 254;
+                use[used++].offset = a->ptr - fixed_from;
                 continue;
             }
         }
@@ -478,7 +538,7 @@ static int draw(int slot, uint32_t esp) {
         }
         const uint32_t set_at = payload + (uint32_t)n * (uint32_t)sizeof s;
         memcpy(at(set_at), &s, sizeof s);
-        fill_frame(set_at + 8, i, a, (use[n].group == 255 ? MIRROR : group[use[n].group].at) + use[n].offset);
+        fill_frame(set_at + 8, i, a, (use[n].group == 255 ? MIRROR : use[n].group == 254 ? FIXED : group[use[n].group].at) + use[n].offset);
         a->stale = 1;
     }
     const uint32_t frame = payload + (uint32_t)used * (uint32_t)sizeof(array_set);
@@ -489,6 +549,11 @@ static int draw(int slot, uint32_t esp) {
     }
     stats.draws++;
     stats.bytes += data + index_bytes;
+    if (gl_mt_wanted() == 3 && map_ready == 1) {  // diagnostic: has the map's geometry changed since it was copied?
+        static unsigned checked, bad;
+        bad += memcmp(at(FIXED + (map - fixed_from) + FIXED_STRIDE * lo), G(map + FIXED_STRIDE * lo), FIXED_STRIDE * (hi - lo + 1)) != 0;
+        if (++checked % 20000 == 0) printf("gl thread: map geometry copy checked=%u bad=%u\n", checked, bad);
+    }
     if (gl_mt_wanted() == 3 && cached) {  // diagnostic: is the copy of the static cache exact?
         static unsigned checked, bad;
         publish(1);
@@ -724,6 +789,19 @@ void gl_mt_smc_written(uint32_t offset, uint32_t size, void (*note)(const void *
         offset += n;
         size -= n;
     }
+}
+
+// A map starts to load: forget the previous one.
+void gl_mt_fixed_start(uint32_t (*array)(void)) {
+    if (!gl_mt_on) return;
+    if (fixed_from) {
+        publish(1);
+        wait_for(wpos);
+        memset(fixed_have, 0, sizeof fixed_have);
+        fixed_from = 0;
+    }
+    const char *v = getenv("LIBGL_CR_MAP");  // profile/gl_env: 0 = copy with each draw, as before
+    fixed_array = v && *v == '0' ? NULL : array;
 }
 
 // ------------------------------------------------------------ statistics

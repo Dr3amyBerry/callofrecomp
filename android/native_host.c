@@ -176,6 +176,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
         if (access(force, F_OK) == 0) setenv("CODRECOMP_FORCE_CHEATS", "1", 1);
         else unsetenv("CODRECOMP_FORCE_CHEATS");
     }
+    snprintf(frame_stats, sizeof frame_stats, "%s/bot", argv[2]);  /* runtime/play_bot.h */
+    if (access(frame_stats, F_OK) == 0) setenv("CODRECOMP_BOT", frame_stats, 1);
+    else unsetenv("CODRECOMP_BOT");
     snprintf(frame_stats, sizeof frame_stats, "%s/cpu_stats", argv[2]);
     if (access(frame_stats, F_OK) == 0) setenv("CODRECOMP_CPU_STATS", "1", 1);
     else unsetenv("CODRECOMP_CPU_STATS");

@@ -1,0 +1,16 @@
+# Ponyri, save ponyri-1: the road to the station and the fight around the tanks
+wait 1000
+tap 64
+wait 300
+go -3008 -7454
+go -2300 -7000
+mark
+shoot 1
+face 75
+wait 4000
+turn 360 6000
+go -2200 -6500
+face 78
+wait 8000
+go -2300 -7000
+loop

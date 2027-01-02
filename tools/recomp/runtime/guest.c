@@ -261,6 +261,10 @@ static uint32_t heap_alloc(uint32_t size, uint32_t keep) {
     return p;
 }
 uint32_t guest_heap_alloc(uint32_t size) { return heap_alloc(size, 0); }
+/* Inside the heap as used so far: its pages are never taken back. */
+int guest_heap_holds(uint32_t address, uint32_t size) {
+    return address >= HEAP_BASE && address <= heap_top && size <= heap_top - address;
+}
 int guest_heap_free(uint32_t address) {
     heap_block **live = &heap_live[heap_hash(address)];
     while (*live && (*live)->base + 16 != address) live = &(*live)->next;

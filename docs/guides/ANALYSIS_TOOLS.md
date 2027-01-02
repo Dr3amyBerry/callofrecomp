@@ -420,3 +420,12 @@ original game resources.
 ## Informes de FPS de un teléfono Android real (2026-10-14)
 
 La herramienta tools/recomp/analyze_frame_stats.py analiza dos registros privados opt-in de frame stats y compara medianas de ventanas de aproximadamente un segundo, sin confundirlas con percentiles de frames. El perfil físico vigente del TECNO y su lectura están en [ROADMAP](../ROADMAP.md).
+
+## Bot para repetir una ruta (2027-01-01)
+
+Para comparar dos APK en la misma zona sin tocar el teléfono. Si existe `files/profile/bot` (CoD 1) o `files/profile-uo/bot` (United Offensive), el personaje sigue sus órdenes, una por línea; si el archivo cambia con el juego abierto, empieza de nuevo. Órdenes en la cabecera de [play_bot.h](../../tools/recomp/runtime/play_bot.h); ruta de ejemplo para la partida `ponyri-1`: [bot_ponyri.txt](../../tools/recomp/diagnostics/bot_ponyri.txt).
+
+- Modo dios: archivo `force_cheats` en la misma carpeta y la orden `tap 64` (F7).
+- El registro dice cada segundo `bot: order=N at=x,y,z yaw=` y avisa con `bot: stuck` si no avanza.
+- Guardar antes las partidas y la configuración: el juego autoguarda durante la ruta. Al terminar, restaurarlas y borrar `bot` y `force_cheats`.
+- La IA no repite el combate igual: hacen falta varias pasadas alternas.

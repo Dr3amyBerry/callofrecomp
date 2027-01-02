@@ -16,6 +16,9 @@
 #define GAME_VIEW_MAX_SPEED 0x04837350u   /* pitch, yaw: degrees/s allowed (float), 0 = free */
 #define GAME_PLAYER_FLAGS 0x0482e0a0u     /* 0x4000: the game holds the view */
 #define GAME_PLAYER_MOUNTED 0x0482e108u   /* entity flags, with the bits of a mounted gun */
+#define GAME_PLAYER_TIME 0x0482e094u /* player state (snapshot): its clock */
+#define GAME_PLAYER_ORIGIN 0x0482e0a8u
+#define GAME_PLAYER_DELTA_ANGLES 0x0482e0e0u
 #define GAME_MOUNTED_BITS 0x6000u
 #define GAME_REFDEF_FOV_X 0x30275ec0u     /* cg.refdef.fov_x, fov_y (float, degrees; cgame) */
 #define GAME_CG_WEAPON 0x30275df0u        /* weapon definition in use (pointer; cgame) */
@@ -27,6 +30,7 @@
 #define GAME_SMC_KIND 0x047bcbbcu
 #define GAME_SMC_TABLE 0x026e1940u
 #define GAME_SMC_CALLER_RET 0x004ffa52u
+#define GAME_DRAW_SHADER 0x04699830u      /* shader being drawn; its map vertices: runtime/smc_vbo.c */
 #else
 #define GAME_VID_WIDTH 0x015347c4u
 #define GAME_VID_HEIGHT 0x015347c8u
@@ -37,6 +41,9 @@
 #define GAME_VIEW_MAX_SPEED 0x0142f2e8u
 #define GAME_PLAYER_FLAGS 0x01426e80u
 #define GAME_PLAYER_MOUNTED 0x01426ee4u
+#define GAME_PLAYER_TIME 0x01426e74u
+#define GAME_PLAYER_ORIGIN 0x01426e88u
+#define GAME_PLAYER_DELTA_ANGLES 0x01426ec0u
 #define GAME_MOUNTED_BITS 0xc000u
 #define GAME_REFDEF_FOV_X 0x30125734u
 #define GAME_CG_WEAPON 0x30125668u
@@ -48,5 +55,6 @@
 #define GAME_SMC_KIND 0x01549558u
 #define GAME_SMC_TABLE 0x011bec28u
 #define GAME_SMC_CALLER_RET 0x004fa872u
+#define GAME_DRAW_SHADER 0x017f0c70u
 #endif
 #endif

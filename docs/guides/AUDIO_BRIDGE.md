@@ -28,7 +28,11 @@ Guest callbacks and guest pointers must never execute on the audio thread.
 3. Positional attenuation/panning and effects, shutdown/restart, decoder and
    resource limits. Exercise menu, campaign map and sustained gameplay.
 
-The audio callback mixes host-owned PCM only. Guest entry points execute on the
+The audio callback mixes host-owned PCM, and whole samples straight from the
+guest heap: like Miles, `AIL_set_sample_address` and `AIL_set_sample_info` do not
+copy, because the game keeps a sound in memory while it plays. Copying it at every
+shot cost 4 % of the game thread in a fight. Double buffers and memory outside the
+guest heap are still copied. Guest entry points execute on the
 engine thread. SDL's device lock serializes changes with the callback. Unsupported
 codecs fail explicitly; they must not silently report successful playback.
 
