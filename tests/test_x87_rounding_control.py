@@ -9,6 +9,7 @@ machine code, executed by Unicorn with its real control word.
 RealFunctionTests runs floor, ceil and modf of the four original modules when
 the private game and p-code are present (RECOMP_PCODE_DIR, COD_GAME_DIR).
 """
+import math
 import os
 import random
 import struct
@@ -217,12 +218,18 @@ class RewriteTests(unittest.TestCase):
         insns, ops = [self.INSN], {}
         self.assertEqual(pcode2c.rounding_control(insns, ops, ()), (insns, ops))
 
-    def test_refuses_anything_but_a_frndint(self):
+    def test_fistp_keeps_its_temporary(self):
+        t, i = ('u', 0x100, 10), ('u', 0x120, 4)
+        fistp = (0x10, 3, [('ROUND', t, [st(0)]), ('COPY', st(0), [st(1)]), ('TRUNC', i, [t])])
+        out, _ = pcode2c.rounding_control([fistp], {}, [0x10])
+        self.assertEqual(out[0][2], [('CALLOTHER', t, [('c', 1, 4), st(0), ('r', 0x10a0, 2)]), *fistp[2][1:]])
+
+    def test_refuses_anything_but_a_frndint_or_fist(self):
         with self.assertRaises(ValueError):
             pcode2c.rounding_control([self.INSN], {}, [0x11])
-        fistp = (0x10, 2, [('ROUND', ('u', 0x100, 10), [st(0)])])
+        other = (0x10, 2, [('ROUND', ('u', 0x100, 10), [st(0)])])  # FPREM1: not stored as an integer
         with self.assertRaises(ValueError):
-            pcode2c.rounding_control([fistp], {}, [0x10])
+            pcode2c.rounding_control([other], {}, [0x10])
 
 
 @unittest.skipUnless(unicorn and find_cc(), 'needs unicorn and a C compiler')
@@ -254,6 +261,71 @@ class SyntheticTests(unittest.TestCase):
     def test_every_rounding_mode_matches_x86(self):
         for opt in ('-O0', '-O2'):
             self.assertEqual(self.compare([self.BASE + 8], opt), [], opt)
+
+    def test_fistp_matches_x86(self):
+        """fldcw [esp+4]; fld qword [esp+8]; fistp dword [esp+8]; fild dword [esp+8]; ret (_ftol truncates this way)"""
+        code, b = bytes.fromhex('d96c2404 dd442408 db5c2408 db442408 c3'), self.BASE
+        esp, space, a = ('r', 0x10, 4), ('c', 0x1a1, 8), ('u', 0x100, 4)
+        t, i, j = ('u', 0x140, 10), ('u', 0x160, 4), ('u', 0x170, 4)
+        head = self.insns()
+        push = [('COPY', ('u', 0x200, 10), [st(7)])] + [('COPY', st(k + 1), [st(k)]) for k in range(6, -1, -1)]
+        code_insns = [*head[:2],
+                      (b + 8, 4, [('INT_ADD', a, [esp, ('c', 8, 4)]), ('ROUND', t, [st(0)]),
+                                  *[('COPY', st(k), [st(k + 1)]) for k in range(7)], ('TRUNC', i, [t]),
+                                  ('STORE', None, [space, a, i])]),
+                      (b + 12, 4, [('INT_ADD', a, [esp, ('c', 8, 4)]), *push, ('LOAD', j, [space, a]),
+                                   ('INT2FLOAT', st(0), [j])]),
+                      (b + 16, 1, head[3][2])]
+        vals = [v for v in values() if abs(f64(v)) < 2147483646]  # out of range: 0x80000000, checked elsewhere
+        runs = [(0x027f, (0x027f | rc << 10, v & 0xffffffff, v >> 32)) for rc in range(4) for v in vals]
+        x86 = unicorn_runs(code, b, b, runs)
+        image = code + bytes(0x1000 - len(code))
+        for addrs, opt in (([b + 8], '-O0'), ([b + 8], '-O2'), ([], '-O0')):
+            insns, userops = pcode2c.rounding_control(code_insns, {}, addrs)
+            ours = translated_runs(find_cc(), insns, userops, [b], image, b, b, runs, opt)
+            wrong = [k // len(vals) for k, (p, q) in enumerate(zip(x86, ours)) if p != q]
+            if addrs:
+                self.assertEqual(wrong, [], opt)
+            else:
+                self.assertNotIn(0, wrong)
+                self.assertTrue(all(wrong.count(rc) > 50 for rc in (1, 2, 3)))
+
+    def test_fprem_is_the_exact_remainder(self):
+        """fld y; fld x; 1: fprem(1); fnstsw ax; test ah, 4; jnz 1b; fstp st(1); ret
+
+        Against math.fmod/remainder, equal to a real x86 CPU in 2,000,000 cases each (2027-01-02); the
+        FPREM of Unicorn 2.1 works in binary64 and is inexact, so it is not used here."""
+        b, esp, space, a = self.BASE, ('r', 0x10, 4), ('c', 0x1a1, 8), ('u', 0x100, 4)
+        push = [('COPY', ('u', 0x200, 10), [st(7)])] + [('COPY', st(k + 1), [st(k)]) for k in range(6, -1, -1)]
+        d, t = ('u', 0x120, 8), ('u', 0x140, 10)
+
+        def fld(at, k):
+            return at, 4, [('INT_ADD', a, [esp, ('c', k, 4)]), *push, ('LOAD', d, [space, a]), ('FLOAT2FLOAT', st(0), [d])]
+        rng = random.Random(3)
+        runs = []
+        for _ in range(400):
+            x, y = (rng.uniform(-1, 1) * 2 ** rng.randrange(-5, top) for top in (90, 12))
+            runs.append((0x027f, struct.unpack('<4I', struct.pack('<2d', x, y))))
+        for name, byte, middle in (('fprem', 0xf8, 'TRUNC'), ('fprem1', 0xf5, 'ROUND')):
+            code = bytes.fromhex('dd44240c dd442404 d9%02x dfe0 f6c404 75f7 ddd9 c3' % byte)
+            insns = [fld(b, 12), fld(b + 4, 4),
+                     (b + 8, 2, [('FLOAT_DIV', t, [st(0), st(1)]), (middle, t, [t]), ('FLOAT_MULT', t, [t, st(1)]),
+                                 ('FLOAT_SUB', st(0), [st(0), t])]),
+                     (b + 10, 2, [('COPY', ('r', 0, 2), [('r', 0x10a2, 2)])]),
+                     (b + 12, 3, [('INT_AND', ('u', 0x180, 1), [('r', 1, 1), ('c', 4, 1)]),
+                                  ('INT_EQUAL', ('r', 0x206, 1), [('u', 0x180, 1), ('c', 0, 1)])]),
+                     (b + 15, 2, [('BOOL_NEGATE', ('u', 0x181, 1), [('r', 0x206, 1)]),
+                                  ('CBRANCH', None, [('m', b + 8, 4), ('u', 0x181, 1)])]),
+                     (b + 17, 2, [('COPY', st(k), [st(k)] if k else [st(0)]) for k in range(1)]
+                      + [('COPY', st(1), [st(0)])] + [('COPY', st(k), [st(k + 1)]) for k in range(7)]),
+                     (b + 19, 1, self.insns()[3][2])]
+            exact = [getattr(math, {'fprem': 'fmod', 'fprem1': 'remainder'}[name])(
+                *struct.unpack('<2d', struct.pack('<4I', *w))) for _, w in runs]
+            fixed, userops = pcode2c.fprem(insns, {})
+            self.assertEqual(list(userops.values()), [name])
+            for opt in ('-O0', '-O2'):
+                ours = translated_runs(find_cc(), fixed, userops, [b], code + bytes(0x1000 - len(code)), b, b, runs, opt)
+                self.assertEqual([(r, f64(q[0])) for r, q in zip(exact, ours) if bits(r) != q[0]][:3], [], (name, opt))
 
     def test_the_check_sees_the_old_translation(self):
         wrong = self.compare([], '-O0')

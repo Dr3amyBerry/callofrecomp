@@ -229,6 +229,10 @@ static inline double x87_fpatan(double y, double x) { return atan2(y, x); }
 static inline double x87_fscale(double a, double b) { return ldexp(a, (int)b); }
 static inline double x87_fsqrt(double a) { return sqrt(a); }
 static inline double x87_frndint(double a) { return nearbyint(a); }
+// FPREM / FPREM1 (pcode2c --x87-fprem): the whole remainder in one step, which
+// is exact; the p-code around it says "reduction complete" (C2 = 0).
+static inline double x87_fprem(double a, double b) { return fmod(a, b); }
+static inline double x87_fprem1(double a, double b) { return remainder(a, b); }
 // FRNDINT that honours the rounding field of the guest control word: only the
 // sites given to pcode2c --x87-rounding-control (CRT floor/ceil/modf).
 static inline double x87_frndint_rc(double a, unsigned cw) {

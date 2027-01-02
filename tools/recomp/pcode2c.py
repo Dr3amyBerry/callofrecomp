@@ -71,6 +71,7 @@ def parse(path: Path):
 
 
 X87_CW = ('r', 0x10a0, 2)  # FPUControlWord in Ghidra's register space
+X87_SW = ('r', 0x10a2, 2)  # FPUStatusWord
 FRNDINT_RC = 'frndint_rc'  # userop added by rounding_control
 
 
@@ -80,12 +81,13 @@ def parse_addresses(spec):
 
 
 def rounding_control(insns, userops, addrs):
-    """(insns, userops) with the FRNDINT at each address rounding as the control word says.
+    """(insns, userops) with the FRNDINT or FIST(P) at each address rounding as the control word says.
 
-    Ghidra's ROUND has no rounding mode, so FRNDINT is always translated as
+    Ghidra's ROUND has no rounding mode, so both are always translated as
     round-to-nearest. That is what the game code runs with, but the MSVC
     floor/ceil/modf load a control word with another RC first. Only the FRNDINT
-    they run needs this; every other one keeps ROUND.
+    they run needs this; every other one keeps ROUND. The FISTP case is _ftol of
+    msvcr70.dll, which truncates by loading RC = 3 (it gave 3 for 2.7), and D3DX.
     """
     addrs = set(addrs)
     if not addrs:
@@ -95,15 +97,43 @@ def rounding_control(insns, userops, addrs):
     for addr, length, ops in insns:
         if addr in addrs:
             rounds = [i for i, (mn, _, _) in enumerate(ops) if mn == 'ROUND']
-            if len(rounds) != 1 or ops[rounds[0]][2][0] != ops[rounds[0]][1]:
-                raise ValueError(f'{addr:x} is not a FRNDINT')
-            _, st0, _ = ops[rounds[0]]
-            ops = [*ops[:rounds[0]], ('CALLOTHER', st0, [('c', op, 4), st0, X87_CW]), *ops[rounds[0] + 1:]]
+            _, dst, src = ops[rounds[0]] if len(rounds) == 1 else (None, None, [None])
+            fist = dst and dst[0] == 'u' and any(mn == 'TRUNC' and ins[0] == dst for mn, _, ins in ops[rounds[0]:])
+            if src[0] is None or src[0][:2] != ('r', 0x1100) or not (src[0] == dst or fist):
+                raise ValueError(f'{addr:x} is not a FRNDINT or FIST')
+            ops = [*ops[:rounds[0]], ('CALLOTHER', dst, [('c', op, 4), src[0], X87_CW]), *ops[rounds[0] + 1:]]
             done.add(addr)
         out.append((addr, length, ops))
     if done != addrs:
         raise ValueError('no instruction at ' + ', '.join(f'{a:x}' for a in sorted(addrs - done)))
     return out, {**userops, op: FRNDINT_RC}
+
+
+def fprem(insns, userops):
+    """(insns, userops) with every FPREM and FPREM1 computing the remainder and clearing C2.
+
+    Ghidra writes FPREM as DIV, TRUNC, MULT, SUB, where TRUNC leaves an integer in
+    the temporary that MULT reads as a float, and FPREM1 the same with ROUND (loses
+    every bit for a large quotient). Neither touches C2, so the `fprem; fnstsw ax;
+    sahf; jp` loop of the C library never ended. The quotient bits in C0, C3 and C1
+    are left at 0 (no CRT reads them).
+    """
+    op, out, used = max(userops, default=0) + 1, [], set()
+    a, b = ('r', 0x1100, 10), ('r', 0x1110, 10)
+    for addr, length, ops in insns:
+        for i in range(len(ops) - 3):
+            (m0, t, in0), (m1, t1, in1), (m2, t2, in2), (m3, dst, in3) = ops[i:i + 4]
+            if ((m0, m2, m3) == ('FLOAT_DIV', 'FLOAT_MULT', 'FLOAT_SUB') and m1 in ('TRUNC', 'ROUND')
+                    and t == t1 == t2 and [*in0] == [a, b] and [*in1] == [t] and [*in2] == [t, b]
+                    and [*in3] == [a, t] and dst == a):
+                k = m1 == 'ROUND'
+                used.add(k)
+                ops = [*ops[:i], ('CALLOTHER', a, [('c', op + k, 4), a, b]),
+                       *(('COPY', ('r', c, 1), [('c', 0, 1)]) for c in range(0x1090, 0x1094)),
+                       ('INT_AND', X87_SW, [X87_SW, ('c', 0xb8ff, 2)]), *ops[i + 4:]]
+                break
+        out.append((addr, length, ops))
+    return out, {**userops, **{op + k: ('fprem', 'fprem1')[k] for k in used}}
 
 
 def temporary_layout(ops):
@@ -536,7 +566,7 @@ class Gen:
             if name == 'rdtsc':
                 return self.wr(out, 'rdtsc_val()')
             if name in ('fsin', 'fcos', 'fptan', 'fpatan', 'fscale', 'fsqrt', 'f2xm1', 'fyl2x', 'frndint',
-                        'log2'):
+                        'fprem', 'fprem1', 'log2'):
                 return self.wr(out, f'd2f(x87_{name}({args}),{osz})') if out else ';'
             if name.startswith('cpuid'):
                 return self.wr(out, f'cpuid_ptr()') if out else ';'
@@ -1781,8 +1811,11 @@ def main() -> int:
                     help='REP MOVS/STOS with ECX != 0, DF = 0 and contiguous, non-overlapping guest ranges '
                          'as one memmove/fill (registers left as the element loop leaves them); OFF')
     ap.add_argument('--x87-rounding-control', default='', metavar='ADDR[,ADDR]',
-                    help='FRNDINT instructions (hex addresses) that round as the x87 control word says '
+                    help='FRNDINT and FIST(P) instructions (hex addresses) that round as the x87 control word says '
                          'instead of always to nearest (rounding_control); OFF')
+    ap.add_argument('--x87-fprem', action='store_true',
+                    help='FPREM and FPREM1 as the exact remainder with C2 cleared, instead of the p-code of '
+                         'Ghidra, which is wrong (fprem); OFF')
     ap.add_argument('--function-map-out', type=Path,
                     help='optional JSON: original Ghidra function entries to generated chunks; '
                          'store under ignored recomp_out/')
@@ -1835,6 +1868,8 @@ def main() -> int:
         insns, userops = rounding_control(insns, userops, parse_addresses(args.x87_rounding_control))
     except ValueError as error:
         ap.error(f'--x87-rounding-control: {error}')
+    if args.x87_fprem:
+        insns, userops = fprem(insns, userops)
     limits = {'r': 0x2000, 'u': 0x400000}  # must match R[] / U[] in runtime/guest.c
     for _, _, ops in insns:
         for _, o, ins in ops:
