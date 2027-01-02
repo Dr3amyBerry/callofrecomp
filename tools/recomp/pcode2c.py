@@ -1440,6 +1440,22 @@ def check_double_slots(insns):
                     raise ValueError(f'--x87-double-slots: partial 10-byte temporary at {addr:08x}')
 
 
+def trap_mmx(insns, userops) -> set[int]:
+    """Replace every instruction that views part of an x87 slot (MMX) with a
+    fatal 'mmx' userop; returns their addresses. cpuid_ptr() reports no CPU
+    features, so a game that asks first never runs them."""
+    found = set()
+    op = max(userops, default=0) + 1
+    for k, (addr, size, ops) in enumerate(insns):
+        if any(v is not None and x87_touches(v) and x87_slot(v) is None
+               for _, o, ins in ops for v in (o, *ins)):
+            insns[k] = (addr, size, [('CALLOTHER', None, [('c', op, 4)])])
+            found.add(addr)
+    if found:
+        userops[op] = 'mmx'
+    return found
+
+
 def generate(insns, userops, pe: PEFile, name: str, ident: str, parts: int = 1,
              local_temporaries: bool = True, separate_spaces: bool = True,
              eliminate_dead_flags: bool = True, eliminate_dead_temporaries: bool = False,
@@ -1739,6 +1755,9 @@ def main() -> int:
                     help='EXPERIMENT: store ST0..ST7 and 10-byte x87 temporaries as binary64 '
                          '(binary80 only at FLD/FSTP m80 and FSAVE/FRSTOR); ALL modules and the '
                          'runtime (-DCODRECOMP_X87_DOUBLE_SLOTS) must agree; OFF')
+    ap.add_argument('--mmx-trap', action='store_true',
+                    help='stop with an error at MMX instructions instead of translating them, so a game '
+                         'that only runs them after asking cpuid can use --x87-double-slots; OFF')
     ap.add_argument('--fast-entry-chunks', metavar='all|N,N,...',
                     help='EXPERIMENT: add a second translation of these chunks whose dispatch '
                          'switch lists only real entries (other PCs use the complete chunk); '
@@ -1810,6 +1829,8 @@ def main() -> int:
     if args.module_flag_liveness and args.keep_dead_flags:
         ap.error('--module-flag-liveness conflicts with --keep-dead-flags')
     insns, userops, funcs = parse(args.pcode)
+    if args.mmx_trap:
+        print(f'MMX instructions replaced by an error: {len(trap_mmx(insns, userops))}')
     try:
         insns, userops = rounding_control(insns, userops, parse_addresses(args.x87_rounding_control))
     except ValueError as error:
