@@ -22,7 +22,9 @@ Actualizado: 2026-12-25.
 | Guardar partida | El guardado manual abortaba justo después de `G_SaveGame` (`FATAL pc=00514450`), un callback `ret` sin traducir. Arreglado en `eff1776` y verificado en el TECNO: guarda la partida y la miniatura, y el juego sigue. Al guardar con un nombre, el juego **borra el autoguardado del mismo nombre**; es comportamiento original (`G_SaveGame` llama a la syscall 39, que borra solo dentro de `save/`). |
 | Tests | 498 Python pasan (30 omitidos), tests JVM de Android y CTest. |
 
-## Sin publicar (para la próxima versión)
+## Versión 0.3.2 (2027-01-02)
+
+- **Comprobado en el TECNO antes de publicar:** los dos juegos entran en partida (`sicily1` 56,3 FPS de media y `stalingrad` 59,8, una pasada corta de cada), partidas y ajustes iguales después. Misma firma que la 0.3.1. Falta una sesión larga.
 
 - **Menos trabajo por fotograma en combates al aire libre.** Medido en la partida del usuario (United Offensive, `ponyri-1`), con el bot en la misma ruta y en modo dios, 48 s por pasada, antes/después/después/antes: ciclos del hilo del juego por fotograma 24,6 y 26,7 M → 22,4 y 23,5 M (≈ −11 %); CPU 15,6 y 16,8 → 13,9 y 14,3 ms; FPS medios 56,6 y 54,5 → 57,6 y 59,4. Son dos pasadas de cada y la IA no repite el combate igual; el peor segundo sigue en 44–55 FPS. Cambios:
   - la geometría del mapa se copia una vez para el hilo de OpenGL, no en cada dibujo ([MULTITHREADING.md](guides/MULTITHREADING.md));
