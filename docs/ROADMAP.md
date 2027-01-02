@@ -5,6 +5,21 @@ Actualizado: 2026-12-20. Sustituye a todas las colas anteriores (siguen en el hi
 **Meta:** ≤ 16,7 ms de CPU por frame en el TECNO CK6n (Helio G85, Mali-G52) sin bajar calidad.
 **Punto de partida:** APK 0.2.4 ≈ 22 FPS, ≈ 44 ms de CPU por frame. Hace falta un **2,6×** en el hilo del juego.
 
+## Prioridad máxima: mejorar el traductor (decidido el 2027-01-03)
+
+Va **antes** que cualquier trabajo propio de CoD 1, CoD 2 o Battlefield: lo que se gane aquí lo ganan todos. Sin empezar.
+
+| Frente | Qué cuesta hoy | Por dónde empezar |
+| --- | --- | --- |
+| Memoria simulada | Cada lectura y escritura suma la base `MEM` y el compilador no sabe qué accesos no se pisan | Mirar el ARM64 generado de las funciones más caras; distinguir la pila del resto de la memoria; no repetir lecturas |
+| Registros compartidos | Entre funciones, los registros x86 se guardan y se recuperan de `R` | Pasar en registros ARM solo los que cada función usa de verdad (`unit_summary` ya los calcula) |
+| Coma flotante antigua | El orden y el redondeo del x87 impiden atajos | Solo donde la equivalencia esté demostrada; nunca `-ffast-math` global |
+| Instrucciones vectoriales | NEON casi no se usa | Reconocer patrones repetidos: matrices por vector, productos escalares, copias de vértices |
+
+- **Primer paso:** medir cuánto pesa cada frente en las mismas funciones de CoD 1, CoD 2 y Battlefield, y empezar por el mayor. No hay cifras todavía.
+- **Coste:** cambiar la traducción obliga a repetir el barrido de verificación de cada juego (horas de PC). Probar primero con pocas funciones y barrer una sola vez al final.
+- **Funciones a mano:** las generales (copias, matemáticas, cadenas) deben quedar donde las reutilicen todos los juegos; las propias de un juego, aparte.
+
 ## 1. Qué dice el perfil
 
 Perfil físico del TECNO del 2026-10-24: simpleperf `task-clock:u`, 30 s, 10.582 muestras, APK 0.2.4.
